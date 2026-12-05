@@ -119,16 +119,25 @@ fun XiaomiLoginScreen(
         }
     }
 
-    // Timeout safety if secondary silent SSO hop (e.g. Global Community) is unreachable for CN accounts
+    // While the silent Community SSO hop runs, poll cookies (the token is often set by a redirect/JS
+    // without any page callback) and finish as soon as it appears. Fall back to passport-only after 15s.
     LaunchedEffect(linkingStep) {
         if (linkingStep && !captured) {
-            delay(5_500)
+            var waited = 0L
+            while (!captured && waited < 15_000L) {
+                delay(700)
+                waited += 700
+                val (all, unlockHost) = collectAllCookies(webViewRef?.url)
+                val latest = XiaomiCookieParser.extractFullAuthFromCookies(all, unlockHost)
+                if (latest != null && !latest.communityToken.isNullOrBlank() && !latest.passToken.isNullOrBlank()) {
+                    finalizeCapture(latest)
+                    return@LaunchedEffect
+                }
+            }
             if (!captured) {
                 val (all, unlockHost) = collectAllCookies(webViewRef?.url)
                 val latest = XiaomiCookieParser.extractFullAuthFromCookies(all, unlockHost) ?: pendingAuth
-                if (latest != null && latest.hasAnyAuth) {
-                    finalizeCapture(latest)
-                }
+                if (latest != null && latest.hasAnyAuth) finalizeCapture(latest)
             }
         }
     }
@@ -143,21 +152,30 @@ fun XiaomiLoginScreen(
         val stillOnLoginForm = url.contains("account.xiaomi.com/pass/serviceLogin", ignoreCase = true) ||
             url.contains("account.xiaomi.com/fe/service/login", ignoreCase = true)
 
+        // Everything we need is present.
         if (hasPassport && hasCommunity) {
             finalizeCapture(auth)
             return
         }
 
-        if (allowFollowup && hasPassport && !hasCommunity && !stillOnLoginForm && !triedCommunityFollowup) {
-            triedCommunityFollowup = true
-            pendingAuth = auth
-            linkingStep = true
-            statusNotice = "Account authenticated — linking Mi Apply community token automatically..."
-            webViewRef?.post { webViewRef?.loadUrl(COMMUNITY_SSO_URL) }
+        // Passport OK but Mi Apply community token still missing: run the silent Community SSO hop once.
+        // Never finish early here (previous behaviour finished on the first redirect and lost the token);
+        // the linking poller above completes as soon as the token appears or times out.
+        if (hasPassport && !hasCommunity && !stillOnLoginForm) {
+            if (!triedCommunityFollowup) {
+                triedCommunityFollowup = true
+                pendingAuth = auth
+                linkingStep = true
+                statusNotice = "Account authenticated — linking Mi Apply community token automatically..."
+                webViewRef?.post { webViewRef?.loadUrl(COMMUNITY_SSO_URL) }
+            } else {
+                pendingAuth = auth
+            }
             return
         }
 
-        if (hasCommunity || (hasPassport && !stillOnLoginForm)) {
+        // Community token only (no passport cookies available).
+        if (hasCommunity && !hasPassport) {
             finalizeCapture(auth)
         }
     }

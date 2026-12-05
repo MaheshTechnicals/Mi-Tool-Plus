@@ -367,7 +367,8 @@ fun CommunityApplyScreen(
                     }
                 } else {
                     Text(
-                        "Sign in once via Xiaomi WebView to link your account, or tap Paste to import new_bbs_serviceToken.",
+                        if (account.isSignedIn) "Signed in, but the Mi Apply token isn't linked yet. Tap Link Token to fetch it automatically (no password needed), or Paste to import new_bbs_serviceToken."
+                        else "Sign in once via Xiaomi WebView to link your account, or tap Paste to import new_bbs_serviceToken.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -386,7 +387,14 @@ fun CommunityApplyScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (state.cookieToken.isNotBlank()) "Re-Sign In" else "Sign In", maxLines = 1)
+                        Text(
+                            when {
+                                state.cookieToken.isNotBlank() -> "Re-Sign In"
+                                account.isSignedIn -> "Link Token"
+                                else -> "Sign In"
+                            },
+                            maxLines = 1
+                        )
                     }
                     OutlinedButton(
                         onClick = onCheckStatus,
