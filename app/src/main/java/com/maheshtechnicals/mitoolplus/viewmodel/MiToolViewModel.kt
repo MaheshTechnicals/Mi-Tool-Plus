@@ -2,15 +2,17 @@ package com.maheshtechnicals.mitoolplus.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.os.StatFs
 import android.provider.OpenableColumns
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
+import com.maheshtechnicals.mitoolplus.core.MiFlashRomManager
 import com.maheshtechnicals.mitoolplus.core.RecoveryRomInspector
 import com.maheshtechnicals.mitoolplus.core.RemoteZipExtractor
-import com.maheshtechnicals.mitoolplus.core.TgzInspectionResult
 import com.maheshtechnicals.mitoolplus.core.TgzRomParser
+import com.maheshtechnicals.mitoolplus.core.UnifiedRomInspection
 import com.maheshtechnicals.mitoolplus.core.XiaomiCommunityClient
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
 import com.maheshtechnicals.mitoolplus.core.XiaomiUnlockClient
@@ -30,16 +32,20 @@ import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
 import com.maheshtechnicals.mitoolplus.data.model.DataCenterRegion
 import com.maheshtechnicals.mitoolplus.data.model.ExtractorState
+import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
+import com.maheshtechnicals.mitoolplus.data.model.FastbootFlashStep
 import com.maheshtechnicals.mitoolplus.data.model.FlashMode
 import com.maheshtechnicals.mitoolplus.data.model.FlashTaskState
 import com.maheshtechnicals.mitoolplus.data.model.MiAccountSession
 import com.maheshtechnicals.mitoolplus.data.model.MiApplySettings
 import com.maheshtechnicals.mitoolplus.data.model.NtpServerOption
+import com.maheshtechnicals.mitoolplus.data.model.RomPackageType
 import com.maheshtechnicals.mitoolplus.data.model.TimingProfile
 import com.maheshtechnicals.mitoolplus.data.model.UnlockStepState
 import com.maheshtechnicals.mitoolplus.data.repository.ApplyHistoryRepository
 import com.maheshtechnicals.mitoolplus.data.repository.SettingsRepository
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
+import com.maheshtechnicals.mitoolplus.usb.SparseImageHelper
 import com.maheshtechnicals.mitoolplus.usb.UsbDeviceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -93,7 +99,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    private var cachedTgzInspection: TgzInspectionResult? = null
+    private var cachedRomInspection: UnifiedRomInspection? = null
+    private var selectedRomIsTree: Boolean = false
     private var flashJob: Job? = null
     private var sideloadJob: Job? = null
     private var communityArmJob: Job? = null
@@ -655,16 +662,42 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Mi Flash ----
 
-    fun selectFastbootRom(uri: Uri, displayName: String) {
+    private fun updateFlashPlanFromCache() {
+        val inspection = cachedRomInspection ?: return
+        val actions = MiFlashRomManager.resolveActions(
+            inspection = inspection,
+            mode = _flashState.value.flashMode,
+            singlePartitionName = _flashState.value.singlePartitionName
+        )
+        val steps = actions.filterIsInstance<FastbootAction.Flash>()
+            .map { FastbootFlashStep(it.partition, it.imageFileName) }
+        val totalBytes = actions.filterIsInstance<FastbootAction.Flash>().sumOf { it.sizeBytes }
+        _flashState.update {
+            it.copy(
+                detectedSteps = steps,
+                plannedActions = actions,
+                totalPartitions = actions.size,
+                totalRomBytes = totalBytes
+            )
+        }
+    }
+
+    fun selectFastbootRom(uri: Uri, displayName: String, isTreeUri: Boolean = false) {
+        selectedRomIsTree = isTreeUri
         _flashState.update {
             it.copy(
                 selectedFileUri = uri.toString(),
                 selectedFileName = displayName,
+                romType = if (isTreeUri) RomPackageType.FOLDER_FASTBOOT else RomPackageType.UNKNOWN,
                 isInspecting = true,
                 romValid = false,
+                isRecoveryOtaWarning = false,
+                targetProductCodename = "",
+                antiRollbackRequired = "",
                 detectedScripts = emptyList(),
                 detectedSteps = emptyList(),
-                statusMessage = "Inspecting Fastboot ROM archive...",
+                plannedActions = emptyList(),
+                statusMessage = if (isTreeUri) "Scanning extracted Fastboot ROM folder..." else "Inspecting Xiaomi ROM package...",
                 errorMessage = null,
                 isComplete = false
             )
@@ -673,43 +706,82 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             val resolver = getApplication<Application>().contentResolver
             val inspectionResult = withContext(Dispatchers.IO) {
                 runCatching {
-                    resolver.openInputStream(uri)?.use { stream ->
-                        TgzRomParser.inspectTgz(stream)
-                    } ?: error("Unable to open selected ROM file")
+                    MiFlashRomManager.inspectUri(resolver, uri, displayName, isTreeUri = isTreeUri)
                 }
             }
             inspectionResult.fold(
                 onSuccess = { inspection ->
-                    cachedTgzInspection = inspection
-                    val steps = TgzRomParser.resolveFlashSteps(inspection, _flashState.value.flashMode)
-                    if (steps.isEmpty()) {
+                    cachedRomInspection = inspection
+                    if (inspection.isRecoveryOta) {
                         _flashState.update {
                             it.copy(
                                 isInspecting = false,
+                                romType = inspection.packageType,
                                 romValid = false,
-                                errorMessage = "No Fastboot images or flash scripts found inside $displayName."
+                                isRecoveryOtaWarning = true,
+                                autoReboot = false,
+                                statusMessage = inspection.recoveryOtaHint,
+                                errorMessage = inspection.recoveryOtaHint
+                            )
+                        }
+                        return@fold
+                    }
+
+                    val defaultSingle = inspection.defaultSinglePartition
+                    val actions = MiFlashRomManager.resolveActions(
+                        inspection = inspection,
+                        mode = _flashState.value.flashMode,
+                        singlePartitionName = defaultSingle
+                    )
+                    val flashSteps = actions.filterIsInstance<FastbootAction.Flash>()
+                        .map { FastbootFlashStep(it.partition, it.imageFileName) }
+                    if (flashSteps.isEmpty()) {
+                        _flashState.update {
+                            it.copy(
+                                isInspecting = false,
+                                romType = inspection.packageType,
+                                romValid = false,
+                                errorMessage = "No Fastboot images or flash scripts found in $displayName."
                             )
                         }
                     } else {
+                        val totalBytes = actions.filterIsInstance<FastbootAction.Flash>().sumOf { it.sizeBytes }
+                        val autoRebootDefault = inspection.packageType != RomPackageType.SINGLE_IMAGE
                         _flashState.update {
                             it.copy(
                                 isInspecting = false,
+                                romType = inspection.packageType,
                                 romValid = true,
+                                isRecoveryOtaWarning = false,
+                                targetProductCodename = inspection.targetProductCodename,
+                                antiRollbackRequired = inspection.antiRollbackRequired,
+                                singlePartitionName = defaultSingle,
+                                autoReboot = autoRebootDefault,
                                 detectedScripts = inspection.scripts.keys.sorted(),
-                                detectedSteps = steps,
-                                totalPartitions = steps.size,
-                                statusMessage = "Verified $displayName (${steps.size} partition steps ready)."
+                                detectedSteps = flashSteps,
+                                plannedActions = actions,
+                                totalPartitions = actions.size,
+                                totalRomBytes = totalBytes,
+                                statusMessage = buildString {
+                                    append("Ready (${inspection.packageType.label}): ${actions.size} step(s)")
+                                    if (inspection.targetProductCodename.isNotBlank()) {
+                                        append(" • Device: ${inspection.targetProductCodename}")
+                                    }
+                                    if (totalBytes > 0L) {
+                                        append(" • ${FormatUtils.formatBytes(totalBytes)}")
+                                    }
+                                }
                             )
                         }
                     }
                 },
                 onFailure = { err ->
-                    cachedTgzInspection = null
+                    cachedRomInspection = null
                     _flashState.update {
                         it.copy(
                             isInspecting = false,
                             romValid = false,
-                            errorMessage = "Invalid Fastboot archive: ${err.message ?: "unreadable .tgz"}"
+                            errorMessage = "Could not inspect ROM: ${err.message ?: "unreadable package"}"
                         )
                     }
                 }
@@ -717,40 +789,75 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun handoffSelectedRomToAssistant() {
+        val state = _flashState.value
+        val uriStr = state.selectedFileUri
+        if (uriStr.isBlank()) return
+        selectRecoveryRom(Uri.parse(uriStr), state.selectedFileName)
+    }
+
     fun setFlashMode(mode: FlashMode) {
-        val updatedSteps = cachedTgzInspection?.let { TgzRomParser.resolveFlashSteps(it, mode) }
-            ?: _flashState.value.detectedSteps
-        _flashState.update {
-            it.copy(
-                flashMode = mode,
-                detectedSteps = updatedSteps,
-                totalPartitions = updatedSteps.size
-            )
-        }
+        _flashState.update { it.copy(flashMode = mode) }
+        updateFlashPlanFromCache()
+    }
+
+    fun setAutoReboot(enabled: Boolean) {
+        _flashState.update { it.copy(autoReboot = enabled) }
+    }
+
+    fun setSinglePartitionName(name: String) {
+        _flashState.update { it.copy(singlePartitionName = name) }
+        updateFlashPlanFromCache()
     }
 
     fun startFastbootFlash() {
         val state = _flashState.value
-        if (state.selectedFileUri.isBlank()) {
-            _snackbarMessage.value = "Please select a Fastboot ROM (.tgz) file first"
+        val inspection = cachedRomInspection
+        if (state.selectedFileUri.isBlank() || inspection == null) {
+            _snackbarMessage.value = "Please select a Fastboot ROM (.tgz, .zip, folder, or .img) first"
             return
         }
-        if (!state.romValid || state.detectedSteps.isEmpty()) {
+        if (!state.romValid || state.plannedActions.isEmpty()) {
             _flashState.update {
-                it.copy(errorMessage = state.errorMessage ?: "Select a valid Xiaomi Fastboot ROM (.tgz) containing partition images.")
+                it.copy(errorMessage = state.errorMessage ?: "Select a valid Xiaomi Fastboot ROM package.")
             }
             return
         }
-        if (deviceState.value.mode != ConnectionMode.FASTBOOT) {
+        val dev = deviceState.value
+        if (dev.mode != ConnectionMode.FASTBOOT) {
             _flashState.update {
-                it.copy(errorMessage = "Device must be connected in Fastboot mode via USB OTG.")
+                it.copy(errorMessage = "Target phone must be connected in Fastboot mode via USB OTG.")
             }
             return
         }
 
-        val steps = state.detectedSteps
+        // Pre-flash safety checks: codename + Anti-Rollback protection
+        if (inspection.targetProductCodename.isNotBlank() &&
+            dev.codename.isNotBlank() && dev.codename != "—" &&
+            !dev.codename.equals(inspection.targetProductCodename, ignoreCase = true)
+        ) {
+            _flashState.update {
+                it.copy(
+                    errorMessage = "Codename mismatch aborted safely: phone is '${dev.codename}' but ROM targets '${inspection.targetProductCodename}'."
+                )
+            }
+            return
+        }
+        val devArb = dev.antiRollbackVersion.toIntOrNull()
+        val romArb = inspection.antiRollbackRequired.toIntOrNull()
+        if (devArb != null && romArb != null && devArb > romArb) {
+            _flashState.update {
+                it.copy(
+                    errorMessage = "Anti-Rollback aborted: device ARB ($devArb) > ROM ARB ($romArb). Flashing older firmware may hard-brick."
+                )
+            }
+            return
+        }
+
         val uri = Uri.parse(state.selectedFileUri)
-        val neededImages = steps.map { it.imageFileName }.toSet()
+        val app = getApplication<Application>()
+        val resolver = app.contentResolver
+        val stageDir = java.io.File(app.cacheDir, "miflash_stage")
 
         flashJob?.cancel()
         flashJob = viewModelScope.launch {
@@ -759,58 +866,267 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     isRunning = true,
                     errorMessage = null,
                     isComplete = false,
-                    totalPartitions = steps.size,
                     completedPartitions = 0,
                     progress = 0f,
-                    statusMessage = "Streaming partition images from ${state.selectedFileName}...",
-                    activityEvents = listOf("Verified Fastboot connection (${deviceState.value.codename}) • Mode: ${state.flashMode.scriptName}")
+                    statusMessage = "Checking Fastboot parameters & preparing stream...",
+                    activityEvents = listOf(
+                        "Connected: ${dev.codename} (${dev.serialNumber}) • Source: ${inspection.packageType.label}"
+                    )
                 )
             }
 
-            val resolver = getApplication<Application>().contentResolver
             val flashResult = withContext(Dispatchers.IO) {
                 runCatching {
-                    val imagesByName = mutableMapOf<String, ByteArray>()
-                    resolver.openInputStream(uri)?.use { stream ->
-                        TgzRomParser.streamSelectedImages(stream, neededImages) { imageName, bytes ->
-                            if (!isActive) error("Flashing cancelled")
-                            imagesByName[imageName] = bytes
+                    val slotCount = usbManager.getFastbootVar("slot-count").toIntOrNull()
+                    val isAbDevice = (slotCount ?: 0) >= 2
+                    val maxDownloadSize = usbManager.getMaxDownloadSizeBytes()
+
+                    val actions = MiFlashRomManager.resolveActions(
+                        inspection = inspection,
+                        mode = state.flashMode,
+                        singlePartitionName = state.singlePartitionName,
+                        isAbDevice = isAbDevice
+                    ).let { raw ->
+                        if (state.autoReboot) raw
+                        else raw.filterNot { it is FastbootAction.RebootTarget && it.target.isBlank() }
+                    }
+
+                    _flashState.update {
+                        it.copy(
+                            totalPartitions = actions.size,
+                            activityEvents = it.activityEvents + "Fastboot max-download-size=${FormatUtils.formatBytes(maxDownloadSize)}, A/B=$isAbDevice (${actions.size} actions)"
+                        )
+                    }
+
+                    val neededImages = actions.filterIsInstance<FastbootAction.Flash>()
+                        .map { it.imageFileName }
+                        .toSet()
+
+                    stageDir.deleteRecursively()
+                    stageDir.mkdirs()
+
+                    try {
+                        val isArchiveSource = inspection.packageType == RomPackageType.TGZ_FASTBOOT ||
+                            inspection.packageType == RomPackageType.ZIP_FASTBOOT
+                        var extractedFiles: Map<String, java.io.File> = emptyMap()
+
+                        if (isArchiveSource) {
+                            val availBytes = StatFs(app.cacheDir.absolutePath).availableBytes
+                            val neededBytes = neededImages.sumOf { inspection.imageEntries[it] ?: 0L }
+                            if (neededBytes > 0L && availBytes < neededBytes + 64L * 1024L * 1024L) {
+                                error(
+                                    "Insufficient free cache space (${FormatUtils.formatBytes(availBytes)} free, need ${FormatUtils.formatBytes(neededBytes)}). Pick an extracted ROM folder instead."
+                                )
+                            }
+
+                            _flashState.update {
+                                it.copy(
+                                    currentPartition = "Extracting",
+                                    statusMessage = "Streaming archive images safely to scratch storage...",
+                                    activityEvents = it.activityEvents + "Staging ${neededImages.size} partition image(s)..."
+                                )
+                            }
+
+                            var prevWritten = 0L
+                            val estTotal = neededBytes.coerceAtLeast(1L)
+                            extractedFiles = resolver.openInputStream(uri)?.use { stream ->
+                                val cb: (String, Long, Long) -> Unit = { name, written, _ ->
+                                    val frac = ((prevWritten + written).toFloat() / estTotal.toFloat()).coerceIn(0f, 1f)
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "Staging ${name.substringAfterLast('/')}",
+                                            progress = frac * 0.25f
+                                        )
+                                    }
+                                }
+                                if (inspection.packageType == RomPackageType.ZIP_FASTBOOT) {
+                                    MiFlashRomManager.extractZipSelectedToDirectory(
+                                        rawStream = stream,
+                                        neededImageNames = neededImages,
+                                        outputDir = stageDir,
+                                        isCancelled = { !isActive },
+                                        onFileProgress = cb
+                                    )
+                                } else {
+                                    TgzRomParser.extractSelectedToDirectory(
+                                        rawStream = stream,
+                                        neededImageNames = neededImages,
+                                        outputDir = stageDir,
+                                        isCancelled = { !isActive },
+                                        onFileProgress = cb
+                                    )
+                                }
+                            } ?: error("Could not reopen Fastboot ROM archive")
                         }
-                    } ?: error("Could not reopen Fastboot ROM archive")
 
-                    steps.forEachIndexed { idx, step ->
-                        if (!isActive) error("Flashing cancelled by user")
-                        val imgBytes = imagesByName[step.imageFileName]
-                            ?: error("Missing image ${step.imageFileName} in archive")
+                        val baseOffset = if (isArchiveSource) 0.25f else 0.0f
+                        val flashSpan = 1f - baseOffset
 
-                        _flashState.update {
-                            it.copy(
-                                currentPartition = step.partition,
-                                completedPartitions = idx,
-                                statusMessage = "Flashing ${step.partition} (${FormatUtils.formatBytes(imgBytes.size.toLong())})...",
-                                activityEvents = it.activityEvents + "Flashing ${step.partition} <- ${step.imageFileName}"
-                            )
+                        actions.forEachIndexed { idx, action ->
+                            if (!isActive) error("Flashing cancelled by user")
+
+                            fun updateStepProgress(stepFraction: Float) {
+                                val overall = baseOffset + flashSpan * ((idx + stepFraction) / actions.size.coerceAtLeast(1).toFloat())
+                                _flashState.update { it.copy(progress = overall.coerceIn(0f, 1f)) }
+                            }
+
+                            when (action) {
+                                is FastbootAction.Flash -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = action.partition,
+                                            completedPartitions = idx,
+                                            statusMessage = "Flashing ${action.partition}...",
+                                            activityEvents = it.activityEvents + "flash ${action.partition} <- ${action.imageFileName.substringAfterLast('/')}"
+                                        )
+                                    }
+
+                                    val directUri = inspection.imageDocumentUris[action.imageFileName]
+                                    val stagedFile = extractedFiles[action.imageFileName]
+
+                                    if (stagedFile != null && stagedFile.exists()) {
+                                        flashLocalFileRespectingSparse(
+                                            partition = action.partition,
+                                            file = stagedFile,
+                                            maxDownloadSize = maxDownloadSize,
+                                            sliceWorkDir = java.io.File(stageDir, "slices"),
+                                            onProgress = ::updateStepProgress
+                                        )
+                                        // Delete if no later step needs the same file (A/B scripts may flash both _a and _b)
+                                        val usedLater = actions.drop(idx + 1).any {
+                                            it is FastbootAction.Flash && it.imageFileName == action.imageFileName
+                                        }
+                                        if (!usedLater) stagedFile.delete()
+                                    } else if (directUri != null) {
+                                        val size = action.sizeBytes
+                                        if (size > maxDownloadSize) {
+                                            val tmpCopy = java.io.File(stageDir, "oversize_${action.partition}.img")
+                                            resolver.openInputStream(directUri)?.use { src ->
+                                                tmpCopy.outputStream().use { dst -> src.copyTo(dst, 64 * 1024) }
+                                            } ?: error("Unable to open ${action.imageFileName}")
+                                            try {
+                                                flashLocalFileRespectingSparse(
+                                                    partition = action.partition,
+                                                    file = tmpCopy,
+                                                    maxDownloadSize = maxDownloadSize,
+                                                    sliceWorkDir = java.io.File(stageDir, "slices"),
+                                                    onProgress = ::updateStepProgress
+                                                )
+                                            } finally {
+                                                tmpCopy.delete()
+                                            }
+                                        } else {
+                                            resolver.openInputStream(directUri)?.use { imgStream ->
+                                                usbManager.flashPartitionStream(action.partition, size, imgStream, ::updateStepProgress)
+                                                    .getOrThrow()
+                                            } ?: error("Unable to open ${action.imageFileName}")
+                                        }
+                                    } else {
+                                        error("Missing image ${action.imageFileName} in ROM package")
+                                    }
+                                }
+
+                                is FastbootAction.Erase -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "erase ${action.partition}",
+                                            completedPartitions = idx,
+                                            statusMessage = "Erasing ${action.partition}...",
+                                            activityEvents = it.activityEvents + "erase ${action.partition}"
+                                        )
+                                    }
+                                    usbManager.executeErasePartition(action.partition).getOrThrow()
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.SetActiveSlot -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "slot ${action.slot}",
+                                            completedPartitions = idx,
+                                            statusMessage = "Setting active slot '${action.slot}'...",
+                                            activityEvents = it.activityEvents + "set_active ${action.slot}"
+                                        )
+                                    }
+                                    usbManager.executeSetActiveSlot(action.slot).getOrThrow()
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.OemCommand -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "oem ${action.command}",
+                                            completedPartitions = idx,
+                                            statusMessage = "Running fastboot oem ${action.command}...",
+                                            activityEvents = it.activityEvents + "oem ${action.command}"
+                                        )
+                                    }
+                                    usbManager.executeOemCommand(action.command).getOrThrow()
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.RebootTarget -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = action.summaryLabel(),
+                                            completedPartitions = idx,
+                                            statusMessage = "Executing ${action.summaryLabel()}...",
+                                            activityEvents = it.activityEvents + action.summaryLabel()
+                                        )
+                                    }
+                                    usbManager.rebootDevice(action.target).getOrThrow()
+                                    if (action.target.equals("fastboot", ignoreCase = true) ||
+                                        action.target.equals("bootloader", ignoreCase = true)
+                                    ) {
+                                        // Wait up to 20s for USB OTG re-enumeration into fastbootd / bootloader
+                                        var reconnected = false
+                                        delay(2500)
+                                        repeat(12) {
+                                            if (!isActive) error("Cancelled while waiting for ${action.target}")
+                                            val scanned = usbManager.scanDevicesAndInspect()
+                                            if (scanned.mode == ConnectionMode.FASTBOOT) {
+                                                reconnected = true
+                                                return@repeat
+                                            }
+                                            delay(1500)
+                                        }
+                                        if (!reconnected) {
+                                            error("Timed out waiting for USB OTG reconnection after ${action.summaryLabel()}")
+                                        }
+                                    }
+                                    updateStepProgress(1f)
+                                }
+                            }
                         }
 
-                        usbManager.flashPartitionBytes(step.partition, imgBytes) { partProg ->
-                            val overall = (idx + partProg) / steps.size.toFloat()
-                            _flashState.update { it.copy(progress = overall.coerceIn(0f, 1f)) }
-                        }.getOrThrow()
+                        if (state.autoReboot && actions.none { it is FastbootAction.RebootTarget && it.target.isBlank() }) {
+                            _flashState.update {
+                                it.copy(
+                                    currentPartition = "Rebooting",
+                                    statusMessage = "Rebooting target device to system...",
+                                    activityEvents = it.activityEvents + "reboot"
+                                )
+                            }
+                            runCatching { usbManager.rebootDevice("") }
+                        }
+                    } finally {
+                        stageDir.deleteRecursively()
                     }
                 }
             }
 
             flashResult.fold(
                 onSuccess = {
+                    val count = _flashState.value.totalPartitions
                     _flashState.update {
                         it.copy(
                             isRunning = false,
                             isComplete = true,
-                            completedPartitions = steps.size,
+                            completedPartitions = count,
                             progress = 1f,
                             currentPartition = "Complete",
                             statusMessage = "ROM flashing completed successfully (${state.flashMode.title}).",
-                            activityEvents = it.activityEvents + "All ${steps.size} partitions flashed successfully."
+                            activityEvents = it.activityEvents + "All $count Fastboot step(s) completed."
                         )
                     }
                 },
@@ -826,9 +1142,46 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private suspend fun flashLocalFileRespectingSparse(
+        partition: String,
+        file: java.io.File,
+        maxDownloadSize: Long,
+        sliceWorkDir: java.io.File,
+        onProgress: (Float) -> Unit
+    ) {
+        val len = file.length()
+        if (len <= maxDownloadSize) {
+            file.inputStream().buffered(64 * 1024).use { fis ->
+                usbManager.flashPartitionStream(partition, len, fis, onProgress).getOrThrow()
+            }
+            return
+        }
+
+        if (!SparseImageHelper.isSparseFile(file)) {
+            error("Partition image ${file.name} (${FormatUtils.formatBytes(len)}) exceeds Fastboot max-download-size (${FormatUtils.formatBytes(maxDownloadSize)}) and is not sparse.")
+        }
+
+        val estSlices = ((len / maxDownloadSize).coerceAtLeast(1L) + 1L).toFloat()
+        SparseImageHelper.streamResparesedSlices(file, maxDownloadSize, sliceWorkDir) { slice ->
+            _flashState.update {
+                it.copy(
+                    statusMessage = "Flashing $partition (sparse chunk #${slice.sliceIndex + 1}, ${FormatUtils.formatBytes(slice.sizeBytes)})..."
+                )
+            }
+            slice.file.inputStream().buffered(64 * 1024).use { fis ->
+                usbManager.flashPartitionStream(partition, slice.sizeBytes, fis) { partProg ->
+                    val frac = ((slice.sliceIndex + partProg) / estSlices).coerceIn(0f, 0.99f)
+                    onProgress(frac)
+                }.getOrThrow()
+            }
+        }
+        onProgress(1f)
+    }
+
     fun cancelFastbootFlash() {
         flashJob?.cancel()
         flashJob = null
+        java.io.File(getApplication<Application>().cacheDir, "miflash_stage").deleteRecursively()
         _flashState.update {
             it.copy(isRunning = false, statusMessage = "Flashing cancelled.", errorMessage = null)
         }

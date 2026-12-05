@@ -1,10 +1,12 @@
 package com.maheshtechnicals.mitoolplus.core
 
+import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
 import com.maheshtechnicals.mitoolplus.data.model.FastbootFlashStep
 import com.maheshtechnicals.mitoolplus.data.model.FlashMode
 import java.io.BufferedInputStream
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.GZIPInputStream
 
@@ -15,15 +17,14 @@ data class TgzInspectionResult(
 )
 
 /**
- * Pure-Kotlin streaming POSIX/USTAR TAR + GZIP reader for Xiaomi Fastboot ROM (.tgz) archives.
+ * Streaming POSIX/USTAR/GNU/PAX TAR + GZIP reader & script parser for Xiaomi Fastboot ROMs.
  */
 object TgzRomParser {
 
     private const val BLOCK_SIZE = 512
-    private val FLASH_CMD_REGEX = Regex("""fastboot\s+(?:-\S+\s+)*flash\s+([A-Za-z0-9_]+)\s+([^\s;|&]+)""")
 
     fun inspectTgz(rawStream: InputStream): TgzInspectionResult {
-        val scripts = mutableMapOf<String, String>()
+        val scripts = linkedMapOf<String, String>()
         val imageEntries = linkedMapOf<String, Long>()
         var totalEntries = 0
 
@@ -32,9 +33,11 @@ object TgzRomParser {
                 totalEntries++
                 val normalized = name.trimStart('.', '/')
                 val baseName = normalized.substringAfterLast('/')
-                if (baseName.endsWith(".sh") && size in 1..256_000L) {
+                if ((baseName.endsWith(".sh", ignoreCase = true) || baseName.endsWith(".bat", ignoreCase = true)) &&
+                    size in 1..256_000L
+                ) {
                     scripts[baseName] = entryStream.readBytes().toString(Charsets.UTF_8)
-                } else if ((normalized.endsWith(".img") || normalized.endsWith(".bin") || normalized.endsWith(".elf") || normalized.endsWith(".mbn")) && size > 0L) {
+                } else if (isFlashableImageName(normalized) && size > 0L) {
                     imageEntries[normalized] = size
                 }
             }
@@ -46,40 +49,221 @@ object TgzRomParser {
         )
     }
 
+    fun isFlashableImageName(path: String): Boolean {
+        val lower = path.lowercase()
+        return lower.endsWith(".img") ||
+            lower.endsWith(".bin") ||
+            lower.endsWith(".elf") ||
+            lower.endsWith(".mbn") ||
+            lower.endsWith(".raw")
+    }
+
     fun resolveFlashSteps(
         inspection: TgzInspectionResult,
         mode: FlashMode
-    ): List<FastbootFlashStep> {
-        val scriptText = inspection.scripts[mode.scriptName]
-            ?: inspection.scripts["flash_all.sh"]
-            ?: inspection.scripts.values.firstOrNull()
+    ): List<FastbootFlashStep> =
+        resolveFlashActions(inspection.scripts, inspection.imageEntries, mode)
+            .filterIsInstance<FastbootAction.Flash>()
+            .map { FastbootFlashStep(partition = it.partition, imageFileName = it.imageFileName) }
 
+    fun resolveFlashActions(
+        scripts: Map<String, String>,
+        imageEntries: Map<String, Long>,
+        mode: FlashMode,
+        isAbDevice: Boolean? = null
+    ): List<FastbootAction> {
+        val scriptText = selectBestScript(scripts, mode)
         if (scriptText != null) {
-            val steps = mutableListOf<FastbootFlashStep>()
-            scriptText.lineSequence().forEach { line ->
-                val trimmed = line.trim()
-                if (trimmed.startsWith("#")) return@forEach
-                val match = FLASH_CMD_REGEX.find(trimmed) ?: return@forEach
-                val partition = match.groupValues[1]
-                val rawPath = match.groupValues[2].trim('"', '\'')
-                val targetName = rawPath.substringAfterLast('/')
-                val matchedEntry = inspection.imageEntries.keys.firstOrNull {
-                    it == rawPath.trimStart('.', '/') || it.substringAfterLast('/') == targetName
-                }
-                if (matchedEntry != null) {
-                    steps.add(FastbootFlashStep(partition = partition, imageFileName = matchedEntry))
-                }
-            }
-            if (steps.isNotEmpty()) return steps
+            val actions = parseScriptActions(scriptText, imageEntries, isAbDevice)
+            if (actions.any { it is FastbootAction.Flash }) return actions
         }
 
         // Fallback: map standard images/* files directly by filename
-        return inspection.imageEntries.keys.mapNotNull { entryName ->
+        return imageEntries.entries.mapNotNull { (entryName, size) ->
             val file = entryName.substringAfterLast('/')
-            if (!file.endsWith(".img")) return@mapNotNull null
-            val partition = file.removeSuffix(".img")
-            FastbootFlashStep(partition = partition, imageFileName = entryName)
+            if (!file.endsWith(".img", ignoreCase = true)) return@mapNotNull null
+            val partition = file.substringBeforeLast('.')
+            FastbootAction.Flash(partition = partition, imageFileName = entryName, sizeBytes = size)
         }
+    }
+
+    fun selectBestScript(scripts: Map<String, String>, mode: FlashMode): String? {
+        if (scripts.isEmpty()) return null
+        val candidates = when (mode) {
+            FlashMode.CLEAN_ALL -> listOf(
+                "flash_all.sh",
+                "linux_fastboot_first_install_with_data_format.sh",
+                "flash_all.bat",
+                "windows_fastboot_first_install_with_data_format.bat"
+            )
+            FlashMode.SAVE_USER_DATA -> listOf(
+                "flash_all_except_storage.sh",
+                "flash_all_except_data_storage.sh",
+                "linux_fastboot_update_rom.sh",
+                "flash_all_except_storage.bat",
+                "flash_all_except_data_storage.bat",
+                "windows_fastboot_update_rom.bat",
+                "flash_all.sh"
+            )
+            FlashMode.CLEAN_ALL_AND_LOCK -> listOf(
+                "flash_all_lock.sh",
+                "flash_all_lock.bat",
+                "flash_all.sh",
+                "flash_all.bat"
+            )
+        }
+        for (name in candidates) {
+            val hit = scripts.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+            if (hit != null) return hit
+        }
+        return scripts.entries.firstOrNull { it.key.endsWith(".sh", ignoreCase = true) }?.value
+            ?: scripts.values.firstOrNull()
+    }
+
+    /**
+     * Parses official Xiaomi `flash_all*.sh` / `.bat` and Xiaomi.eu scripts, handling `$*`, `%*`,
+     * `` `dirname $0`/ ``, `%~dp0\`, flags, `flash`, `erase`, `set_active`, `oem`, and `reboot`.
+     */
+    fun parseScriptActions(
+        scriptText: String,
+        imageEntries: Map<String, Long>,
+        isAbDevice: Boolean? = null
+    ): List<FastbootAction> {
+        val actions = mutableListOf<FastbootAction>()
+
+        scriptText.lineSequence().forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() ||
+                trimmed.startsWith("#") ||
+                trimmed.startsWith("::") ||
+                trimmed.startsWith("REM ", ignoreCase = true) ||
+                trimmed.startsWith("@echo", ignoreCase = true) ||
+                trimmed.startsWith("echo ", ignoreCase = true)
+            ) {
+                return@forEach
+            }
+
+            // Strip shell failure suffix `|| ...` and Windows caret continuations
+            val beforeOr = trimmed.substringBefore("||").substringBefore("&&").trim()
+            if (!beforeOr.contains("fastboot", ignoreCase = true)) return@forEach
+
+            val normalizedCmd = beforeOr
+                .replace("`dirname $0`/", "")
+                .replace("$(dirname $0)/", "")
+                .replace("$(dirname \"$0\")/", "")
+                .replace("%~dp0\\", "")
+                .replace("%~dp0/", "")
+                .replace("%~dp0", "")
+                .replace("$*", " ")
+                .replace("%*", " ")
+                .replace('\\', '/')
+
+            val tokens = tokenizeCommand(normalizedCmd)
+            val fbIdx = tokens.indexOfFirst {
+                val base = it.substringAfterLast('/').lowercase()
+                base == "fastboot" || base == "fastboot.exe"
+            }
+            if (fbIdx < 0) return@forEach
+
+            val args = mutableListOf<String>()
+            var i = fbIdx + 1
+            while (i < tokens.size) {
+                val tok = tokens[i]
+                when {
+                    tok == "-s" && i + 1 < tokens.size -> i += 2 // skip serial arg if scripted
+                    tok.startsWith("-") -> i += 1 // skip flags like --disable-verity
+                    else -> {
+                        args.add(tok)
+                        i += 1
+                    }
+                }
+            }
+            if (args.isEmpty()) return@forEach
+
+            when (args[0].lowercase()) {
+                "flash" -> if (args.size >= 3) {
+                    val rawPart = args[1]
+                    val rawPath = args[2].trim('"', '\'')
+                    val targetName = rawPath.substringAfterLast('/')
+                    val matchedEntry = imageEntries.keys.firstOrNull {
+                        it.equals(rawPath.trimStart('.', '/'), ignoreCase = true) ||
+                            it.substringAfterLast('/').equals(targetName, ignoreCase = true)
+                    } ?: return@forEach
+                    val size = imageEntries[matchedEntry] ?: 0L
+
+                    if (rawPart.endsWith("_ab", ignoreCase = true) && isAbDevice != false) {
+                        val base = rawPart.dropLast(3)
+                        actions.add(FastbootAction.Flash("${base}_a", matchedEntry, size))
+                        actions.add(FastbootAction.Flash("${base}_b", matchedEntry, size))
+                    } else if (rawPart.endsWith("_ab", ignoreCase = true) && isAbDevice == false) {
+                        actions.add(FastbootAction.Flash(rawPart.dropLast(3), matchedEntry, size))
+                    } else {
+                        actions.add(FastbootAction.Flash(rawPart, matchedEntry, size))
+                    }
+                }
+                "erase" -> if (args.size >= 2) {
+                    actions.add(FastbootAction.Erase(args[1]))
+                }
+                "set_active" -> if (args.size >= 2) {
+                    actions.add(FastbootAction.SetActiveSlot(args[1]))
+                }
+                "oem" -> if (args.size >= 2) {
+                    actions.add(FastbootAction.OemCommand(args.drop(1).joinToString(" ")))
+                }
+                "reboot" -> {
+                    val target = args.getOrNull(1).orEmpty()
+                    actions.add(FastbootAction.RebootTarget(target))
+                }
+                "reboot-bootloader" -> actions.add(FastbootAction.RebootTarget("bootloader"))
+                "reboot-fastboot" -> actions.add(FastbootAction.RebootTarget("fastboot"))
+            }
+        }
+        return actions
+    }
+
+    fun extractSafetyMetadata(scripts: Map<String, String>): Pair<String, String> {
+        var product = ""
+        var anti = ""
+        val combined = scripts.values.joinToString("\n")
+
+        Regex("""(?:CURRENT_PRODUCT\s*=|\^\s*product:\s*\*?|product\s*[:=]\s*\*?)([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+            .find(combined)
+            ?.let { product = it.groupValues[1].trim() }
+
+        if (product.isBlank()) {
+            Regex("""grep\s+.*?"product:\s*([A-Za-z0-9_]+)"""", RegexOption.IGNORE_CASE)
+                .find(combined)
+                ?.let { product = it.groupValues[1].trim() }
+        }
+
+        Regex("""CURRENT_ANTI_VER\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(combined)
+            ?.let { anti = it.groupValues[1].trim() }
+
+        return product to anti
+    }
+
+    private fun tokenizeCommand(line: String): List<String> {
+        val result = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inQuote: Char? = null
+        for (ch in line) {
+            when {
+                inQuote != null -> {
+                    if (ch == inQuote) inQuote = null else cur.append(ch)
+                }
+                ch == '"' || ch == '\'' -> inQuote = ch
+                ch.isWhitespace() -> {
+                    if (cur.isNotEmpty()) {
+                        result.add(cur.toString())
+                        cur.setLength(0)
+                    }
+                }
+                else -> cur.append(ch)
+            }
+        }
+        if (cur.isNotEmpty()) result.add(cur.toString())
+        return result
     }
 
     fun streamSelectedImages(
@@ -96,6 +280,47 @@ object TgzRomParser {
                 }
             }
         }
+    }
+
+    /**
+     * Streams ONLY the needed images sequentially to disk under [outputDir] using a 64 KB buffer
+     * so multi-gigabyte Fastboot ROMs (`super.img`) never cause OutOfMemoryError on Android.
+     */
+    fun extractSelectedToDirectory(
+        rawStream: InputStream,
+        neededImageNames: Set<String>,
+        outputDir: File,
+        isCancelled: () -> Boolean = { false },
+        onFileProgress: (entryName: String, bytesWritten: Long, totalSize: Long) -> Unit = { _, _, _ -> }
+    ): Map<String, File> {
+        outputDir.mkdirs()
+        val extracted = linkedMapOf<String, File>()
+        val copyBuf = ByteArray(64 * 1024)
+        var idx = 0
+
+        openTarStream(rawStream).use { tar ->
+            iterateTarEntries(tar) { name, size, entryStream ->
+                if (isCancelled()) error("Extraction cancelled")
+                val normalized = name.trimStart('.', '/')
+                if (normalized in neededImageNames && size > 0L) {
+                    val safeName = "${idx++}_${normalized.substringAfterLast('/')}"
+                    val outFile = File(outputDir, safeName)
+                    var written = 0L
+                    FileOutputStream(outFile).use { fos ->
+                        while (true) {
+                            if (isCancelled()) error("Extraction cancelled")
+                            val n = entryStream.read(copyBuf)
+                            if (n <= 0) break
+                            fos.write(copyBuf, 0, n)
+                            written += n
+                            onFileProgress(normalized, written, size)
+                        }
+                    }
+                    extracted[normalized] = outFile
+                }
+            }
+        }
+        return extracted
     }
 
     private fun openTarStream(rawStream: InputStream): InputStream {
@@ -131,7 +356,6 @@ object TgzRomParser {
             val typeFlag = header[156].toInt().toChar()
 
             if (typeFlag == 'L') {
-                // GNU TAR long link name
                 val nameBytes = readExactBytes(tar, size)
                 pendingLongName = nameBytes.toString(Charsets.UTF_8).trimEnd('\u0000', '\n')
                 skipPadding(tar, size)
@@ -142,7 +366,6 @@ object TgzRomParser {
             pendingLongName = null
 
             if (typeFlag == 'x' || typeFlag == 'g') {
-                // Skip PAX extended header payload
                 skipExactBytes(tar, size)
                 skipPadding(tar, size)
                 continue
@@ -159,7 +382,6 @@ object TgzRomParser {
     }
 
     private fun parseOctal(buf: ByteArray, offset: Int, len: Int): Long {
-        // Handle base-256 big-endian encoding used for huge TAR entries (>8 GB)
         if ((buf[offset].toInt() and 0x80) != 0) {
             var value = 0L
             for (i in 1 until len) {

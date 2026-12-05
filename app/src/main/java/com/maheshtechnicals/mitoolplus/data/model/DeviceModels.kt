@@ -112,20 +112,54 @@ data class FastbootFlashStep(
     val imageFileName: String
 )
 
+enum class RomPackageType(val label: String) {
+    UNKNOWN("Unselected"),
+    TGZ_FASTBOOT("Fastboot Archive (.tgz / .tar.gz / .tar)"),
+    ZIP_FASTBOOT("Fastboot ZIP Archive (.zip)"),
+    FOLDER_FASTBOOT("Extracted Fastboot Folder"),
+    SINGLE_IMAGE("Single Partition Image (.img / .bin)"),
+    RECOVERY_OTA_ZIP("Recovery / OTA Package (.zip)"),
+    PAYLOAD_OTA("A/B Payload OTA (payload.bin)")
+}
+
+sealed class FastbootAction {
+    data class Flash(val partition: String, val imageFileName: String, val sizeBytes: Long = 0L) : FastbootAction()
+    data class Erase(val partition: String) : FastbootAction()
+    data class SetActiveSlot(val slot: String) : FastbootAction()
+    data class OemCommand(val command: String) : FastbootAction()
+    data class RebootTarget(val target: String) : FastbootAction()
+
+    fun summaryLabel(): String = when (this) {
+        is Flash -> "flash $partition <- ${imageFileName.substringAfterLast('/')}"
+        is Erase -> "erase $partition"
+        is SetActiveSlot -> "set_active $slot"
+        is OemCommand -> "oem $command"
+        is RebootTarget -> if (target.isBlank()) "reboot" else "reboot-$target"
+    }
+}
+
 data class FlashTaskState(
     val isRunning: Boolean = false,
     val isInspecting: Boolean = false,
     val selectedFileName: String = "",
     val selectedFileUri: String = "",
+    val romType: RomPackageType = RomPackageType.UNKNOWN,
     val romValid: Boolean = false,
+    val isRecoveryOtaWarning: Boolean = false,
+    val targetProductCodename: String = "",
+    val antiRollbackRequired: String = "",
     val detectedScripts: List<String> = emptyList(),
     val detectedSteps: List<FastbootFlashStep> = emptyList(),
+    val plannedActions: List<FastbootAction> = emptyList(),
     val flashMode: FlashMode = FlashMode.CLEAN_ALL,
+    val autoReboot: Boolean = true,
+    val singlePartitionName: String = "boot",
+    val totalRomBytes: Long = 0L,
     val currentPartition: String = "",
     val completedPartitions: Int = 0,
     val totalPartitions: Int = 0,
     val progress: Float = 0f,
-    val statusMessage: String = "Select a Xiaomi Fastboot ROM (.tgz) to begin",
+    val statusMessage: String = "Select a Xiaomi Fastboot ROM (.tgz, .zip, folder, or .img) to begin",
     val activityEvents: List<String> = emptyList(),
     val isComplete: Boolean = false,
     val errorMessage: String? = null

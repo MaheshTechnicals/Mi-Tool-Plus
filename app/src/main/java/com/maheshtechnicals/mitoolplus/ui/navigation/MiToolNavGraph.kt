@@ -125,6 +125,12 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     state = flashState,
                     onRomSelected = viewModel::selectFastbootRom,
                     onModeChanged = viewModel::setFlashMode,
+                    onAutoRebootChanged = viewModel::setAutoReboot,
+                    onSinglePartitionChanged = viewModel::setSinglePartitionName,
+                    onOpenAssistantForRecoveryRom = {
+                        viewModel.handoffSelectedRomToAssistant()
+                        navController.navigate(Route.Assistant.path)
+                    },
                     onStartFlash = viewModel::startFastbootFlash,
                     onCancelFlash = viewModel::cancelFastbootFlash
                 )

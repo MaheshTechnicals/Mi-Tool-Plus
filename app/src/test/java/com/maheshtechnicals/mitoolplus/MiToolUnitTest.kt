@@ -2,6 +2,7 @@ package com.maheshtechnicals.mitoolplus
 
 import com.maheshtechnicals.mitoolplus.core.ApplyParseResult
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
+import com.maheshtechnicals.mitoolplus.core.MiFlashRomManager
 import com.maheshtechnicals.mitoolplus.core.RawApiCallResult
 import com.maheshtechnicals.mitoolplus.core.RecoveryRomInspector
 import com.maheshtechnicals.mitoolplus.core.RemoteZipExtractor
@@ -10,6 +11,7 @@ import com.maheshtechnicals.mitoolplus.core.XiaomiCommunityClient
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
 import com.maheshtechnicals.mitoolplus.core.XiaomiUnlockClient
 import com.maheshtechnicals.mitoolplus.usb.FastbootProtocol
+import com.maheshtechnicals.mitoolplus.usb.SparseImageHelper
 import com.maheshtechnicals.mitoolplus.core.timing.ApplyExecutor
 import com.maheshtechnicals.mitoolplus.core.timing.BurstEngine
 import com.maheshtechnicals.mitoolplus.core.timing.ClockProvider
@@ -21,8 +23,10 @@ import com.maheshtechnicals.mitoolplus.data.model.AccountApplyState
 import com.maheshtechnicals.mitoolplus.data.model.ApplyLogLevel
 import com.maheshtechnicals.mitoolplus.data.model.ApplyOutcome
 import com.maheshtechnicals.mitoolplus.data.model.DataCenterRegion
+import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
 import com.maheshtechnicals.mitoolplus.data.model.FlashMode
 import com.maheshtechnicals.mitoolplus.data.model.LatencyQuality
+import com.maheshtechnicals.mitoolplus.data.model.RomPackageType
 import com.maheshtechnicals.mitoolplus.data.model.TimingProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -311,6 +315,105 @@ class MiToolUnitTest {
         assertEquals(0x0A.toByte(), bytes[0])
         assertEquals(0x1B.toByte(), bytes[1])
         assertEquals(0xFF.toByte(), bytes[2])
+    }
+
+    @Test
+    fun tgzRomParser_parsesRealXiaomiVariablesAbSlotsEraseAndLock() {
+        val script = """
+            #!/bin/bash
+            CURRENT_ANTI_VER=2
+            fastboot $* getvar product 2>&1 | grep "^product: *fuxi"
+            fastboot $* flash vbmeta_ab `dirname $0`/images/vbmeta.img || exit 1
+            fastboot $* erase metadata || exit 1
+            fastboot $* set_active a || exit 1
+            fastboot $* oem lock || exit 1
+        """.trimIndent()
+        val images = mapOf("fuxi_images/images/vbmeta.img" to 4096L)
+        val actions = TgzRomParser.parseScriptActions(script, images, isAbDevice = true)
+        assertEquals(5, actions.size)
+        assertEquals(FastbootAction.Flash("vbmeta_a", "fuxi_images/images/vbmeta.img", 4096L), actions[0])
+        assertEquals(FastbootAction.Flash("vbmeta_b", "fuxi_images/images/vbmeta.img", 4096L), actions[1])
+        assertEquals(FastbootAction.Erase("metadata"), actions[2])
+        assertEquals(FastbootAction.SetActiveSlot("a"), actions[3])
+        assertEquals(FastbootAction.OemCommand("lock"), actions[4])
+
+        val (product, anti) = TgzRomParser.extractSafetyMetadata(mapOf("flash_all_lock.sh" to script))
+        assertEquals("fuxi", product)
+        assertEquals("2", anti)
+    }
+
+    @Test
+    fun miFlashRomManager_inspectsFastbootZipAndRecoveryOtaZip() {
+        val fbZip = buildZip(
+            mapOf(
+                "linux_fastboot_first_install_with_data_format.sh" to "fastboot $* flash boot images/boot.img\n".toByteArray(),
+                "images/boot.img" to ByteArray(2048) { 0x11 }
+            )
+        )
+        val fbRes = MiFlashRomManager.inspectZip(ByteArrayInputStream(fbZip), "xiaomi.eu_rom.zip")
+        assertEquals(RomPackageType.ZIP_FASTBOOT, fbRes.packageType)
+        assertFalse(fbRes.isRecoveryOta)
+        val resolved = MiFlashRomManager.resolveActions(fbRes, FlashMode.CLEAN_ALL, "boot")
+        assertEquals(1, resolved.size)
+        assertEquals(FastbootAction.Flash("boot", "images/boot.img", 2048L), resolved.first())
+
+        val otaZip = buildZip(
+            mapOf(
+                "META-INF/com/google/android/update-binary" to "#!/sbin/sh".toByteArray(),
+                "system.new.dat.br" to ByteArray(512)
+            )
+        )
+        val otaRes = MiFlashRomManager.inspectZip(ByteArrayInputStream(otaZip), "miui_ota.zip")
+        assertEquals(RomPackageType.RECOVERY_OTA_ZIP, otaRes.packageType)
+        assertTrue(otaRes.isRecoveryOta)
+    }
+
+    @Test
+    fun sparseImageHelper_parsesAndStreamsValidSparseImage() = runBlocking {
+        val blockSize = 4096L
+        val chunkPayload = ByteArray(4096) { 0x5A }
+        val totalChunks = 3
+        val tmpIn = java.io.File.createTempFile("test_sparse_in", ".img")
+        val sliceDir = java.io.File(tmpIn.parentFile, "test_sparse_slices_${System.nanoTime()}")
+        try {
+            java.io.FileOutputStream(tmpIn).use { fos ->
+                fos.write(SparseImageHelper.buildSparseHeaderBytes(blockSize, totalChunks.toLong(), totalChunks))
+                repeat(totalChunks) {
+                    fos.write(
+                        SparseImageHelper.encodeChunkHeader(
+                            SparseImageHelper.CHUNK_TYPE_RAW,
+                            0,
+                            1L,
+                            12L + chunkPayload.size
+                        )
+                    )
+                    fos.write(chunkPayload)
+                }
+            }
+            assertTrue(SparseImageHelper.isSparseFile(tmpIn))
+            val slicesSeen = mutableListOf<Long>()
+            SparseImageHelper.streamResparesedSlices(tmpIn, 32L * 1024L * 1024L, sliceDir) { slice ->
+                slicesSeen.add(slice.sizeBytes)
+                assertTrue(SparseImageHelper.isSparseFile(slice.file))
+            }
+            assertEquals(1, slicesSeen.size)
+            assertEquals(tmpIn.length(), slicesSeen.first())
+        } finally {
+            tmpIn.delete()
+            sliceDir.deleteRecursively()
+        }
+    }
+
+    private fun buildZip(files: Map<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zos ->
+            files.forEach { (name, bytes) ->
+                zos.putNextEntry(java.util.zip.ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+        return out.toByteArray()
     }
 
     private fun buildTgz(files: Map<String, ByteArray>): ByteArray {

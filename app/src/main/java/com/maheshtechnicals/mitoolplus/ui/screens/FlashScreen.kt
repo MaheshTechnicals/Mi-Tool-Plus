@@ -1,45 +1,59 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.maheshtechnicals.mitoolplus.core.FormatUtils
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
 import com.maheshtechnicals.mitoolplus.data.model.FlashMode
 import com.maheshtechnicals.mitoolplus.data.model.FlashTaskState
+import com.maheshtechnicals.mitoolplus.data.model.RomPackageType
 import com.maheshtechnicals.mitoolplus.ui.components.SectionHeader
 import com.maheshtechnicals.mitoolplus.ui.components.StatusBanner
 import com.maheshtechnicals.mitoolplus.ui.theme.MiCyan
 import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
 
 @Composable
 fun FlashScreen(
     device: ConnectedDevice,
     state: FlashTaskState,
-    onRomSelected: (Uri, String) -> Unit,
+    onRomSelected: (Uri, String, Boolean) -> Unit,
     onModeChanged: (FlashMode) -> Unit,
+    onAutoRebootChanged: (Boolean) -> Unit,
+    onSinglePartitionChanged: (String) -> Unit,
+    onOpenAssistantForRecoveryRom: () -> Unit,
     onStartFlash: () -> Unit,
     onCancelFlash: () -> Unit
 ) {
     val context = LocalContext.current
     var showActivityDetails by remember { mutableStateOf(false) }
+    var showActionPreview by remember { mutableStateOf(false) }
     var showDestructiveConfirm by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -50,20 +64,42 @@ fun FlashScreen(
                 val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (cursor.moveToFirst() && idx >= 0) cursor.getString(idx) else null
             } ?: uri.lastPathSegment ?: "fastboot_rom.tgz"
-            onRomSelected(uri, name)
+            onRomSelected(uri, name, false)
         }
     }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            val treeId = DocumentsContract.getTreeDocumentId(treeUri)
+            val folderName = treeId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Fastboot ROM Folder" }
+            onRomSelected(treeUri, folderName, true)
+        }
+    }
+
+    val isFullRomPackage = state.romType in setOf(
+        RomPackageType.TGZ_FASTBOOT,
+        RomPackageType.ZIP_FASTBOOT,
+        RomPackageType.FOLDER_FASTBOOT
+    )
+
+    val codenameMismatch = state.targetProductCodename.isNotBlank() &&
+        device.mode == ConnectionMode.FASTBOOT &&
+        device.codename.isNotBlank() &&
+        device.codename != "—" &&
+        !device.codename.equals(state.targetProductCodename, ignoreCase = true)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         SectionHeader(
             title = "Mi Flash",
-            subtitle = "Flash Xiaomi Fastboot ROMs (.tgz) cleanly over USB OTG"
+            subtitle = "Zero-OOM USB OTG flasher supporting TGZ, TAR, ZIP, Extracted Folders & Single IMG"
         )
 
         StatusBanner(
@@ -72,87 +108,193 @@ fun FlashScreen(
             isSuccess = state.isComplete
         )
 
-        // ROM File Picker Card
+        // ROM Source Picker Card
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .clickable(enabled = !state.isRunning && !state.isInspecting) {
-                    filePicker.launch(arrayOf("*/*"))
-                },
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MiCyan.copy(alpha = 0.45f))
         ) {
-            Row(
+            Column(
                 modifier = Modifier.padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (state.isInspecting) {
-                    CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp, color = MiCyan)
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderZip,
-                        contentDescription = null,
-                        tint = MiCyan,
-                        modifier = Modifier.size(34.dp)
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (state.isInspecting) {
+                        CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 3.dp, color = MiCyan)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = null,
+                            tint = MiCyan,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.selectedFileName.ifBlank { "Select Xiaomi / HyperOS ROM" },
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = when {
+                                state.isInspecting -> "Scanning ROM structure & scripts..."
+                                state.romValid -> "${state.romType.label} • ${state.plannedActions.size} steps"
+                                else -> "Supports .tgz, .tar.gz, .tar, Fastboot .zip, extracted folders & .img"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.selectedFileName.ifBlank { "Choose Fastboot ROM (.tgz)" },
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = when {
-                            state.isInspecting -> "Scanning TAR/GZIP archive..."
-                            state.romValid -> "${state.detectedSteps.size} partitions ready • Tap to change"
-                            state.selectedFileName.isBlank() -> "Tap to browse internal storage"
-                            else -> "Tap to change ROM package"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        enabled = !state.isRunning && !state.isInspecting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pick File")
+                    }
+                    OutlinedButton(
+                        onClick = { folderPicker.launch(null) },
+                        enabled = !state.isRunning && !state.isInspecting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pick Folder")
+                    }
                 }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null)
+
+                if (state.romValid) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MetaBadge(
+                            label = when (state.romType) {
+                                RomPackageType.TGZ_FASTBOOT -> "TGZ/TAR"
+                                RomPackageType.ZIP_FASTBOOT -> "Fastboot ZIP"
+                                RomPackageType.FOLDER_FASTBOOT -> "Folder"
+                                RomPackageType.SINGLE_IMAGE -> "Single IMG"
+                                else -> state.romType.name
+                            },
+                            color = MiCyan
+                        )
+                        if (state.targetProductCodename.isNotBlank()) {
+                            MetaBadge(
+                                label = "Target: ${state.targetProductCodename}",
+                                color = if (codenameMismatch) StatusDanger else StatusSuccess
+                            )
+                        }
+                        if (state.antiRollbackRequired.isNotBlank()) {
+                            MetaBadge(label = "ARB v${state.antiRollbackRequired}", color = MiOrange)
+                        }
+                        if (state.totalRomBytes > 0L) {
+                            MetaBadge(label = FormatUtils.formatBytes(state.totalRomBytes), color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
             }
         }
 
-        // Flash Mode Radio Cards
-        Text("Flash Strategy", style = MaterialTheme.typography.titleMedium)
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            FlashMode.entries.forEach { mode ->
-                val selected = state.flashMode == mode
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(enabled = !state.isRunning) { onModeChanged(mode) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (selected) MiOrange.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) MiOrange else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                    )
+        if (state.isRecoveryOtaWarning) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = StatusWarning.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    Text(
+                        text = "Recovery / OTA Package Detected",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StatusWarning
+                    )
+                    Text(
+                        text = state.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenAssistantForRecoveryRom,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                     ) {
-                        RadioButton(
-                            selected = selected,
-                            onClick = { if (!state.isRunning) onModeChanged(mode) }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(mode.title, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = mode.subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (mode == FlashMode.CLEAN_ALL_AND_LOCK) StatusDanger
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open in Mi Assistant (Sideload)")
+                    }
+                }
+            }
+        }
+
+        if (codenameMismatch) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = StatusDanger.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger)
+                    Text(
+                        text = "Codename mismatch: Connected phone is '${device.codename}', but ROM targets '${state.targetProductCodename}'.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusDanger
+                    )
+                }
+            }
+        }
+
+        // Single Partition Image Target Selector
+        if (state.romType == RomPackageType.SINGLE_IMAGE && state.romValid) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Target Fastboot Partition", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = state.singlePartitionName,
+                        onValueChange = onSinglePartitionChanged,
+                        label = { Text("Partition Name (e.g. boot, init_boot, vbmeta)") },
+                        singleLine = true,
+                        enabled = !state.isRunning,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("boot", "init_boot", "recovery", "vendor_boot", "vbmeta", "dtbo", "super").forEach { part ->
+                            FilterChip(
+                                selected = state.singlePartitionName.equals(part, ignoreCase = true),
+                                onClick = { if (!state.isRunning) onSinglePartitionChanged(part) },
+                                label = { Text(part) }
                             )
                         }
                     }
@@ -160,8 +302,113 @@ fun FlashScreen(
             }
         }
 
+        // Flash Strategy Radio Cards (Full ROM Packages)
+        if (state.romType == RomPackageType.UNKNOWN || isFullRomPackage) {
+            Text("Flash Strategy", style = MaterialTheme.typography.titleMedium)
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlashMode.entries.forEach { mode ->
+                    val selected = state.flashMode == mode
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(enabled = !state.isRunning) { onModeChanged(mode) },
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (selected) MiOrange.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) MiOrange else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = { if (!state.isRunning) onModeChanged(mode) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(mode.title, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = mode.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (mode == FlashMode.CLEAN_ALL_AND_LOCK) StatusDanger
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Reboot & Planned Script Actions Preview
+        if (state.romValid) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Reboot After Flashing", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Reboots into system automatically when all steps finish",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.autoReboot,
+                            onCheckedChange = { if (!state.isRunning) onAutoRebootChanged(it) }
+                        )
+                    }
+
+                    if (state.plannedActions.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showActionPreview = !showActionPreview },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text(
+                                if (showActionPreview) "Hide Script Sequence (${state.plannedActions.size})"
+                                else "Preview Script Sequence (${state.plannedActions.size} steps)"
+                            )
+                        }
+                        if (showActionPreview) {
+                            state.plannedActions.take(20).forEachIndexed { idx, act ->
+                                Text(
+                                    text = "${idx + 1}. ${act.summaryLabel()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (state.plannedActions.size > 20) {
+                                Text(
+                                    text = "... +${state.plannedActions.size - 20} more steps",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MiCyan
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Live Partition Progress Card
-        if (state.isRunning || state.isComplete) {
+        if (state.isRunning || state.isComplete || state.activityEvents.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -176,8 +423,8 @@ fun FlashScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Partition: ${state.currentPartition}",
-                            style = MaterialTheme.typography.titleMedium
+                            text = "${state.currentPartition.ifBlank { "Idle" }} (${state.completedPartitions}/${state.totalPartitions})",
+                            style = MaterialTheme.typography.titleSmall
                         )
                         Text(
                             text = "${(state.progress * 100).toInt()}%",
@@ -193,13 +440,14 @@ fun FlashScreen(
                             .clip(RoundedCornerShape(50))
                     )
                     TextButton(onClick = { showActivityDetails = !showActivityDetails }) {
-                        Text(if (showActivityDetails) "Hide Step Details" else "View Step Details")
+                        Text(if (showActivityDetails) "Hide Flash Log" else "View Flash Log (${state.activityEvents.size})")
                     }
                     if (showActivityDetails) {
-                        state.activityEvents.forEach { event ->
+                        state.activityEvents.takeLast(25).forEach { event ->
                             Text(
                                 text = "• $event",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -210,21 +458,30 @@ fun FlashScreen(
 
         Button(
             onClick = {
-                if (state.flashMode.isDestructive && state.romValid && device.mode == ConnectionMode.FASTBOOT) {
+                val requiresWipeDialog = (isFullRomPackage && state.flashMode.isDestructive) ||
+                    state.romType == RomPackageType.SINGLE_IMAGE
+                if (requiresWipeDialog && state.romValid && device.mode == ConnectionMode.FASTBOOT) {
                     showDestructiveConfirm = true
                 } else {
                     onStartFlash()
                 }
             },
-            enabled = !state.isRunning && !state.isInspecting,
+            enabled = !state.isRunning && !state.isInspecting && !state.isRecoveryOtaWarning,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp),
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
         ) {
             Icon(Icons.Rounded.FlashOn, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text(if (state.isRunning) "Flashing ${device.codename}..." else "Start Flashing ROM")
+            Text(
+                when {
+                    state.isRunning -> "Flashing ${device.codename}..."
+                    state.romType == RomPackageType.SINGLE_IMAGE -> "Flash ${state.singlePartitionName} Partition"
+                    else -> "Start Flashing ROM"
+                }
+            )
         }
 
         if (state.isRunning) {
@@ -242,9 +499,20 @@ fun FlashScreen(
         AlertDialog(
             onDismissRequest = { showDestructiveConfirm = false },
             icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
-            title = { Text("Confirm ${state.flashMode.title}") },
+            title = {
+                Text(
+                    if (state.romType == RomPackageType.SINGLE_IMAGE) "Flash '${state.singlePartitionName}'?"
+                    else "Confirm ${state.flashMode.title}"
+                )
+            },
             text = {
-                Text("${state.flashMode.subtitle}. Proceed flashing ${state.selectedFileName}?")
+                Text(
+                    if (state.romType == RomPackageType.SINGLE_IMAGE) {
+                        "This will write ${state.selectedFileName} directly to partition '${state.singlePartitionName}' on ${device.codename}."
+                    } else {
+                        "${state.flashMode.subtitle}. Proceed flashing ${state.selectedFileName}?"
+                    }
+                )
             },
             confirmButton = {
                 Button(
@@ -254,7 +522,7 @@ fun FlashScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = StatusDanger)
                 ) {
-                    Text("Flash ROM")
+                    Text("Flash Now")
                 }
             },
             dismissButton = {
@@ -262,6 +530,23 @@ fun FlashScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun MetaBadge(label: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
 }

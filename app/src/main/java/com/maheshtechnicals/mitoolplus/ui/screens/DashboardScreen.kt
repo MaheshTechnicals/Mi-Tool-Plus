@@ -172,7 +172,7 @@ fun DashboardScreen(
             )
             ToolFeatureCard(
                 title = "Mi Flash",
-                subtitle = "Flash Fastboot .tgz ROMs over USB OTG",
+                subtitle = "Flash .tgz, .zip, folder & .img ROMs",
                 badge = "ROM",
                 icon = Icons.Rounded.FlashOn,
                 accentColor = MiCyan,

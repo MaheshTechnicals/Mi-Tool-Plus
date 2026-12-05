@@ -62,6 +62,26 @@ class FastbootProtocol(
         return combined.trim()
     }
 
+    fun getMaxDownloadSizeBytes(): Long {
+        val raw = getVar("max-download-size").trim()
+        if (raw.isBlank()) return 128L * 1024L * 1024L
+        val parsed = if (raw.startsWith("0x", ignoreCase = true)) {
+            raw.substring(2).toLongOrNull(16)
+        } else {
+            raw.toLongOrNull()
+        }
+        return (parsed ?: (128L * 1024L * 1024L)).coerceIn(16L * 1024L * 1024L, 512L * 1024L * 1024L)
+    }
+
+    fun erasePartition(partition: String): FastbootResponse =
+        sendCommand("erase:$partition", timeoutMs = 60_000)
+
+    fun setActiveSlot(slot: String): FastbootResponse =
+        sendCommand("set_active:${slot.trim()}", timeoutMs = 15_000)
+
+    fun oemCommand(args: String): FastbootResponse =
+        sendCommand("oem ${args.trim()}", timeoutMs = 60_000)
+
     /**
      * Retrieves Xiaomi's hardware bootloader unlock token using both modern `oem get_token`
      * (used on HyperOS / MediaTek / recent Qualcomm bootloaders) and `getvar:token`.
@@ -121,6 +141,54 @@ class FastbootProtocol(
         val staged = downloadData(signedBytes)
         if (!staged.isSuccess) return staged
         return sendCommand("oem unlock", timeoutMs = 60_000)
+    }
+
+    fun downloadStream(
+        totalBytes: Long,
+        stream: java.io.InputStream,
+        onProgress: (Float) -> Unit = {}
+    ): FastbootResponse {
+        val hexSize = String.format("%08x", totalBytes)
+        val headerResp = sendCommand("download:$hexSize")
+        if (!headerResp.payload.startsWith("DATA") && !headerResp.isSuccess) {
+            return FastbootResponse(false, "Device rejected download size: ${headerResp.payload}")
+        }
+
+        val chunkBuf = ByteArray(16 * 1024)
+        var remaining = totalBytes
+        var sentTotal = 0L
+        while (remaining > 0L) {
+            val toRead = minOf(chunkBuf.size.toLong(), remaining).toInt()
+            val n = stream.read(chunkBuf, 0, toRead)
+            if (n <= 0) {
+                return FastbootResponse(false, "Unexpected EOF streaming image at byte $sentTotal")
+            }
+            var off = 0
+            while (off < n) {
+                val sent = connection.bulkTransfer(outEndpoint, chunkBuf, off, n - off, 20_000)
+                if (sent < 0) {
+                    return FastbootResponse(false, "USB transfer interrupted at byte ${sentTotal + off}")
+                }
+                off += sent
+            }
+            sentTotal += n
+            remaining -= n
+            onProgress(sentTotal.toFloat() / totalBytes.coerceAtLeast(1L).toFloat())
+        }
+        return readResponse(45_000)
+    }
+
+    fun flashPartitionStream(
+        partition: String,
+        totalBytes: Long,
+        stream: java.io.InputStream,
+        onProgress: (Float) -> Unit = {}
+    ): FastbootResponse {
+        val dl = downloadStream(totalBytes, stream) { onProgress(it * 0.85f) }
+        if (!dl.isSuccess) return dl
+        val flashResp = sendCommand("flash:$partition", timeoutMs = 120_000)
+        onProgress(1f)
+        return flashResp
     }
 
     fun flashPartition(partition: String, imageBytes: ByteArray, onProgress: (Float) -> Unit = {}): FastbootResponse {

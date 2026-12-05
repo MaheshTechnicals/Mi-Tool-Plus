@@ -272,6 +272,67 @@ class UsbDeviceManager(private val context: Context) {
         }
     }
 
+    suspend fun getFastbootVar(name: String): String = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            activeFastboot?.getVar(name).orEmpty()
+        }
+    }
+
+    suspend fun getMaxDownloadSizeBytes(): Long = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            activeFastboot?.getMaxDownloadSizeBytes() ?: (128L * 1024L * 1024L)
+        }
+    }
+
+    suspend fun flashPartitionStream(
+        partition: String,
+        totalBytes: Long,
+        stream: java.io.InputStream,
+        onProgress: (Float) -> Unit = {}
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("Fastboot device disconnected")
+            )
+            val resp = fb.flashPartitionStream(partition, totalBytes, stream, onProgress)
+            if (resp.isSuccess) Result.success(Unit)
+            else Result.failure(RuntimeException("Fastboot failed flashing $partition: ${resp.payload}"))
+        }
+    }
+
+    suspend fun executeErasePartition(partition: String): Result<Unit> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("Fastboot device disconnected")
+            )
+            val resp = fb.erasePartition(partition)
+            if (resp.isSuccess) Result.success(Unit)
+            else Result.failure(RuntimeException("Erase $partition failed: ${resp.payload}"))
+        }
+    }
+
+    suspend fun executeSetActiveSlot(slot: String): Result<Unit> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("Fastboot device disconnected")
+            )
+            val resp = fb.setActiveSlot(slot)
+            if (resp.isSuccess) Result.success(Unit)
+            else Result.failure(RuntimeException("set_active $slot failed: ${resp.payload}"))
+        }
+    }
+
+    suspend fun executeOemCommand(args: String): Result<Unit> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("Fastboot device disconnected")
+            )
+            val resp = fb.oemCommand(args)
+            if (resp.isSuccess) Result.success(Unit)
+            else Result.failure(RuntimeException("oem $args failed: ${resp.payload}"))
+        }
+    }
+
     suspend fun sideloadZipStream(
         totalBytes: Long,
         streamProvider: () -> java.io.InputStream,
