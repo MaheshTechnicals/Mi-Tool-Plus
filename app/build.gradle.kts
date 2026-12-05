@@ -25,6 +25,17 @@ android {
         }
     }
 
+    // Release builds produce one signed APK per CPU architecture plus a universal APK that
+    // contains all of them. Debug builds stay a single app-debug.apk to keep development fast.
+    splits {
+        abi {
+            isEnable = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
     signingConfigs {
         create("release") {
             val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")

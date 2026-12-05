@@ -1,0 +1,14 @@
+# Groups the auto-generated "What's changed" list in GitHub Releases.
+changelog:
+  exclude:
+    labels: [skip-changelog]
+    authors: [dependabot]
+  categories:
+    - title: "🚀 New features"
+      labels: [enhancement, feature]
+    - title: "🐛 Bug fixes"
+      labels: [bug, fix]
+    - title: "📚 Documentation"
+      labels: [documentation]
+    - title: "🧰 Maintenance"
+      labels: ["*"]

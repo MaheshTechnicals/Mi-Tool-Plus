@@ -1,0 +1,54 @@
+name: Bug report
+description: Something is broken or behaves wrongly
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Never paste tokens, cookies or your Xiaomi password.** Redact them from logs first.
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Which tool?
+      options: [Mi Unlock, Mi Flash, Mi Assistant, Mi Apply, Remote Firmware Extractor, Universal Flasher, Settings / Login, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open ...\n2. Tap ...\n3. See error"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: "2.1.0 (arm64-v8a)"
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host phone and Android version
+      placeholder: "Pixel 7, Android 15"
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Target phone and ROM (if relevant)
+      placeholder: "Redmi Note 12 (sunstone), HyperOS 1.0.x"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Settings → Share Logs (remove private data first)
+      render: text
