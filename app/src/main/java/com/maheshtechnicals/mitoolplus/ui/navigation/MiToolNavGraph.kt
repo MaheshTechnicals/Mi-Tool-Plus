@@ -140,9 +140,15 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                 AssistantScreen(
                     device = device,
                     state = assistantState,
+                    onScanUsb = viewModel::scanUsbDevices,
+                    onReadDeviceInfo = viewModel::readAssistantDeviceInfo,
+                    onCheckAllowedRoms = viewModel::checkAllowedOfficialRoms,
+                    onSideloadModeChange = viewModel::setAssistantSideloadMode,
                     onRomSelected = viewModel::selectRecoveryRom,
                     onStartSideload = viewModel::startAssistantSideload,
                     onCancelSideload = viewModel::cancelAssistantSideload,
+                    onRunUtilityCommand = viewModel::runAssistantUtilityCommand,
+                    onShowMessage = viewModel::showMessage,
                     onBack = { navController.popBackStack() }
                 )
             }

@@ -2,6 +2,7 @@ package com.maheshtechnicals.mitoolplus
 
 import com.maheshtechnicals.mitoolplus.core.ApplyParseResult
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
+import com.maheshtechnicals.mitoolplus.core.MiAssistantClient
 import com.maheshtechnicals.mitoolplus.core.MiFlashRomManager
 import com.maheshtechnicals.mitoolplus.core.RawApiCallResult
 import com.maheshtechnicals.mitoolplus.core.RecoveryRomInspector
@@ -402,6 +403,60 @@ class MiToolUnitTest {
             tmpIn.delete()
             sliceDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun miAssistantClient_encryptsOtaPayloadsExtractsCandidatesAndHashes() = runBlocking {
+        val sampleJson = """{"d":"fuxi","v":"OS2.0.1.0","options":{"zone":2}}"""
+        val cipherText = MiAssistantClient.encryptOtaPayload(sampleJson)
+        val decrypted = MiAssistantClient.decryptOtaPayload(cipherText)
+        assertEquals(sampleJson, decrypted)
+
+        val root = org.json.JSONObject(
+            """
+            {
+              "CurrentRom": {
+                "md5": "abc123md5",
+                "Validate": "TOKEN_A",
+                "Erase": "0"
+              },
+              "LatestFullRom": {
+                "md5": "def456md5",
+                "Validate": "TOKEN_B",
+                "Erase": "1"
+              }
+            }
+            """.trimIndent()
+        )
+        val candidates = MiAssistantClient.extractValidateCandidates(root)
+        assertEquals(2, candidates.size)
+        assertEquals("abc123md5", candidates[0].md5)
+        assertEquals("0", candidates[0].eraseFlag)
+        assertEquals("1", candidates[1].eraseFlag)
+
+        val client = MiAssistantClient()
+        val payload = "hello-miassistant".toByteArray()
+        val hashes = client.computeMd5AndSha1(ByteArrayInputStream(payload), payload.size.toLong())
+        assertEquals(32, hashes.md5.length)
+        assertEquals(40, hashes.sha1.length)
+        assertEquals(payload.size.toLong(), hashes.totalBytes)
+    }
+
+    @Test
+    fun recoveryRomInspector_extractsAndroidMetadata() {
+        val zipBytes = buildZip(
+            mapOf(
+                "payload.bin" to ByteArray(64),
+                "META-INF/com/android/metadata" to "pre-device=fuxi\nota-type=AB\npost-build-incremental=OS2.0.1.0.VMCMIXM\n".toByteArray()
+            )
+        )
+        val inspected = RecoveryRomInspector.inspect(ByteArrayInputStream(zipBytes))
+        assertTrue(inspected.isValidZip)
+        assertTrue(inspected.hasPayloadBin)
+        assertEquals("fuxi", inspected.preDevice)
+        assertEquals("AB", inspected.otaType)
+        assertEquals("OS2.0.1.0.VMCMIXM", inspected.buildId)
+        assertTrue(inspected.metadataSummary.contains("fuxi"))
     }
 
     private fun buildZip(files: Map<String, ByteArray>): ByteArray {

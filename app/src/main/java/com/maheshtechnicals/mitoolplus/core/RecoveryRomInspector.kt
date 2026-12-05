@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.core
 
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
@@ -8,11 +9,22 @@ data class RecoveryRomInspection(
     val entryCount: Int,
     val hasPayloadBin: Boolean,
     val hasUpdaterScript: Boolean,
+    val preDevice: String = "",
+    val otaType: String = "",
+    val buildId: String = "",
     val summary: String
-)
+) {
+    val metadataSummary: String
+        get() = buildList {
+            if (preDevice.isNotBlank()) add("Device: $preDevice")
+            if (otaType.isNotBlank()) add("Type: $otaType")
+            if (buildId.isNotBlank()) add(buildId.take(40))
+        }.joinToString(" • ")
+}
 
 /**
- * Inspects local Xiaomi Recovery ROM (.zip) archives to verify package structure before sideloading.
+ * Inspects local Xiaomi Recovery / OTA (.zip) archives and parses `META-INF/com/android/metadata`
+ * before Mi-Assistant sideloading.
  */
 object RecoveryRomInspector {
 
@@ -20,6 +32,7 @@ object RecoveryRomInspector {
         var count = 0
         var hasPayload = false
         var hasUpdater = false
+        var metadataText = ""
 
         ZipInputStream(inputStream).use { zis ->
             while (true) {
@@ -28,6 +41,19 @@ object RecoveryRomInspector {
                 when {
                     entry.name == "payload.bin" -> hasPayload = true
                     entry.name.endsWith("updater-script") -> hasUpdater = true
+                    entry.name.equals("META-INF/com/android/metadata", ignoreCase = true) &&
+                        entry.size in -1..65_536L -> {
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(4096)
+                        var total = 0
+                        while (total < 65_536) {
+                            val n = zis.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                        }
+                        metadataText = out.toString(Charsets.UTF_8.name())
+                    }
                 }
                 zis.closeEntry()
             }
@@ -43,9 +69,10 @@ object RecoveryRomInspector {
             )
         }
 
+        val kv = parseMetadata(metadataText)
         val typeLabel = when {
             hasPayload -> "A/B payload.bin OTA"
-            hasUpdater -> "Legacy Recovery OTA"
+            hasUpdater -> "Xiaomi Recovery OTA"
             else -> "ZIP archive ($count files)"
         }
         return RecoveryRomInspection(
@@ -53,7 +80,22 @@ object RecoveryRomInspector {
             entryCount = count,
             hasPayloadBin = hasPayload,
             hasUpdaterScript = hasUpdater,
+            preDevice = kv["pre-device"].orEmpty(),
+            otaType = kv["ota-type"].orEmpty(),
+            buildId = kv["post-build-incremental"] ?: kv["post-build"].orEmpty(),
             summary = "Verified $typeLabel ($count entries)"
         )
+    }
+
+    private fun parseMetadata(text: String): Map<String, String> {
+        if (text.isBlank()) return emptyMap()
+        val map = linkedMapOf<String, String>()
+        text.lineSequence().forEach { line ->
+            val eq = line.indexOf('=')
+            if (eq > 0) {
+                map[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+            }
+        }
+        return map
     }
 }

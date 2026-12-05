@@ -8,6 +8,7 @@ import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
+import com.maheshtechnicals.mitoolplus.core.MiAssistantClient
 import com.maheshtechnicals.mitoolplus.core.MiFlashRomManager
 import com.maheshtechnicals.mitoolplus.core.RecoveryRomInspector
 import com.maheshtechnicals.mitoolplus.core.RemoteZipExtractor
@@ -40,6 +41,7 @@ import com.maheshtechnicals.mitoolplus.data.model.MiAccountSession
 import com.maheshtechnicals.mitoolplus.data.model.MiApplySettings
 import com.maheshtechnicals.mitoolplus.data.model.NtpServerOption
 import com.maheshtechnicals.mitoolplus.data.model.RomPackageType
+import com.maheshtechnicals.mitoolplus.data.model.SideloadProtocolMode
 import com.maheshtechnicals.mitoolplus.data.model.TimingProfile
 import com.maheshtechnicals.mitoolplus.data.model.UnlockStepState
 import com.maheshtechnicals.mitoolplus.data.repository.ApplyHistoryRepository
@@ -68,6 +70,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private val remoteZipExtractor = RemoteZipExtractor()
     private val communityClient = XiaomiCommunityClient()
     private val unlockClient = XiaomiUnlockClient()
+    private val assistantClient = MiAssistantClient()
     private val ntpClock = NtpClock()
     private val latencyProbe = LatencyProbe(application.applicationContext, communityClient)
     private val burstEngine = BurstEngine(ntpClock, communityClient)
@@ -1189,6 +1192,130 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Mi Assistant ----
 
+    private fun appendAssistantLog(message: String) {
+        val stamp = FormatUtils.formatBeijingClockMs(ntpClock.beijingNowMs())
+        _assistantState.update { state ->
+            state.copy(activityLogs = (state.activityLogs + "[$stamp] $message").takeLast(60))
+        }
+    }
+
+    fun setAssistantSideloadMode(mode: SideloadProtocolMode) {
+        _assistantState.update { it.copy(sideloadMode = mode, errorMessage = null) }
+        appendAssistantLog("Sideload mode set to: ${mode.label}")
+    }
+
+    fun readAssistantDeviceInfo() {
+        if (deviceState.value.mode != ConnectionMode.MI_ASSISTANT) {
+            _assistantState.update {
+                it.copy(errorMessage = "Connect phone in Mi-Assistant mode first (Volume Up + Power -> Connect with MiAssistant).")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _assistantState.update { it.copy(isLoadingInfo = true, errorMessage = null) }
+            appendAssistantLog("Querying Mi-Assistant device telemetry...")
+            usbManager.readMiAssistantDeviceInfo().fold(
+                onSuccess = { info ->
+                    appendAssistantLog("Read device info: ${info.device} • ${info.version} (Zone ${info.romZone}, SN ${info.serialNumber})")
+                    _assistantState.update {
+                        it.copy(
+                            isLoadingInfo = false,
+                            deviceInfo = info,
+                            deviceCodename = info.device.ifBlank { it.deviceCodename },
+                            deviceMiuiVersion = info.version.ifBlank { it.deviceMiuiVersion },
+                            statusMessage = "Connected: ${info.device.uppercase()} • ${info.version.ifBlank { "Mi-Recovery" }}"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Could not read Mi-Assistant device info"
+                    appendAssistantLog("Read info failed: $msg")
+                    _assistantState.update { it.copy(isLoadingInfo = false, errorMessage = msg) }
+                }
+            )
+        }
+    }
+
+    fun checkAllowedOfficialRoms() {
+        if (deviceState.value.mode != ConnectionMode.MI_ASSISTANT) {
+            _assistantState.update {
+                it.copy(errorMessage = "Connect phone in Mi-Assistant mode first to query allowed Xiaomi Recovery ROMs.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _assistantState.update { it.copy(isCheckingRoms = true, errorMessage = null) }
+            var info = _assistantState.value.deviceInfo
+            if (!info.isLoaded) {
+                info = usbManager.readMiAssistantDeviceInfo().getOrElse { err ->
+                    _assistantState.update {
+                        it.copy(isCheckingRoms = false, errorMessage = err.message ?: "Failed reading device telemetry")
+                    }
+                    return@launch
+                }
+                _assistantState.update {
+                    it.copy(
+                        deviceInfo = info,
+                        deviceCodename = info.device.ifBlank { it.deviceCodename },
+                        deviceMiuiVersion = info.version.ifBlank { it.deviceMiuiVersion }
+                    )
+                }
+            }
+            appendAssistantLog("Checking permitted official Recovery ROMs on update.miui.com for ${info.device}...")
+            assistantClient.findFlashableRoms(info).fold(
+                onSuccess = { roms ->
+                    appendAssistantLog("Server returned ${roms.size} flashable Recovery ROM(s) for ${info.device}.")
+                    _assistantState.update {
+                        it.copy(
+                            isCheckingRoms = false,
+                            allowedRoms = roms,
+                            statusMessage = if (roms.isNotEmpty()) {
+                                "Found ${roms.size} official flashable Recovery ROM(s) for ${info.device}."
+                            } else {
+                                "No downloadable Recovery ROM packages currently returned for ${info.device} (${info.version})."
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Could not query update.miui.com"
+                    appendAssistantLog("Allowed ROM check error: $msg")
+                    _assistantState.update { it.copy(isCheckingRoms = false, errorMessage = msg) }
+                }
+            )
+        }
+    }
+
+    fun runAssistantUtilityCommand(command: String, label: String) {
+        if (deviceState.value.mode != ConnectionMode.MI_ASSISTANT) {
+            _assistantState.update {
+                it.copy(errorMessage = "Connect phone in Mi-Assistant mode first.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _assistantState.update { it.copy(isRunning = true, errorMessage = null, statusMessage = "Executing $label...") }
+            appendAssistantLog("Sending Mi-Assistant command: $command")
+            usbManager.runMiAssistantCommand(command).fold(
+                onSuccess = { reply ->
+                    appendAssistantLog("$label response: ${reply.ifBlank { "OK" }}")
+                    _assistantState.update {
+                        it.copy(
+                            isRunning = false,
+                            statusMessage = "$label completed${if (reply.isNotBlank()) ": $reply" else "."}"
+                        )
+                    }
+                    _snackbarMessage.value = "$label completed"
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "$label failed"
+                    appendAssistantLog("$label error: $msg")
+                    _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                }
+            )
+        }
+    }
+
     fun selectRecoveryRom(uri: Uri, displayName: String) {
         _assistantState.update {
             it.copy(
@@ -1197,6 +1324,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 isInspecting = true,
                 romValid = false,
                 romPackageInfo = "",
+                romMetadataSummary = "",
                 statusMessage = "Validating Recovery ROM package...",
                 errorMessage = null,
                 isComplete = false
@@ -1214,11 +1342,13 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             result.fold(
                 onSuccess = { info ->
                     if (info.isValidZip) {
+                        appendAssistantLog("Selected ROM $displayName: ${info.summary}")
                         _assistantState.update {
                             it.copy(
                                 isInspecting = false,
                                 romValid = true,
                                 romPackageInfo = info.summary,
+                                romMetadataSummary = info.metadataSummary,
                                 statusMessage = "${info.summary}. Ready for Mi-Assistant sideload."
                             )
                         }
@@ -1268,8 +1398,16 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         sideloadJob?.cancel()
         sideloadJob = viewModelScope.launch {
             _assistantState.update {
-                it.copy(isRunning = true, errorMessage = null, progress = 0f, statusMessage = "Starting ADB Sideload stream over USB OTG...")
+                it.copy(
+                    isRunning = true,
+                    isComplete = false,
+                    errorMessage = null,
+                    progress = 0f,
+                    sideloadPhaseLabel = "Preparing",
+                    statusMessage = "Inspecting file size & Recovery session..."
+                )
             }
+            appendAssistantLog("Starting Mi-Assistant sideload (${state.sideloadMode.label})...")
 
             val resolver = getApplication<Application>().contentResolver
             val totalSize = withContext(Dispatchers.IO) {
@@ -1286,48 +1424,164 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            val result = usbManager.sideloadZipStream(
-                totalBytes = totalSize,
-                streamProvider = { resolver.openInputStream(uri) ?: error("Cannot open ROM stream") },
-                onProgress = { progress ->
+            var validateToken: String? = null
+            if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
+                var devInfo = _assistantState.value.deviceInfo
+                if (!devInfo.isLoaded) {
                     _assistantState.update {
-                        it.copy(
-                            progress = progress,
-                            statusMessage = "Sideloading ROM package (${(progress * 100).toInt()}%)..."
-                        )
+                        it.copy(sideloadPhaseLabel = "Reading Device Info", statusMessage = "Reading Mi-Assistant telemetry...")
                     }
-                },
-                isCancelled = { !isActive }
-            )
-
-            result.fold(
-                onSuccess = {
-                    _assistantState.update {
-                        it.copy(
-                            isRunning = false,
-                            isComplete = true,
-                            progress = 1f,
-                            statusMessage = "Recovery ROM sideloaded successfully."
-                        )
+                    devInfo = usbManager.readMiAssistantDeviceInfo().getOrElse { err ->
+                        val msg = err.message ?: "Failed reading device info from Mi-Recovery"
+                        appendAssistantLog("Error: $msg")
+                        _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                        return@launch
                     }
-                },
-                onFailure = { err ->
                     _assistantState.update {
                         it.copy(
-                            isRunning = false,
-                            errorMessage = err.message ?: "Mi-Assistant sideload failed"
+                            deviceInfo = devInfo,
+                            deviceCodename = devInfo.device.ifBlank { it.deviceCodename },
+                            deviceMiuiVersion = devInfo.version.ifBlank { it.deviceMiuiVersion }
                         )
                     }
                 }
-            )
+
+                _assistantState.update {
+                    it.copy(sideloadPhaseLabel = "Computing MD5 / SHA-1", statusMessage = "Calculating MD5 & SHA-1 checksums (${FormatUtils.formatBytes(totalSize)})...")
+                }
+                appendAssistantLog("Computing MD5 + SHA-1 for ${state.selectedRomName}...")
+                val hashes = runCatching {
+                    resolver.openInputStream(uri)?.use { stream ->
+                        assistantClient.computeMd5AndSha1(
+                            stream = stream,
+                            totalBytes = totalSize,
+                            onProgress = { hp ->
+                                _assistantState.update {
+                                    it.copy(
+                                        progress = hp * 0.2f,
+                                        statusMessage = "Hashing Recovery ZIP (${(hp * 100).toInt()}%)..."
+                                    )
+                                }
+                            },
+                            isCancelled = { !isActive }
+                        )
+                    } ?: error("Unable to open ROM stream for checksum verification")
+                }.getOrElse { err ->
+                    _assistantState.update { it.copy(isRunning = false, errorMessage = err.message ?: "Checksum failed") }
+                    return@launch
+                }
+                appendAssistantLog("MD5: ${hashes.md5.take(12)}... • SHA1: ${hashes.sha1.take(12)}...")
+
+                _assistantState.update {
+                    it.copy(
+                        sideloadPhaseLabel = "Server Verification",
+                        statusMessage = "Verifying package signature with update.miui.com..."
+                    )
+                }
+                val verified = assistantClient.verifyPackageForDevice(devInfo, hashes.md5, hashes.sha1).getOrElse { err ->
+                    val msg = err.message ?: "Xiaomi server rejected Recovery ROM validation"
+                    appendAssistantLog("Validation failed: $msg")
+                    _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                    return@launch
+                }
+                validateToken = verified.validateToken
+                appendAssistantLog("Server issued RSA Validate ticket (Erase=${verified.eraseFlag.ifBlank { "unknown" }}).")
+            }
+
+            // Use seekable FileChannel random-access block sideload when ParcelFileDescriptor is supported
+            val pfd = withContext(Dispatchers.IO) {
+                runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+            }
+
+            if (pfd != null) {
+                val channelRes = pfd.use { fd ->
+                    usbManager.sideloadZipChannel(
+                        totalBytes = totalSize,
+                        channelProvider = { java.io.FileInputStream(fd.fileDescriptor).channel },
+                        validateToken = validateToken,
+                        onProgress = { phaseLabel, p ->
+                            val scaled = if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
+                                0.2f + p * 0.8f
+                            } else {
+                                p
+                            }
+                            _assistantState.update {
+                                it.copy(
+                                    sideloadPhaseLabel = phaseLabel,
+                                    progress = scaled.coerceIn(0f, 1f),
+                                    statusMessage = "$phaseLabel (${(p * 100).toInt()}%)..."
+                                )
+                            }
+                        },
+                        isCancelled = { !isActive }
+                    )
+                }
+                channelRes.fold(
+                    onSuccess = { msg ->
+                        appendAssistantLog("Sideload finished: $msg")
+                        _assistantState.update {
+                            it.copy(
+                                isRunning = false,
+                                isComplete = true,
+                                progress = 1f,
+                                sideloadPhaseLabel = "Complete",
+                                statusMessage = msg
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Mi-Assistant sideload failed"
+                        appendAssistantLog("Sideload error: $msg")
+                        _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                    }
+                )
+            } else {
+                val result = usbManager.sideloadZipStream(
+                    totalBytes = totalSize,
+                    streamProvider = { resolver.openInputStream(uri) ?: error("Cannot open ROM stream") },
+                    onProgress = { progress ->
+                        _assistantState.update {
+                            it.copy(
+                                sideloadPhaseLabel = "Transferring",
+                                progress = progress,
+                                statusMessage = "Sideloading ROM package (${(progress * 100).toInt()}%)..."
+                            )
+                        }
+                    },
+                    isCancelled = { !isActive }
+                )
+
+                result.fold(
+                    onSuccess = {
+                        appendAssistantLog("Sideload stream finished cleanly.")
+                        _assistantState.update {
+                            it.copy(
+                                isRunning = false,
+                                isComplete = true,
+                                progress = 1f,
+                                sideloadPhaseLabel = "Complete",
+                                statusMessage = "Recovery ROM sideloaded successfully."
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Mi-Assistant sideload failed"
+                        appendAssistantLog("Sideload error: $msg")
+                        _assistantState.update {
+                            it.copy(isRunning = false, errorMessage = msg)
+                        }
+                    }
+                )
+            }
         }
     }
 
     fun cancelAssistantSideload() {
         sideloadJob?.cancel()
         sideloadJob = null
+        appendAssistantLog("Sideload cancelled by user.")
         _assistantState.update {
-            it.copy(isRunning = false, statusMessage = "Sideload cancelled.", errorMessage = null)
+            it.copy(isRunning = false, sideloadPhaseLabel = "", statusMessage = "Sideload cancelled.", errorMessage = null)
         }
     }
 

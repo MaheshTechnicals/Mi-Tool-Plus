@@ -15,6 +15,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
+import com.maheshtechnicals.mitoolplus.data.model.MiAssistantDeviceInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -201,16 +202,23 @@ class UsbDeviceManager(private val context: Context) {
                 rawToken = token
             )
         } else {
+            var resolvedCodename = device.productName ?: "Xiaomi Recovery"
+            var resolvedSerial = device.serialNumber ?: "—"
             if (inEp != null && outEp != null) {
-                activeAdbSideload = AdbSideloadProtocol(conn, inEp, outEp)
+                val adb = AdbSideloadProtocol(conn, inEp, outEp)
+                activeAdbSideload = adb
+                val banner = adb.ensureConnected().getOrNull()
+                val modelOrDev = banner?.get("ro.product.device")?.takeIf { it.isNotBlank() }
+                    ?: banner?.get("ro.product.model")?.takeIf { it.isNotBlank() }
+                if (modelOrDev != null) resolvedCodename = modelOrDev
             }
             _deviceState.value = ConnectedDevice(
                 mode = ConnectionMode.MI_ASSISTANT,
                 usbDeviceName = device.productName ?: "Xiaomi Mi-Assistant",
                 vendorId = device.vendorId,
                 productId = device.productId,
-                codename = device.productName ?: "Xiaomi Recovery",
-                serialNumber = device.serialNumber ?: "—"
+                codename = resolvedCodename,
+                serialNumber = resolvedSerial
             )
         }
     }
@@ -330,6 +338,52 @@ class UsbDeviceManager(private val context: Context) {
             val resp = fb.oemCommand(args)
             if (resp.isSuccess) Result.success(Unit)
             else Result.failure(RuntimeException("oem $args failed: ${resp.payload}"))
+        }
+    }
+
+    suspend fun readMiAssistantDeviceInfo(): Result<MiAssistantDeviceInfo> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val adb = activeAdbSideload ?: return@withContext Result.failure(
+                IllegalStateException("Mi-Assistant / ADB Sideload device not connected")
+            )
+            adb.readMiAssistantInfo().onSuccess { info ->
+                _deviceState.value = _deviceState.value.copy(
+                    codename = info.device.ifBlank { _deviceState.value.codename },
+                    serialNumber = info.serialNumber.ifBlank { _deviceState.value.serialNumber }
+                )
+            }
+        }
+    }
+
+    suspend fun runMiAssistantCommand(command: String): Result<String> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val adb = activeAdbSideload ?: return@withContext Result.failure(
+                IllegalStateException("Mi-Assistant / ADB Sideload device not connected")
+            )
+            adb.runRecoveryCommand(command)
+        }
+    }
+
+    suspend fun sideloadZipChannel(
+        totalBytes: Long,
+        channelProvider: () -> java.nio.channels.FileChannel,
+        validateToken: String?,
+        onProgress: (phaseLabel: String, progress: Float) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false }
+    ): Result<String> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val adb = activeAdbSideload ?: return@withContext Result.failure(
+                IllegalStateException("Mi-Assistant / ADB Sideload device not connected")
+            )
+            channelProvider().use { channel ->
+                adb.sideloadChannel(
+                    totalBytes = totalBytes,
+                    channel = channel,
+                    validateToken = validateToken,
+                    onProgress = onProgress,
+                    isCancelled = isCancelled
+                )
+            }
         }
     }
 

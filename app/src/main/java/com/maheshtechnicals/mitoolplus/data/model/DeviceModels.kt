@@ -179,17 +179,64 @@ data class UnlockStepState(
     val errorMessage: String? = null
 )
 
+data class MiAssistantDeviceInfo(
+    val isLoaded: Boolean = false,
+    val model: String = "",
+    val productDevice: String = "",
+    val productName: String = "",
+    val device: String = "",
+    val version: String = "",
+    val serialNumber: String = "",
+    val codebase: String = "",
+    val branch: String = "",
+    val language: String = "",
+    val region: String = "",
+    val romZone: String = "2",
+    val miToken: String = "",
+    val carrier: String = "",
+    val recoveryVersion: String = ""
+)
+
+data class FlashableRecoveryRom(
+    val version: String,
+    val filename: String,
+    val md5: String,
+    val downloadUrl: String,
+    val eraseRequired: Boolean = false
+)
+
+enum class SideloadProtocolMode(val label: String, val subtitle: String) {
+    OFFICIAL_VALIDATED(
+        label = "Official Xiaomi (miotaV3 Verified)",
+        subtitle = "Stock Mi-Recovery on locked/unlocked bootloader — validates MD5/SHA1 via Xiaomi OTA server"
+    ),
+    STANDARD_AOSP(
+        label = "Standard ADB Sideload",
+        subtitle = "Custom recoveries (TWRP / OrangeFox / Lineage / AOSP) — direct block sideload without server signature"
+    )
+}
+
 data class AssistantTaskState(
     val isRunning: Boolean = false,
     val isInspecting: Boolean = false,
+    val isLoadingInfo: Boolean = false,
+    val isCheckingRoms: Boolean = false,
     val selectedRomName: String = "",
     val selectedRomUri: String = "",
     val romValid: Boolean = false,
     val romPackageInfo: String = "",
+    val romMetadataSummary: String = "",
+    val sideloadMode: SideloadProtocolMode = SideloadProtocolMode.OFFICIAL_VALIDATED,
+    val sideloadPhaseLabel: String = "",
     val progress: Float = 0f,
-    val statusMessage: String = "Connect phone in Mi-Assistant mode (Volume Up + Power)",
+    val statusMessage: String = "Connect phone in Mi-Assistant mode (Volume Up + Power -> Connect with MiAssistant)",
     val deviceMiuiVersion: String = "—",
     val deviceCodename: String = "—",
+    val deviceInfo: MiAssistantDeviceInfo = MiAssistantDeviceInfo(),
+    val allowedRoms: List<FlashableRecoveryRom> = emptyList(),
+    val wipeWarningNeeded: Boolean = false,
+    val pendingEraseNotice: String = "",
+    val activityLogs: List<String> = emptyList(),
     val isComplete: Boolean = false,
     val errorMessage: String? = null
 )
