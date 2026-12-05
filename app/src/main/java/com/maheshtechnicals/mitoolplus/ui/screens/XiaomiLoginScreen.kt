@@ -68,6 +68,7 @@ fun XiaomiLoginScreen(
     var captured by remember { mutableStateOf(false) }
     var linkingStep by remember { mutableStateOf(false) }
     var triedCommunityFollowup by remember { mutableStateOf(false) }
+    var communityFallbackTried by remember { mutableStateOf(false) }
     var pendingAuth by remember { mutableStateOf<XiaomiCookieParser.ExtractedXiaomiAuth?>(null) }
     var statusNotice by remember {
         mutableStateOf("Sign in once with your Xiaomi account — Passport & Unlock tokens stay linked end-to-end")
@@ -127,6 +128,13 @@ fun XiaomiLoginScreen(
             while (!captured && waited < 15_000L) {
                 delay(700)
                 waited += 700
+                // Second chance for accounts whose first SSO hop issued no token (e.g. China-region
+                // accounts): load the global community landing page, which can set it via its own redirect.
+                if (waited in 6_300L..7_000L && !communityFallbackTried) {
+                    communityFallbackTried = true
+                    statusNotice = "Trying alternate community portal for Mi Apply token..."
+                    webViewRef?.post { webViewRef?.loadUrl(COMMUNITY_FALLBACK_URL) }
+                }
                 val (all, unlockHost) = collectAllCookies(webViewRef?.url)
                 val latest = XiaomiCookieParser.extractFullAuthFromCookies(all, unlockHost)
                 if (latest != null && !latest.communityToken.isNullOrBlank() && !latest.passToken.isNullOrBlank()) {

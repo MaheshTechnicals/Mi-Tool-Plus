@@ -247,7 +247,11 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         val resolvedName = auth.userId?.takeIf { it.isNotBlank() } ?: "Xiaomi Account"
         val resolvedPassportDeviceId = auth.deviceId?.takeIf { it.isNotBlank() } ?: currentDeviceId
         val region = _account.value.region
-        val cleanCommunity = auth.communityToken.orEmpty().trim()
+        // Keep an already-linked community token when this sign-in did not issue a new one
+        // (same account only), so re-signing in never wipes a working Mi Apply token.
+        val cleanCommunity = auth.communityToken.orEmpty().trim().ifBlank {
+            if (_account.value.userId == resolvedName) _account.value.communityToken.trim() else ""
+        }
         val cleanPass = auth.passToken.orEmpty().trim()
         val cleanUnlockSvc = auth.unlockServiceToken.orEmpty().trim()
 
@@ -294,6 +298,14 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             appendApplyLog(ApplyLogLevel.SUCCESS, "WebView SSO succeeded ($resolvedName); community token captured.")
+        } else {
+            val note = "Signed in, but Xiaomi issued no Mi Apply community token for this account " +
+                "(common for China-region accounts). Unlock & Flash work normally; for Mi Apply tap Paste and import new_bbs_serviceToken."
+            _communityState.update {
+                it.copy(lastResultTitle = "Mi Apply token not issued", lastResultDetail = note)
+            }
+            appendApplyLog(ApplyLogLevel.WARNING, note)
+            _snackbarMessage.value = "Signed in. Mi Apply token wasn't issued for this account — use Paste in Mi Apply."
         }
 
         viewModelScope.launch {
