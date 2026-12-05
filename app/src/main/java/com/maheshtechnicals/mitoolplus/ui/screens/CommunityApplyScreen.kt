@@ -68,6 +68,7 @@ import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
+import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
@@ -116,7 +117,7 @@ fun CommunityApplyScreen(
     var showHistorySheet by remember { mutableStateOf(false) }
     var showCustomTimingsSheet by remember { mutableStateOf(false) }
     var showFullscreenLog by remember { mutableStateOf(false) }
-    var showBurstSettings by remember { mutableStateOf(false) }
+    var showConfigPage by remember { mutableStateOf(false) }
     var bindWaitEndMs by remember { mutableLongStateOf(0L) }
     var localNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -179,6 +180,21 @@ fun CommunityApplyScreen(
         label = "spin"
     )
 
+    BackHandler(enabled = showConfigPage) { showConfigPage = false }
+    if (showConfigPage) {
+        ApplyConfigPage(
+            settings = settings,
+            onProfileSelect = onProfileSelect,
+            onNtpServerSelect = onNtpServerSelect,
+            onBurstCountChange = onBurstCountChange,
+            onBurstIntervalChange = onBurstIntervalChange,
+            onToggleKeepScreenOn = onToggleKeepScreenOn,
+            onToggle12Hour = onToggle12Hour,
+            onToggleMillis = onToggleMillis,
+            onEditCustom = { showCustomTimingsSheet = true },
+            onBack = { showConfigPage = false }
+        )
+    } else
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -202,18 +218,23 @@ fun CommunityApplyScreen(
                 }
                 SectionHeader(
                     title = "Mi Apply",
-                    subtitle = "HyperOS Community Bootloader Permission"
+                    subtitle = "HyperOS bootloader permission"
                 )
             }
-            BadgedBox(
-                badge = {
-                    if (state.historyRuns.isNotEmpty()) {
-                        Badge { Text("${state.historyRuns.size}") }
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalIconButton(onClick = { showConfigPage = true }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.Tune, contentDescription = "Burst & Timing Settings", modifier = Modifier.size(20.dp))
                 }
-            ) {
-                FilledTonalIconButton(onClick = { showHistorySheet = true }) {
-                    Icon(Icons.Rounded.History, contentDescription = "Run History")
+                BadgedBox(
+                    badge = {
+                        if (state.historyRuns.isNotEmpty()) {
+                            Badge { Text("${state.historyRuns.size}") }
+                        }
+                    }
+                ) {
+                    FilledTonalIconButton(onClick = { showHistorySheet = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.History, contentDescription = "Run History", modifier = Modifier.size(20.dp))
+                    }
                 }
             }
         }
@@ -403,8 +424,8 @@ fun CommunityApplyScreen(
             border = BorderStroke(1.dp, if (isArmedOrRunning) MiOrange.copy(alpha = 0.7f) else StatusWarning.copy(alpha = 0.45f))
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -412,8 +433,8 @@ fun CommunityApplyScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Rounded.Schedule, contentDescription = null, tint = StatusSuccess, modifier = Modifier.size(18.dp))
-                        Text("Beijing Telemetry (UTC+8)", style = MaterialTheme.typography.titleMedium)
+                        Icon(Icons.Rounded.Schedule, contentDescription = null, tint = StatusSuccess, modifier = Modifier.size(16.dp))
+                        Text("Beijing (UTC+8)", style = MaterialTheme.typography.titleSmall)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         CompactTogglePill(
@@ -508,22 +529,22 @@ fun CommunityApplyScreen(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         Text(
-                            text = "Local Midnight: $localMidnightStr  •  $ntpLabel",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "Local midnight $localMidnightStr  •  $ntpLabel",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
                         )
-                        HorizontalDivider(thickness = 0.5.dp)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -549,6 +570,7 @@ fun CommunityApplyScreen(
                             TextButton(
                                 onClick = onMeasureLatency,
                                 enabled = !state.isMeasuringLatency,
+                                modifier = Modifier.height(32.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                             ) {
                                 Text(if (state.isMeasuringLatency) "Probing..." else "Measure")
@@ -576,15 +598,14 @@ fun CommunityApplyScreen(
 
                         val plan = state.triggerPlan
                         if (plan != null) {
-                            HorizontalDivider(thickness = 0.5.dp)
                             Text(
-                                text = "Targets (${settings.timingProfile.displayName}):",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "Targets · ${settings.timingProfile.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MiOrange
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp, bottom = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 val colors = listOf(MiOrange, StatusSuccess, MiCyan, StatusWarning)
                                 plan.triggerMomentsBeijingMs.forEachIndexed { idx, momentMs ->
@@ -595,148 +616,6 @@ fun CommunityApplyScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // 3. Timing Profile & Burst Engine Configuration Card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { showBurstSettings = !showBurstSettings },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Burst & Timing Configuration", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "${settings.timingProfile.displayName} • ${settings.burstCount} shots @ ${settings.burstIntervalMs} ms • ${settings.ntpServer.host}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(
-                        imageVector = if (showBurstSettings) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null
-                    )
-                }
-
-                if (showBurstSettings) {
-                    HorizontalDivider(thickness = 0.5.dp)
-                    Text("Timing Profile", style = MaterialTheme.typography.labelLarge)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TimingProfile.entries.forEach { profile ->
-                            FilterChip(
-                                selected = settings.timingProfile == profile,
-                                onClick = { onProfileSelect(profile) },
-                                label = { Text(profile.displayName) }
-                            )
-                        }
-                    }
-                    if (settings.timingProfile == TimingProfile.CUSTOM) {
-                        OutlinedButton(
-                            onClick = { showCustomTimingsSheet = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Edit Custom Offsets (${settings.customTimingsMs.size} targets)")
-                        }
-                    }
-
-                    Text("NTP Server", style = MaterialTheme.typography.labelLarge)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        NtpServerOption.entries.forEach { opt ->
-                            FilterChip(
-                                selected = settings.ntpServer == opt,
-                                onClick = { onNtpServerSelect(opt) },
-                                label = { Text(opt.name.lowercase().replaceFirstChar { it.uppercase() }) }
-                            )
-                        }
-                    }
-
-                    val countSliderState = remember {
-                        SliderState(
-                            value = settings.burstCount.toFloat(),
-                            steps = 0,
-                            trackRange = BurstEngine.MIN_BURST_COUNT.toFloat()..BurstEngine.MAX_BURST_COUNT.toFloat()
-                        )
-                    }
-                    LaunchedEffect(settings.burstCount) {
-                        if (countSliderState.value.roundToInt() != settings.burstCount) {
-                            countSliderState.value = settings.burstCount.toFloat()
-                        }
-                    }
-                    Column {
-                        Text("Burst Shot Count: ${settings.burstCount}", style = MaterialTheme.typography.labelLarge)
-                        Slider(
-                            state = countSliderState,
-                            onValueChange = { v ->
-                                countSliderState.value = v
-                                onBurstCountChange(v.roundToInt())
-                            }
-                        )
-                    }
-
-                    val intervalSliderState = remember {
-                        SliderState(
-                            value = settings.burstIntervalMs.toFloat(),
-                            steps = 0,
-                            trackRange = BurstEngine.MIN_BURST_INTERVAL_MS.toFloat()..BurstEngine.MAX_BURST_INTERVAL_MS.toFloat()
-                        )
-                    }
-                    LaunchedEffect(settings.burstIntervalMs) {
-                        if (intervalSliderState.value.roundToInt() != settings.burstIntervalMs) {
-                            intervalSliderState.value = settings.burstIntervalMs.toFloat()
-                        }
-                    }
-                    Column {
-                        Text("Burst Interval: ${settings.burstIntervalMs} ms", style = MaterialTheme.typography.labelLarge)
-                        Slider(
-                            state = intervalSliderState,
-                            onValueChange = { v ->
-                                intervalSliderState.value = v
-                                onBurstIntervalChange(v.roundToInt())
-                            }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Keep Screen On While Armed", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Prevents CPU sleep before midnight burst",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = settings.keepScreenOn, onCheckedChange = onToggleKeepScreenOn)
                     }
                 }
             }
@@ -1029,6 +908,178 @@ private fun ApplyReadinessPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun ApplyConfigPage(
+    settings: com.maheshtechnicals.mitoolplus.data.model.MiApplySettings,
+    onProfileSelect: (TimingProfile) -> Unit,
+    onNtpServerSelect: (NtpServerOption) -> Unit,
+    onBurstCountChange: (Int) -> Unit,
+    onBurstIntervalChange: (Int) -> Unit,
+    onToggleKeepScreenOn: (Boolean) -> Unit,
+    onToggle12Hour: (Boolean) -> Unit,
+    onToggleMillis: (Boolean) -> Unit,
+    onEditCustom: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+            }
+            SectionHeader(
+                title = "Burst & Timing",
+                subtitle = "${settings.timingProfile.displayName} • ${settings.burstCount} shots @ ${settings.burstIntervalMs} ms • ${settings.ntpServer.host}"
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+            Text("Timing Profile", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TimingProfile.entries.forEach { profile ->
+                    FilterChip(
+                        selected = settings.timingProfile == profile,
+                        onClick = { onProfileSelect(profile) },
+                        label = { Text(profile.displayName) }
+                    )
+                }
+            }
+            if (settings.timingProfile == TimingProfile.CUSTOM) {
+                OutlinedButton(
+                    onClick = { onEditCustom() },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Edit Custom Offsets (${settings.customTimingsMs.size} targets)")
+                }
+            }
+
+            Text("NTP Server", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NtpServerOption.entries.forEach { opt ->
+                    FilterChip(
+                        selected = settings.ntpServer == opt,
+                        onClick = { onNtpServerSelect(opt) },
+                        label = { Text(opt.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                    )
+                }
+            }
+
+            val countSliderState = remember {
+                SliderState(
+                    value = settings.burstCount.toFloat(),
+                    steps = 0,
+                    trackRange = BurstEngine.MIN_BURST_COUNT.toFloat()..BurstEngine.MAX_BURST_COUNT.toFloat()
+                )
+            }
+            LaunchedEffect(settings.burstCount) {
+                if (countSliderState.value.roundToInt() != settings.burstCount) {
+                    countSliderState.value = settings.burstCount.toFloat()
+                }
+            }
+            Column {
+                Text("Burst Shot Count: ${settings.burstCount}", style = MaterialTheme.typography.labelLarge)
+                Slider(
+                    state = countSliderState,
+                    onValueChange = { v ->
+                        countSliderState.value = v
+                        onBurstCountChange(v.roundToInt())
+                    }
+                )
+            }
+
+            val intervalSliderState = remember {
+                SliderState(
+                    value = settings.burstIntervalMs.toFloat(),
+                    steps = 0,
+                    trackRange = BurstEngine.MIN_BURST_INTERVAL_MS.toFloat()..BurstEngine.MAX_BURST_INTERVAL_MS.toFloat()
+                )
+            }
+            LaunchedEffect(settings.burstIntervalMs) {
+                if (intervalSliderState.value.roundToInt() != settings.burstIntervalMs) {
+                    intervalSliderState.value = settings.burstIntervalMs.toFloat()
+                }
+            }
+            Column {
+                Text("Burst Interval: ${settings.burstIntervalMs} ms", style = MaterialTheme.typography.labelLarge)
+                Slider(
+                    state = intervalSliderState,
+                    onValueChange = { v ->
+                        intervalSliderState.value = v
+                        onBurstIntervalChange(v.roundToInt())
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Keep Screen On While Armed", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Prevents CPU sleep before midnight burst",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = settings.keepScreenOn, onCheckedChange = onToggleKeepScreenOn)
+            }
+
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Clock Display", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = settings.use12HourClock,
+                        onClick = { onToggle12Hour(!settings.use12HourClock) },
+                        label = { Text(if (settings.use12HourClock) "12-hour" else "24-hour") }
+                    )
+                    FilterChip(
+                        selected = settings.showMilliseconds,
+                        onClick = { onToggleMillis(!settings.showMilliseconds) },
+                        label = { Text("Show milliseconds") }
+                    )
+                }
+            }
         }
     }
 }
