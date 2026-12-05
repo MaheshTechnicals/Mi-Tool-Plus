@@ -63,7 +63,7 @@ fun SideloadTab(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
         ) {
             Row(
@@ -86,7 +86,7 @@ fun SideloadTab(
 
         // Readiness & Mode Switching Card
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(
                 1.dp,
@@ -94,7 +94,7 @@ fun SideloadTab(
             )
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -142,12 +142,12 @@ fun SideloadTab(
 
         // ZIP Selection & Stream Card
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -167,7 +167,7 @@ fun SideloadTab(
                     onClick = { showZipPicker = true },
                     enabled = !isSideloading,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -214,8 +214,8 @@ fun SideloadTab(
                     if (isSideloading) {
                         OutlinedButton(
                             onClick = viewModel::cancelAdbSideload,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusDanger),
                             border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.6f))
                         ) {
@@ -230,8 +230,8 @@ fun SideloadTab(
                                 viewModel.startAdbSideload()
                             },
                             enabled = zipUri != null && isSideloadReady,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                         ) {
                             Icon(Icons.Rounded.SystemUpdate, contentDescription = null)

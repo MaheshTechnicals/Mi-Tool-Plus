@@ -58,7 +58,7 @@ fun UnlockScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         SectionHeader(
@@ -102,7 +102,7 @@ fun UnlockScreen(
 
         if (state.waitHoursRemaining != null) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = StatusWarning.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f))
             ) {
@@ -132,12 +132,12 @@ fun UnlockScreen(
 
         // Step 1: Persistent WebView SSO Account & Data Center Region (Manual Login Removed)
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -260,8 +260,8 @@ fun UnlockScreen(
                         onClick = onOpenWebLogin,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -274,12 +274,12 @@ fun UnlockScreen(
 
         // Step 2: Fastboot USB OTG Connection
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -296,7 +296,7 @@ fun UnlockScreen(
 
                 if (fastbootReady) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant
                     ) {
                         Column(
@@ -334,7 +334,7 @@ fun UnlockScreen(
                     onClick = onScanUsb,
                     enabled = !state.isWorking,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Rounded.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -345,12 +345,12 @@ fun UnlockScreen(
 
         // Step 3: Server Sign & Fastboot Unlock + Live Log
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -423,8 +423,8 @@ fun UnlockScreen(
                     enabled = !state.isWorking && !isUnlocked && account.isSignedIn,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(14.dp),
+                        .height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isUnlocked) StatusSuccess else MiOrange
                     )
@@ -454,7 +454,7 @@ fun UnlockScreen(
 
                 AnimatedVisibility(visible = showLogs && state.unlockLogs.isNotEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -533,7 +533,7 @@ private fun PipelinePill(
     }
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = bg,
         border = BorderStroke(1.dp, fg.copy(alpha = 0.35f))
     ) {

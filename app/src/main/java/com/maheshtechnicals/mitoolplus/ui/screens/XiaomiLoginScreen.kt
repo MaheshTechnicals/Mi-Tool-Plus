@@ -327,12 +327,12 @@ fun XiaomiLoginScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.padding(24.dp)
+                        modifier = Modifier.padding(16.dp)
                     ) {
                         Column(
-                            modifier = Modifier.padding(28.dp),
+                            modifier = Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -356,12 +356,12 @@ fun XiaomiLoginScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.padding(24.dp)
+                        modifier = Modifier.padding(16.dp)
                     ) {
                         Column(
-                            modifier = Modifier.padding(28.dp),
+                            modifier = Modifier.padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -369,7 +369,7 @@ fun XiaomiLoginScreen(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = null,
                                 tint = StatusSuccess,
-                                modifier = Modifier.size(56.dp)
+                                modifier = Modifier.size(40.dp)
                             )
                             Text(
                                 text = "Xiaomi Account Connected!",

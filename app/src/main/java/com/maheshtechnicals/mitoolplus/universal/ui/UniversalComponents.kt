@@ -76,7 +76,7 @@ fun UniversalDeviceStatusCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 1.dp,
@@ -85,7 +85,7 @@ fun UniversalDeviceStatusCard(
         )
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -120,7 +120,11 @@ fun UniversalDeviceStatusCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (adbAwaitingAuth) "Accept RSA USB Debugging prompt on target phone" else modeTitle,
+                            text = when {
+                                adbAwaitingAuth -> "Accept RSA USB Debugging prompt on target phone"
+                                headline == modeTitle -> "Connect a device via USB OTG"
+                                else -> modeTitle
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (fastbootMode != FastbootMode.DISCONNECTED || adbAwaitingAuth) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2
@@ -190,12 +194,12 @@ fun UniversalProgressCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -391,7 +395,7 @@ fun UniversalConsoleCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
     ) {
@@ -454,7 +458,7 @@ fun UniversalConsoleCard(
                         .fillMaxWidth()
                         .padding(top = 8.dp)
                         .height(consoleHeight),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                 ) {
                     if (logs.isEmpty()) {

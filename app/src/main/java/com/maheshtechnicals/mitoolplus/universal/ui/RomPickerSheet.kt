@@ -200,14 +200,14 @@ fun UniversalFilePickerDialog(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.86f),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(18.dp),
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -337,7 +337,7 @@ fun UniversalFilePickerDialog(
                     // If current folder looks like an unpacked ROM folder (or folder picker enabled)
                     if (onFolderPicked != null && filter == UniversalPickerFilter.ROM_OR_FOLDER) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (scanResult.hasScript || scanResult.imageCount > 0)
                                 StatusSuccess.copy(alpha = 0.12f)
                             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
@@ -407,7 +407,7 @@ fun UniversalFilePickerDialog(
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(RoundedCornerShape(12.dp))
                                             .clickable {
                                                 if (entry.isDir) {
                                                     currentDir = entry.file
@@ -416,7 +416,7 @@ fun UniversalFilePickerDialog(
                                                     onDismiss()
                                                 }
                                             },
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                                     ) {
                                         Row(

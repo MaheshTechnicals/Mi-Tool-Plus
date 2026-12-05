@@ -1,6 +1,13 @@
 package com.maheshtechnicals.mitoolplus.ui.navigation
 
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
+import com.maheshtechnicals.mitoolplus.ui.theme.Dimens
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.*
@@ -68,27 +75,76 @@ fun MiToolApp(viewModel: MiToolViewModel) {
         }
     }
 
+    val isWide = LocalConfiguration.current.screenWidthDp >= 720
+    val showNav = currentRoute in topLevelTabs.map { it.path }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (currentRoute in topLevelTabs.map { it.path }) {
-                NavigationBar {
-                    topLevelTabs.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.path,
-                            onClick = { navigateToTab(tab.path) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
-                        )
+            if (showNav && !isWide) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .selectableGroup(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        topLevelTabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.path,
+                                onClick = { navigateToTab(tab.path) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label, modifier = Modifier.size(22.dp)) },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                                alwaysShowLabel = true,
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                        }
                     }
                 }
             }
         }
     ) { innerPadding ->
+      Row(Modifier.padding(innerPadding).fillMaxSize()) {
+        if (showNav && isWide) {
+            NavigationRail(
+                containerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxHeight().verticalScroll(rememberScrollState())
+            ) {
+                topLevelTabs.forEach { tab ->
+                    NavigationRailItem(
+                        selected = currentRoute == tab.path,
+                        onClick = { navigateToTab(tab.path) },
+                        icon = { Icon(tab.icon, contentDescription = tab.label, modifier = Modifier.size(22.dp)) },
+                        label = { Text(tab.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                        alwaysShowLabel = false,
+                        colors = NavigationRailItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        )
+                    )
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
         NavHost(
             navController = navController,
             startDestination = Route.Dashboard.path,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.widthIn(max = Dimens.MaxContentWidth).fillMaxSize()
         ) {
             composable(Route.Dashboard.path) {
                 DashboardScreen(
@@ -237,5 +293,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                 )
             }
         }
+        }
+      }
     }
 }

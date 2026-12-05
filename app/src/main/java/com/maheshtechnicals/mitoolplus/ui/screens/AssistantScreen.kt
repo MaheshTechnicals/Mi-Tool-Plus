@@ -83,7 +83,7 @@ fun AssistantScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -104,7 +104,7 @@ fun AssistantScreen(
 
         // 1. Device Connection & Telemetry Card
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(
                 1.dp,
@@ -112,7 +112,7 @@ fun AssistantScreen(
             )
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -150,7 +150,7 @@ fun AssistantScreen(
                 if (state.deviceInfo.isLoaded) {
                     val info = state.deviceInfo
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant
                     ) {
                         Column(
@@ -226,12 +226,12 @@ fun AssistantScreen(
 
         // 2. Allowed Official ROMs Finder (`miotaV3.php`)
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -253,7 +253,7 @@ fun AssistantScreen(
                     onClick = onCheckAllowedRoms,
                     enabled = !state.isRunning && !state.isCheckingRoms,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     if (state.isCheckingRoms) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -267,7 +267,7 @@ fun AssistantScreen(
                 if (state.allowedRoms.isNotEmpty()) {
                     state.allowedRoms.forEach { rom ->
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Row(
@@ -303,12 +303,12 @@ fun AssistantScreen(
 
         // 3. Recovery ROM Sideload Card
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, StatusSuccess.copy(alpha = 0.45f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("Sideload Recovery ROM (.zip)", style = MaterialTheme.typography.titleMedium)
@@ -320,9 +320,9 @@ fun AssistantScreen(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(enabled = !state.isRunning) { onSideloadModeChange(mode) },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (selected) MiOrange.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                             border = BorderStroke(
                                 1.dp,
@@ -423,8 +423,8 @@ fun AssistantScreen(
                     enabled = !state.isRunning && !state.isInspecting,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp),
+                        .height(44.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                 ) {
                     Icon(Icons.Rounded.UploadFile, contentDescription = null)
@@ -452,12 +452,12 @@ fun AssistantScreen(
 
         // 4. Recovery Wipe & Power Utilities
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("Recovery Format & Reboot Tools", style = MaterialTheme.typography.titleMedium)
@@ -521,7 +521,7 @@ fun AssistantScreen(
         // 5. Activity Log
         if (state.activityLogs.isNotEmpty()) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             ) {

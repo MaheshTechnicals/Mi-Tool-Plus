@@ -107,7 +107,7 @@ fun FlashScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         SectionHeader(
@@ -118,9 +118,9 @@ fun FlashScreen(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onOpenUniversalFlasher),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
         ) {
             Row(
@@ -150,12 +150,12 @@ fun FlashScreen(
 
         // ROM Source Picker Card
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MiCyan.copy(alpha = 0.45f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -197,7 +197,7 @@ fun FlashScreen(
                         onClick = { filePicker.launch(arrayOf("*/*")) },
                         enabled = !state.isRunning && !state.isInspecting,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -207,7 +207,7 @@ fun FlashScreen(
                         onClick = { folderPicker.launch(null) },
                         enabled = !state.isRunning && !state.isInspecting,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -251,12 +251,12 @@ fun FlashScreen(
 
         if (state.isRecoveryOtaWarning) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = StatusWarning.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f))
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
@@ -306,12 +306,12 @@ fun FlashScreen(
         // Single Partition Image Target Selector
         if (state.romType == RomPackageType.SINGLE_IMAGE && state.romValid) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text("Target Fastboot Partition", style = MaterialTheme.typography.titleMedium)
@@ -352,9 +352,9 @@ fun FlashScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable(enabled = !state.isRunning) { onModeChanged(mode) },
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (selected) MiOrange.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             width = if (selected) 1.5.dp else 1.dp,
@@ -388,12 +388,12 @@ fun FlashScreen(
         // Auto-Reboot & Planned Script Actions Preview
         if (state.romValid) {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
@@ -450,12 +450,12 @@ fun FlashScreen(
         // Live Partition Progress Card
         if (state.isRunning || state.isComplete || state.activityEvents.isNotEmpty()) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
@@ -534,14 +534,14 @@ fun FlashScreen(
                 OutlinedButton(
                     onClick = { if (state.isPaused) onResumeFlash() else onPauseFlash() },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(if (state.isPaused) "Resume" else "Pause")
                 }
                 OutlinedButton(
                     onClick = onCancelFlash,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Cancel")
                 }

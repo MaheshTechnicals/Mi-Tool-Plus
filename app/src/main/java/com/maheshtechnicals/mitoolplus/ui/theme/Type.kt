@@ -6,56 +6,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+private fun ts(weight: FontWeight, size: Int, line: Int, spacing: Double = 0.0) = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    letterSpacing = spacing.sp
+)
+
+/**
+ * Compact, standard type scale. Body copy is 13-14sp, titles 15-17sp, screen titles 20sp.
+ * Nothing in the app should need to exceed these sizes except the splash.
+ */
 val MiToolTypography = Typography(
-    displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.5).sp
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.25).sp
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 20.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 19.sp
-    ),
-    labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
-        lineHeight = 18.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.4.sp
-    )
+    displaySmall = ts(FontWeight.Bold, 26, 32, -0.3),
+    headlineMedium = ts(FontWeight.Bold, 20, 26, -0.2),
+    headlineSmall = ts(FontWeight.SemiBold, 18, 24),
+    titleLarge = ts(FontWeight.SemiBold, 17, 22),
+    titleMedium = ts(FontWeight.SemiBold, 14, 20),
+    titleSmall = ts(FontWeight.SemiBold, 13, 18),
+    bodyLarge = ts(FontWeight.Normal, 14, 20),
+    bodyMedium = ts(FontWeight.Normal, 13, 18),
+    bodySmall = ts(FontWeight.Normal, 12, 16),
+    labelLarge = ts(FontWeight.SemiBold, 13, 18),
+    labelMedium = ts(FontWeight.Medium, 11, 14, 0.2),
+    labelSmall = ts(FontWeight.Medium, 10, 13, 0.3)
 )

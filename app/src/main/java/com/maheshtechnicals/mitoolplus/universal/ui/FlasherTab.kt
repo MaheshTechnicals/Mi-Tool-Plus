@@ -95,12 +95,12 @@ fun FlasherTab(
     ) {
         // ROM Source Card
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -149,7 +149,7 @@ fun FlasherTab(
                         onClick = { showRomPicker = true },
                         enabled = !isFlashingActive && !isZipExtracting,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -159,7 +159,7 @@ fun FlasherTab(
                     if (tasks.isNotEmpty() || extractedPartitions.isNotEmpty()) {
                         OutlinedButton(
                             onClick = { showInspectedDialog = true },
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -200,12 +200,12 @@ fun FlasherTab(
 
             // Guided 5-step wizard card
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     val stepIndex = RomWizardStep.entries.indexOf(wizardStep) + 1
@@ -282,7 +282,7 @@ fun FlasherTab(
                             Button(
                                 onClick = { viewModel.setRomWizardStep(RomWizardStep.WIPE_DATA) },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text("Next: Data Wipe Option")
                             }
@@ -321,7 +321,7 @@ fun FlasherTab(
                             Button(
                                 onClick = { viewModel.setRomWizardStep(RomWizardStep.CUSTOM_PARTITIONS) },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text("Next: Custom Partition Overrides")
                             }
@@ -384,7 +384,7 @@ fun FlasherTab(
                             Button(
                                 onClick = { viewModel.setRomWizardStep(RomWizardStep.VBMETA_VERITY) },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text("Next: VBMeta Verification")
                             }
@@ -420,7 +420,7 @@ fun FlasherTab(
                             Button(
                                 onClick = { viewModel.setRomWizardStep(RomWizardStep.SUMMARY) },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text("Next: Final Review")
                             }
@@ -429,7 +429,7 @@ fun FlasherTab(
                         RomWizardStep.SUMMARY -> {
                             Text("Ready to Flash (${tasks.size} steps)", style = MaterialTheme.typography.titleMedium)
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                             ) {
                                 Column(
@@ -476,8 +476,8 @@ fun FlasherTab(
                                 enabled = fastbootMode.isBootloaderOrFastbootd,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                             ) {
                                 Icon(Icons.Rounded.FlashOn, contentDescription = null)
@@ -504,7 +504,7 @@ fun FlasherTab(
             OutlinedButton(
                 onClick = { showLiveTasksDialog = true },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -514,7 +514,7 @@ fun FlasherTab(
                 OutlinedButton(
                     onClick = viewModel::resetFlashStateToWizard,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Back to ROM Setup")
                 }

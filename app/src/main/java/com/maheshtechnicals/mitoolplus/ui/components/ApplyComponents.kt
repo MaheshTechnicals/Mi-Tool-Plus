@@ -80,7 +80,7 @@ fun ExecutionLogCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
     ) {
@@ -124,7 +124,7 @@ fun ExecutionLogCard(
 
             Box(
                 modifier = containerMod
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .padding(10.dp)
             ) {
@@ -175,13 +175,13 @@ fun FullscreenLogDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(14.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.background
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -414,13 +414,13 @@ fun ApplyResultBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(accentColor.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
@@ -466,7 +466,7 @@ fun ApplyResultBottomSheet(
                 Button(
                     onClick = onOpenDeveloperOptions,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Rounded.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -479,7 +479,7 @@ fun ApplyResultBottomSheet(
                         onArmTomorrow()
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Arm for Tomorrow 00:00 CST")
                 }
@@ -488,7 +488,7 @@ fun ApplyResultBottomSheet(
             OutlinedButton(
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Done")
             }
@@ -511,7 +511,7 @@ fun ApplyHistoryBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -624,7 +624,7 @@ fun CustomTimingsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Custom Trigger Offsets (ms after 23:59:00)", style = MaterialTheme.typography.titleLarge)
@@ -646,7 +646,7 @@ fun CustomTimingsBottomSheet(
                     singleLine = true,
                     isError = inputError != null,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 )
                 Button(
                     onClick = {
@@ -659,7 +659,7 @@ fun CustomTimingsBottomSheet(
                             list = TriggerPlanner.validateCustomTimings(list + ms)
                         }
                     },
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Add")
                 }
@@ -699,7 +699,7 @@ fun CustomTimingsBottomSheet(
             Button(
                 onClick = { onSave(list) },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Save Custom Offsets")
             }

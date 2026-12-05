@@ -48,8 +48,8 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Header with Brand & Account Pill
         Row(
@@ -65,8 +65,8 @@ fun DashboardScreen(
                     painter = painterResource(id = R.drawable.app_logo_mark),
                     contentDescription = "Mi Tool Plus Logo",
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
                 )
                 Column {
                     Text(
@@ -76,7 +76,7 @@ fun DashboardScreen(
                     )
                     Text(
                         text = "Xiaomi Device Suite",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -120,14 +120,14 @@ fun DashboardScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(onClick = onOpenWebLogin),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MiOrange.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, MiOrange.copy(alpha = 0.45f))
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -142,7 +142,7 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "One-time WebView login auto-links unlock permission token across Mi Tool Plus",
+                            text = "Link your account once to enable unlock & apply tools",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -154,13 +154,13 @@ fun DashboardScreen(
 
         // Core Tools Bento Grid
         SectionHeader(
-            title = "Core Utilities",
-            subtitle = "Full native GUI — no terminal commands required"
+            title = "Tools",
+            subtitle = "Everything runs natively — no terminal needed"
         )
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ToolFeatureCard(
                 title = "Mi Unlock",
@@ -169,7 +169,7 @@ fun DashboardScreen(
                 icon = Icons.Rounded.LockOpen,
                 accentColor = MiOrange,
                 onClick = onOpenUnlock,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             ToolFeatureCard(
                 title = "Mi Flash",
@@ -178,13 +178,13 @@ fun DashboardScreen(
                 icon = Icons.Rounded.FlashOn,
                 accentColor = MiCyan,
                 onClick = onOpenFlash,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ToolFeatureCard(
                 title = "Mi Assistant",
@@ -193,7 +193,7 @@ fun DashboardScreen(
                 icon = Icons.Rounded.SystemUpdate,
                 accentColor = StatusSuccess,
                 onClick = onOpenAssistant,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             ToolFeatureCard(
                 title = "Mi Apply",
@@ -202,26 +202,28 @@ fun DashboardScreen(
                 icon = Icons.Rounded.VerifiedUser,
                 accentColor = StatusWarning,
                 onClick = onOpenCommunity,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
 
         ToolFeatureCard(
             title = "Remote Firmware Extractor",
-            subtitle = "Extract boot.img, init_boot.img, or vbmeta directly from remote ROM .zip URLs via HTTP Range",
+            subtitle = "Pull boot, init_boot or vbmeta straight from a ROM .zip URL",
             badge = "FCE Tool",
             icon = Icons.Rounded.CloudDownload,
             accentColor = Color(0xFFA855F7),
-            onClick = onOpenExtractor
+            onClick = onOpenExtractor,
+            modifier = Modifier.fillMaxWidth()
         )
 
         ToolFeatureCard(
             title = "Universal Flasher",
-            subtitle = "Multi-brand FastbootD ROM wizard, single partition flasher, payload.bin extractor, ADB sideload & device terminal",
+            subtitle = "FastbootD ROM wizard, partition flasher, payload.bin extractor, ADB sideload & terminal",
             badge = "Any Android",
             icon = Icons.Rounded.DeveloperBoard,
             accentColor = MiCyan,
-            onClick = onOpenUniversal
+            onClick = onOpenUniversal,
+            modifier = Modifier.fillMaxWidth()
         )
 
         Spacer(Modifier.height(12.dp))

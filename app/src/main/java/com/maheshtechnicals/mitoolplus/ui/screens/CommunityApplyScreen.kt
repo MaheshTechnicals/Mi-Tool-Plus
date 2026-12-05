@@ -182,7 +182,7 @@ fun CommunityApplyScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Header with Back + History badge
@@ -269,12 +269,12 @@ fun CommunityApplyScreen(
 
         // 1. Account & Token Card
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -309,7 +309,7 @@ fun CommunityApplyScreen(
 
                 if (state.cookieToken.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -359,7 +359,7 @@ fun CommunityApplyScreen(
                     Button(
                         onClick = onOpenWebLogin,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -370,7 +370,7 @@ fun CommunityApplyScreen(
                         onClick = onCheckStatus,
                         enabled = state.cookieToken.isNotBlank() && state.accountState !is AccountApplyState.Checking,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -397,12 +397,12 @@ fun CommunityApplyScreen(
         } ?: "NTP Unsynced (Device Clock)"
 
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, if (isArmedOrRunning) MiOrange.copy(alpha = 0.7f) else StatusWarning.copy(alpha = 0.45f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -507,7 +507,7 @@ fun CommunityApplyScreen(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -601,12 +601,12 @@ fun CommunityApplyScreen(
 
         // 3. Timing Profile & Burst Engine Configuration Card
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -652,7 +652,7 @@ fun CommunityApplyScreen(
                         OutlinedButton(
                             onClick = { showCustomTimingsSheet = true },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -756,7 +756,7 @@ fun CommunityApplyScreen(
                 val fireLabel = FormatUtils.formatBeijingDisplay(runState.triggerAtBeijingMs, use12Hour, showMillis)
                 Button(
                     onClick = {},
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                 ) {
@@ -770,7 +770,7 @@ fun CommunityApplyScreen(
                 OutlinedButton(
                     onClick = onCancelRun,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Rounded.Close, contentDescription = null, tint = StatusDanger)
                     Spacer(Modifier.width(6.dp))
@@ -780,7 +780,7 @@ fun CommunityApplyScreen(
             is ApplyRunState.Running -> {
                 Button(
                     onClick = {},
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                 ) {
@@ -791,7 +791,7 @@ fun CommunityApplyScreen(
                 OutlinedButton(
                     onClick = onCancelRun,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Cancel Burst", color = StatusDanger)
                 }
@@ -803,7 +803,7 @@ fun CommunityApplyScreen(
                         onArmBurst(false)
                     },
                     enabled = armDisabledReason == null && !state.isSubmitting,
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                 ) {
@@ -825,7 +825,7 @@ fun CommunityApplyScreen(
                     },
                     enabled = state.cookieToken.isNotBlank() && !state.isSubmitting,
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
@@ -837,11 +837,11 @@ fun CommunityApplyScreen(
         // 5. Post-Approval Checklist (only when approved or unlock wait countdown active)
         if (state.accountState is AccountApplyState.Approved || settings.unlockWaitEndMs > 0L) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, StatusSuccess.copy(alpha = 0.5f))
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Verified, contentDescription = null, tint = StatusSuccess)
                         Text("Post-Approval Checklist", style = MaterialTheme.typography.titleMedium)
@@ -868,7 +868,7 @@ fun CommunityApplyScreen(
                             }.onFailure { onShowMessage("Developer Options unavailable on this device") }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Open Developer Options")
                     }
@@ -1010,9 +1010,9 @@ private fun ApplyReadinessPill(
     val fg: Color = if (ready) StatusSuccess else MiOrange
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = fg.copy(alpha = 0.13f),
         border = BorderStroke(1.dp, fg.copy(alpha = 0.35f))
     ) {

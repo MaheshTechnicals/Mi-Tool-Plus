@@ -2,7 +2,10 @@ package com.maheshtechnicals.mitoolplus.ui.theme
 
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -26,7 +29,13 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = DarkTextPrimary,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkTextSecondary,
+    surfaceContainerLowest = DarkBackground,
+    surfaceContainerLow = DarkSurface,
+    surfaceContainer = DarkSurface,
     surfaceContainerHigh = DarkSurfaceHigh,
+    surfaceContainerHighest = DarkSurfaceHigh,
+    surfaceTint = Color.Transparent,
+    outlineVariant = DarkOutline,
     outline = DarkOutline,
     error = StatusDanger,
     onError = Color.White,
@@ -49,9 +58,40 @@ private val LightColorScheme = lightColorScheme(
     onSurface = LightTextPrimary,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightTextSecondary,
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = LightSurface,
+    surfaceContainer = LightSurface,
+    surfaceContainerHigh = LightSurface,
+    surfaceContainerHighest = LightSurfaceVariant,
+    surfaceTint = Color.Transparent,
+    outlineVariant = LightOutline,
     outline = LightOutline,
     error = StatusDanger,
     onError = Color.White
+)
+
+/** Shared layout tokens so every screen uses the same spacing, radii and control heights. */
+object Dimens {
+    val ScreenPadding = 16.dp
+    val CardPadding = 14.dp
+    val SectionGap = 12.dp
+    val ItemGap = 8.dp
+    val CardRadius = 16.dp
+    val ControlRadius = 12.dp
+    val ButtonHeight = 44.dp
+    val IconSm = 16.dp
+    val IconMd = 20.dp
+    val IconTile = 40.dp
+    /** Max content width so phones in landscape, foldables and tablets don't stretch the layout. */
+    val MaxContentWidth = 640.dp
+}
+
+private val MiToolShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(16.dp)
 )
 
 enum class AppThemeMode { SYSTEM, DARK, LIGHT }
@@ -80,6 +120,7 @@ fun MiToolTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = MiToolTypography,
+        shapes = MiToolShapes,
         content = content
     )
 }

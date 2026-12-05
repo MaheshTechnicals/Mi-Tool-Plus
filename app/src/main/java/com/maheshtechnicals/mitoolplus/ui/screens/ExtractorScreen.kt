@@ -169,7 +169,7 @@ fun ExtractorScreen(
         // Verified Extraction Summary Pill
         if (state.lastExtractedSummary != null && !state.isExtracting) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = StatusSuccess.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, StatusSuccess.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
@@ -198,7 +198,7 @@ fun ExtractorScreen(
 
         // URL Input + Paste/Clear + Inspect / Cancel
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
@@ -243,7 +243,7 @@ fun ExtractorScreen(
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(12.dp)
                 )
 
                 Row(
@@ -258,8 +258,8 @@ fun ExtractorScreen(
                         enabled = !state.isInspecting && !state.isExtracting,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                     ) {
                         if (state.isInspecting) {
@@ -278,8 +278,8 @@ fun ExtractorScreen(
                     if (state.isInspecting || state.isExtracting) {
                         OutlinedButton(
                             onClick = onCancel,
-                            modifier = Modifier.height(46.dp),
-                            shape = RoundedCornerShape(14.dp)
+                            modifier = Modifier.height(44.dp),
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Rounded.Close, contentDescription = "Cancel", modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
@@ -361,7 +361,7 @@ fun ExtractorScreen(
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             )
 
             Row(
@@ -434,8 +434,8 @@ fun ExtractorScreen(
                 enabled = canExtract,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(14.dp),
+                    .height(44.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
             ) {
                 Icon(Icons.Rounded.Download, contentDescription = null)
@@ -445,13 +445,13 @@ fun ExtractorScreen(
         } else {
             // Guide Card when no archive is loaded yet
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("Supported Remote Formats", style = MaterialTheme.typography.titleMedium)
@@ -472,7 +472,7 @@ fun ExtractorScreen(
 @Composable
 private fun ArchiveTelemetryStrip(info: RemoteArchiveInfo) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -532,9 +532,9 @@ private fun PayloadPartitionCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, borderColor)
     ) {
@@ -597,9 +597,9 @@ private fun ZipEntryCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
