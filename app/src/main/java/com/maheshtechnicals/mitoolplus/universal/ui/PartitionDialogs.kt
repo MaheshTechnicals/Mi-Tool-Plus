@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -482,7 +483,8 @@ fun DestructiveConfirmDialog(
 ) {
     var acknowledged by remember(title, requireAcknowledgeCheck) { mutableStateOf(!requireAcknowledgeCheck) }
 
-    AlertDialog(
+    MiAlertDialog(
+        accent = StatusDanger,
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
         title = { Text(title) },

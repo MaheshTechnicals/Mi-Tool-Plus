@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -237,7 +238,7 @@ fun UniversalHostScreen(
                 "Run custom Fastboot/ADB commands with file attachments, reboot across System / Bootloader / FastbootD / Recovery, switch A/B slots, Format Data, and capture full diagnostic log ZIPs.\n\nNote: Samsung Odin/Download Mode, Qualcomm EDL (9008), and MediaTek BROM are NOT supported."
         )
         val (stepTitle, stepBody) = steps[guideStep]
-        AlertDialog(
+        MiAlertDialog(
             onDismissRequest = { showGuideDialog = false },
             icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MiCyan) },
             title = { Text(stepTitle) },

@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -550,7 +551,8 @@ fun FlashScreen(
     }
 
     if (showDestructiveConfirm) {
-        AlertDialog(
+        MiAlertDialog(
+            accent = StatusDanger,
             onDismissRequest = { showDestructiveConfirm = false },
             icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
             title = {

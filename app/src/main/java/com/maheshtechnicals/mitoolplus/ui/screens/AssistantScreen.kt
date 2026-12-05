@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -559,7 +560,8 @@ fun AssistantScreen(
     }
 
     pendingConfirm?.let { item ->
-        AlertDialog(
+        MiAlertDialog(
+            accent = StatusDanger,
             onDismissRequest = { pendingConfirm = null },
             icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
             title = { Text("Confirm ${item.title}") },

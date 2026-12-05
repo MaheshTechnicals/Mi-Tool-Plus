@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -635,7 +636,7 @@ fun FeatureHelpDialog(
     onDismiss: () -> Unit
 ) {
     if (topic == null) return
-    AlertDialog(
+    MiAlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(

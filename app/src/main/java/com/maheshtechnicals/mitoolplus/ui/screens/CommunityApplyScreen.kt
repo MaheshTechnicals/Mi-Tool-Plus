@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -910,7 +911,7 @@ fun CommunityApplyScreen(
     if (showPasteDialog) {
         var input by remember { mutableStateOf("") }
         var invalid by remember { mutableStateOf(false) }
-        AlertDialog(
+        MiAlertDialog(
             onDismissRequest = { showPasteDialog = false },
             title = { Text("Paste Xiaomi Token / Cookie") },
             text = {

@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -510,7 +511,7 @@ fun PartitionTargetPickerDialog(
         if (q.isEmpty()) allTargets else allTargets.filter { it.lowercase(Locale.US).contains(q) }
     }
 
-    AlertDialog(
+    MiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Select Target Partition") },
         text = {

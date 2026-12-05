@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -266,7 +267,7 @@ fun SettingsScreen(
     }
 
     if (showNoticesDialog) {
-        AlertDialog(
+        MiAlertDialog(
             onDismissRequest = { showNoticesDialog = false },
             title = { Text("Open Source Notices") },
             text = {

@@ -8,6 +8,12 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.maheshtechnicals.mitoolplus.ui.theme.Dimens
+import com.maheshtechnicals.mitoolplus.ui.components.MiSnackbarHost
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
+import com.maheshtechnicals.mitoolplus.usb.UsbHub
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.*
@@ -76,10 +82,45 @@ fun MiToolApp(viewModel: MiToolViewModel) {
     }
 
     val isWide = LocalConfiguration.current.screenWidthDp >= 720
+    val activity = LocalContext.current as? android.app.Activity
+    val usbBusy by UsbHub.isBusy.collectAsState()
+    var showExitDialog by remember { mutableStateOf(false) }
+    BackHandler(enabled = currentRoute == Route.Dashboard.path) { showExitDialog = true }
+    if (showExitDialog) {
+        MiAlertDialog(
+            onDismissRequest = { showExitDialog = false },
+            accent = if (usbBusy) StatusDanger else MaterialTheme.colorScheme.primary,
+            icon = {
+                Icon(
+                    if (usbBusy) Icons.Rounded.WarningAmber else Icons.Rounded.ExitToApp,
+                    contentDescription = null,
+                    tint = if (usbBusy) StatusDanger else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            title = { Text(if (usbBusy) "Operation in progress" else "Exit Mi Tool Plus?") },
+            text = {
+                Text(
+                    if (usbBusy) "A USB flash or sideload is still running. Leaving now may interrupt it and leave your device in an unstable state."
+                    else "Make sure your device is safely disconnected before you close the app."
+                )
+            },
+            dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("Stay") } },
+            confirmButton = {
+                Button(
+                    onClick = { showExitDialog = false; activity?.finish() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (usbBusy) StatusDanger else MaterialTheme.colorScheme.primary,
+                        contentColor = androidx.compose.ui.graphics.Color.White
+                    )
+                ) { Text(if (usbBusy) "Exit anyway" else "Exit") }
+            }
+        )
+    }
     val showNav = currentRoute in topLevelTabs.map { it.path }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { MiSnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showNav && !isWide) {
                 Surface(

@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
+import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
@@ -484,7 +485,8 @@ fun UnlockScreen(
     }
 
     if (showConfirmUnlockDialog) {
-        AlertDialog(
+        MiAlertDialog(
+            accent = StatusDanger,
             onDismissRequest = { showConfirmUnlockDialog = false },
             icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
             title = { Text("Factory Reset & Wipe Warning") },
