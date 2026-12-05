@@ -50,6 +50,7 @@ import com.maheshtechnicals.mitoolplus.data.repository.ApplyHistoryRepository
 import com.maheshtechnicals.mitoolplus.data.repository.SettingsRepository
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
 import com.maheshtechnicals.mitoolplus.universal.service.FlashForegroundService
+import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import com.maheshtechnicals.mitoolplus.usb.UsbDeviceManager
 import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import kotlinx.coroutines.CancellationException
@@ -233,6 +234,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Account & Mi Unlock ----
 
     private fun appendUnlockLog(message: String) {
+        UniLogger.log("[MiUnlock] $message")
         val stamp = FormatUtils.formatBeijingClockMs(ntpClock.beijingNowMs())
         _unlockState.update { state ->
             val updated = (state.unlockLogs + "[$stamp] $message").takeLast(60)
@@ -1324,6 +1326,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         flashPaused = false
         flashJob?.cancel()
         flashJob = null
+        FlashForegroundService.stop(getApplication())
         java.io.File(getApplication<Application>().cacheDir, "miflash_stage").deleteRecursively()
         _flashState.update {
             it.copy(isRunning = false, isPaused = false, statusMessage = "Flashing cancelled.", errorMessage = null)
@@ -1333,6 +1336,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Mi Assistant ----
 
     private fun appendAssistantLog(message: String) {
+        UniLogger.log("[MiAssistant] $message")
         val stamp = FormatUtils.formatBeijingClockMs(ntpClock.beijingNowMs())
         _assistantState.update { state ->
             state.copy(activityLogs = (state.activityLogs + "[$stamp] $message").takeLast(60))
@@ -1735,6 +1739,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     fun cancelAssistantSideload() {
         sideloadJob?.cancel()
         sideloadJob = null
+        FlashForegroundService.stop(getApplication())
         appendAssistantLog("Sideload cancelled by user.")
         _assistantState.update {
             it.copy(isRunning = false, sideloadPhaseLabel = "", statusMessage = "Sideload cancelled.", errorMessage = null)

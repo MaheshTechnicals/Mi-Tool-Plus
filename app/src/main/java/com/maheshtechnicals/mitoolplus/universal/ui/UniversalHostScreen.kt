@@ -44,9 +44,12 @@ fun UniversalHostScreen(
     val isFlashingActive by universalViewModel.isFlashingActive.collectAsState()
     val isSingleFlashing by universalViewModel.isSinglePartitionFlashing.collectAsState()
     val isSideloading by universalViewModel.isSideloading.collectAsState()
+    val isGrabbingLogs by universalViewModel.isGrabbingLogs.collectAsState()
     val execProgress by universalViewModel.executionProgress.collectAsState()
     val singleProgress by universalViewModel.singlePartitionProgressPercent.collectAsState()
     val sideloadProgress by universalViewModel.sideloadProgress.collectAsState()
+    val grabLogsPercent by universalViewModel.grabLogsProgressPercent.collectAsState()
+    val grabLogsStatus by universalViewModel.grabLogsStatusText.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var helpTopic by remember { mutableStateOf<UniversalHelpTopic?>(null) }
@@ -77,12 +80,14 @@ fun UniversalHostScreen(
     }
 
     // Sync active transfer state with FlashForegroundService
-    val anyActiveTransfer = isFlashingActive || isSingleFlashing || isSideloading
+    val anyActiveTransfer = isFlashingActive || isSingleFlashing || isSideloading || isGrabbingLogs
     LaunchedEffect(
         anyActiveTransfer,
         execProgress.overallPercent,
         singleProgress,
         sideloadProgress.percent,
+        grabLogsPercent,
+        grabLogsStatus,
         busyReason
     ) {
         if (anyActiveTransfer) {
@@ -90,12 +95,14 @@ fun UniversalHostScreen(
                 isFlashingActive -> execProgress.overallPercent
                 isSingleFlashing -> singleProgress
                 isSideloading -> sideloadProgress.percent
+                isGrabbingLogs -> grabLogsPercent
                 else -> -1
             }
             val title = busyReason ?: "USB Operation Running"
             val detail = when {
                 isFlashingActive -> execProgress.currentTaskName.ifBlank { "Step ${execProgress.currentStep}/${execProgress.totalSteps}" }
                 isSideloading -> sideloadProgress.statusMessage
+                isGrabbingLogs -> grabLogsStatus.ifBlank { "Collecting diagnostic logs..." }
                 else -> "Do not unplug the USB cable"
             }
             FlashForegroundService.update(context, title, detail, pct)
@@ -200,6 +207,7 @@ fun UniversalHostScreen(
                 viewModel = universalViewModel,
                 onShowHelp = { helpTopic = it },
                 onMessage = onMessage,
+                onStartServiceNotice = startForegroundServiceSafely,
                 modifier = Modifier.weight(1f)
             )
         }

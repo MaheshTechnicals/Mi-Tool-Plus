@@ -42,6 +42,7 @@ fun ToolsTab(
     viewModel: UniversalViewModel,
     onShowHelp: (UniversalHelpTopic) -> Unit,
     onMessage: (String) -> Unit,
+    onStartServiceNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isLogExpanded by viewModel.isLogExpanded.collectAsState()
@@ -343,7 +344,14 @@ fun ToolsTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { if (isGrabbingLogs) viewModel.cancelGrabDeviceLogs() else viewModel.grabDeviceLogs() },
+                        onClick = {
+                            if (isGrabbingLogs) {
+                                viewModel.cancelGrabDeviceLogs()
+                            } else {
+                                onStartServiceNotice("Grabbing Device Logs")
+                                viewModel.grabDeviceLogs()
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
