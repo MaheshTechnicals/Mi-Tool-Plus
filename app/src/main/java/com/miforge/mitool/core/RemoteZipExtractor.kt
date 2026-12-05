@@ -37,10 +37,14 @@ class RemoteZipExtractor {
                 require(eocdOffset >= 0) { "ZIP End-of-Central-Directory record not found." }
 
                 val eocdBuf = ByteBuffer.wrap(tailBytes, eocdOffset, tailBytes.size - eocdOffset)
+                    .slice()
                     .order(ByteOrder.LITTLE_ENDIAN)
 
                 val cdSize = eocdBuf.getInt(12).toLong() and 0xFFFFFFFFL
                 val cdOffset = eocdBuf.getInt(16).toLong() and 0xFFFFFFFFL
+                require(cdSize > 0 && cdOffset + cdSize <= contentLength) {
+                    "Invalid ZIP central directory bounds."
+                }
 
                 val cdBytes = fetchRange(zipUrl, cdOffset, cdOffset + cdSize - 1)
                 parseCentralDirectory(cdBytes)

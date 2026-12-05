@@ -82,12 +82,9 @@ fun AssistantScreen(
             ) {
                 Text("How to Enter Mi-Assistant Mode", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "1. Power off your Xiaomi phone completely.
-" +
-                        "2. Hold Volume Up + Power until Mi Recovery opens.
-" +
-                        "3. Select "Connect with MiAssistant" using Volume keys.
-" +
+                    "1. Power off your Xiaomi phone completely.\n" +
+                        "2. Hold Volume Up + Power until Mi Recovery opens.\n" +
+                        "3. Select \"Connect with MiAssistant\" using Volume keys.\n" +
                         "4. Connect via USB OTG cable.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
