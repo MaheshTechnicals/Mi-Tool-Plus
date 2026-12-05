@@ -6,11 +6,17 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.miforge.mitool.core.XiaomiCookieParser
+import com.miforge.mitool.core.timing.BurstEngine
+import com.miforge.mitool.core.timing.TriggerPlanner
 import com.miforge.mitool.data.model.DataCenterRegion
 import com.miforge.mitool.data.model.MiAccountSession
+import com.miforge.mitool.data.model.MiApplySettings
+import com.miforge.mitool.data.model.NtpServerOption
+import com.miforge.mitool.data.model.TimingProfile
 import com.miforge.mitool.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,11 +29,13 @@ data class PersistedSettings(
     val communityToken: String = "",
     val communityAutoSubmit: Boolean = true,
     val communityOffsetMillis: Int = -150,
-    val deviceId: String = ""
+    val deviceId: String = "",
+    val applySettings: MiApplySettings = MiApplySettings()
 )
 
 /**
- * Persists user preferences, Xiaomi WebView account session, captured community token, and timing settings via DataStore.
+ * Persists user preferences, Xiaomi WebView account session, captured community token,
+ * and Mi Apply timing/burst settings via DataStore.
  */
 class SettingsRepository(private val context: Context) {
 
@@ -41,6 +49,17 @@ class SettingsRepository(private val context: Context) {
         val COMMUNITY_AUTO_SUBMIT = booleanPreferencesKey("community_auto_submit")
         val COMMUNITY_OFFSET_MS = intPreferencesKey("community_offset_ms")
         val DEVICE_ID = stringPreferencesKey("device_id")
+
+        val APPLY_PROFILE = stringPreferencesKey("apply_profile")
+        val APPLY_CUSTOM_TIMINGS = stringPreferencesKey("apply_custom_timings")
+        val APPLY_NTP_SERVER = stringPreferencesKey("apply_ntp_server")
+        val APPLY_BURST_COUNT = intPreferencesKey("apply_burst_count")
+        val APPLY_BURST_INTERVAL_MS = intPreferencesKey("apply_burst_interval_ms")
+        val APPLY_USE_12H = booleanPreferencesKey("apply_use_12h")
+        val APPLY_SHOW_MS = booleanPreferencesKey("apply_show_ms")
+        val APPLY_KEEP_SCREEN_ON = booleanPreferencesKey("apply_keep_screen_on")
+        val APPLY_WAIT_END_MS = longPreferencesKey("apply_wait_end_ms")
+        val APPLY_WAIT_HOURS = intPreferencesKey("apply_wait_hours")
     }
 
     val settingsFlow: Flow<PersistedSettings> = context.mitoolDataStore.data.map { prefs ->
@@ -58,6 +77,26 @@ class SettingsRepository(private val context: Context) {
         val token = prefs[Keys.COMMUNITY_TOKEN].orEmpty()
         val deviceId = prefs[Keys.DEVICE_ID].orEmpty()
 
+        val profile = prefs[Keys.APPLY_PROFILE]?.let {
+            runCatching { TimingProfile.valueOf(it) }.getOrNull()
+        } ?: TimingProfile.AUTO
+
+        val customTimings = prefs[Keys.APPLY_CUSTOM_TIMINGS]
+            ?.split(',')
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.let { TriggerPlanner.validateCustomTimings(it) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(59_400, 59_600)
+
+        val ntpServer = prefs[Keys.APPLY_NTP_SERVER]?.let {
+            runCatching { NtpServerOption.valueOf(it) }.getOrNull()
+        } ?: NtpServerOption.GOOGLE
+
+        val burstCount = (prefs[Keys.APPLY_BURST_COUNT] ?: 20)
+            .coerceIn(BurstEngine.MIN_BURST_COUNT, BurstEngine.MAX_BURST_COUNT)
+        val burstInterval = (prefs[Keys.APPLY_BURST_INTERVAL_MS] ?: 100)
+            .coerceIn(BurstEngine.MIN_BURST_INTERVAL_MS, BurstEngine.MAX_BURST_INTERVAL_MS)
+
         PersistedSettings(
             themeMode = theme,
             account = MiAccountSession(
@@ -72,7 +111,19 @@ class SettingsRepository(private val context: Context) {
             communityToken = token,
             communityAutoSubmit = prefs[Keys.COMMUNITY_AUTO_SUBMIT] ?: true,
             communityOffsetMillis = prefs[Keys.COMMUNITY_OFFSET_MS] ?: -150,
-            deviceId = deviceId
+            deviceId = deviceId,
+            applySettings = MiApplySettings(
+                timingProfile = profile,
+                customTimingsMs = customTimings,
+                ntpServer = ntpServer,
+                burstCount = burstCount,
+                burstIntervalMs = burstInterval,
+                use12HourClock = prefs[Keys.APPLY_USE_12H] ?: true,
+                showMilliseconds = prefs[Keys.APPLY_SHOW_MS] ?: true,
+                keepScreenOn = prefs[Keys.APPLY_KEEP_SCREEN_ON] ?: true,
+                unlockWaitEndMs = prefs[Keys.APPLY_WAIT_END_MS] ?: 0L,
+                unlockWaitHours = prefs[Keys.APPLY_WAIT_HOURS] ?: 0
+            )
         )
     }
 
@@ -128,6 +179,21 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.COMMUNITY_TOKEN] = token
             prefs[Keys.COMMUNITY_AUTO_SUBMIT] = autoSubmit
             prefs[Keys.COMMUNITY_OFFSET_MS] = offsetMillis
+        }
+    }
+
+    suspend fun saveApplySettings(settings: MiApplySettings) {
+        context.mitoolDataStore.edit { prefs ->
+            prefs[Keys.APPLY_PROFILE] = settings.timingProfile.name
+            prefs[Keys.APPLY_CUSTOM_TIMINGS] = settings.customTimingsMs.joinToString(",")
+            prefs[Keys.APPLY_NTP_SERVER] = settings.ntpServer.name
+            prefs[Keys.APPLY_BURST_COUNT] = settings.burstCount
+            prefs[Keys.APPLY_BURST_INTERVAL_MS] = settings.burstIntervalMs
+            prefs[Keys.APPLY_USE_12H] = settings.use12HourClock
+            prefs[Keys.APPLY_SHOW_MS] = settings.showMilliseconds
+            prefs[Keys.APPLY_KEEP_SCREEN_ON] = settings.keepScreenOn
+            prefs[Keys.APPLY_WAIT_END_MS] = settings.unlockWaitEndMs
+            prefs[Keys.APPLY_WAIT_HOURS] = settings.unlockWaitHours
         }
     }
 }

@@ -1,12 +1,29 @@
 package com.miforge.mitool
 
+import com.miforge.mitool.core.ApplyParseResult
 import com.miforge.mitool.core.FormatUtils
+import com.miforge.mitool.core.RawApiCallResult
 import com.miforge.mitool.core.RecoveryRomInspector
 import com.miforge.mitool.core.RemoteZipExtractor
 import com.miforge.mitool.core.TgzRomParser
+import com.miforge.mitool.core.XiaomiCommunityClient
 import com.miforge.mitool.core.XiaomiCookieParser
+import com.miforge.mitool.core.timing.ApplyExecutor
+import com.miforge.mitool.core.timing.BurstEngine
+import com.miforge.mitool.core.timing.ClockProvider
+import com.miforge.mitool.core.timing.LatencyProbe
+import com.miforge.mitool.core.timing.NtpClock
+import com.miforge.mitool.core.timing.SntpSample
+import com.miforge.mitool.core.timing.TriggerPlanner
+import com.miforge.mitool.data.model.AccountApplyState
+import com.miforge.mitool.data.model.ApplyLogLevel
+import com.miforge.mitool.data.model.ApplyOutcome
 import com.miforge.mitool.data.model.DataCenterRegion
 import com.miforge.mitool.data.model.FlashMode
+import com.miforge.mitool.data.model.LatencyQuality
+import com.miforge.mitool.data.model.TimingProfile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -136,6 +153,94 @@ class MiToolUnitTest {
         assertTrue(XiaomiCookieParser.isAllowedXiaomiHost("account.xiaomi.com"))
         assertTrue(XiaomiCookieParser.isAllowedXiaomiHost("sgp-api.buy.mi.com"))
         assertFalse(XiaomiCookieParser.isAllowedXiaomiHost("evil.example.com"))
+    }
+
+    @Test
+    fun triggerPlanner_computesProfilesAndValidatesCustomOffsets() {
+        val nowMs = 1_700_000_000_000L
+        val autoPlan = TriggerPlanner.plan(nowMs, TimingProfile.AUTO, avgLatencyMs = 120L, customTimingsMs = emptyList())
+        assertEquals(1, autoPlan.triggerMomentsBeijingMs.size)
+        assertEquals(autoPlan.midnightBeijingMs - 120L, autoPlan.primaryTriggerBeijingMs)
+
+        val euPlan = TriggerPlanner.plan(nowMs, TimingProfile.EUROPE, avgLatencyMs = 0L, customTimingsMs = emptyList())
+        assertEquals(6, euPlan.triggerMomentsBeijingMs.size)
+
+        val validated = TriggerPlanner.validateCustomTimings(listOf(57_000, 59_500, 59_100, 59_100, 60_500))
+        assertEquals(listOf(59_100, 59_500), validated)
+    }
+
+    @Test
+    fun ntpAndLatencyHelpers_rejectOutliersAndClassify() {
+        val samples = listOf(
+            SntpSample("s1", 10L, 40L, 1000L, 1L),
+            SntpSample("s2", 12L, 35L, 1000L, 1L),
+            SntpSample("s3", 1500L, 500L, 1000L, 1L)
+        )
+        val best = NtpClock.selectBestSample(samples)
+        assertEquals(35L, best?.rttMs)
+
+        assertEquals(125L, LatencyProbe.dropHighestAndAverage(listOf(100L, 150L, 900L)))
+        assertEquals(LatencyQuality.GREAT, LatencyProbe.classifyQuality(90L))
+        assertEquals(LatencyQuality.GOOD, LatencyProbe.classifyQuality(220L))
+        assertEquals(LatencyQuality.POOR, LatencyProbe.classifyQuality(450L))
+    }
+
+    @Test
+    fun communityClient_parsesStatusAndApplyPayloads() {
+        assertEquals(
+            AccountApplyState.AccountTooNew,
+            XiaomiCommunityClient.parseStatusBody("""{"code":0,"data":{"is_pass":4,"button_state":3}}""")
+        )
+        assertEquals(
+            AccountApplyState.ReadyToApply,
+            XiaomiCommunityClient.parseStatusBody("""{"code":0,"data":{"is_pass":0,"button_state":1}}""")
+        )
+        assertEquals(
+            AccountApplyState.TokenExpired,
+            XiaomiCommunityClient.parseStatusBody("""{"code":100004}""")
+        )
+
+        val quota = XiaomiCommunityClient.parseApplyBody("""{"code":0,"data":{"apply_result":3,"deadline_format":"05/12"}}""")
+        assertTrue(quota is ApplyParseResult.QuotaReached)
+    }
+
+    @Test
+    fun burstEngine_stopsEarlyOnApprovalAndLogsShots() = runBlocking {
+        val jvmClock = object : ClockProvider {
+            override fun currentTimeMillis(): Long = System.currentTimeMillis()
+            override fun elapsedRealtimeNanos(): Long = System.nanoTime()
+        }
+        val engine = BurstEngine(NtpClock(clock = jvmClock), XiaomiCommunityClient())
+        val logs = mutableListOf<Pair<ApplyLogLevel, String>>()
+        var calls = 0
+        val fakeExecutor = object : ApplyExecutor {
+            override fun sendApply(): Pair<ApplyParseResult, RawApiCallResult> {
+                calls++
+                val res = if (calls == 1) ApplyParseResult.Rejected else ApplyParseResult.Approved("2027-01-01")
+                return res to RawApiCallResult(200, "{}", 25L)
+            }
+
+            override suspend fun checkStatus(): AccountApplyState = AccountApplyState.Approved("2027-01-01")
+        }
+
+        val now = System.currentTimeMillis()
+        val summary = engine.executeBurst(
+            token = "tok",
+            deviceId = "dev",
+            triggerMomentsBeijingMs = listOf(now),
+            burstCount = 5,
+            burstIntervalMs = 10,
+            onProgress = { _, _ -> },
+            onLog = { lvl, msg -> logs.add(lvl to msg) },
+            executorOverride = fakeExecutor,
+            dispatcherOverride = Dispatchers.Default,
+            beijingNowProvider = { System.currentTimeMillis() }
+        )
+
+        assertEquals(ApplyOutcome.APPROVED, summary.outcome)
+        assertEquals("2027-01-01", summary.validUntil)
+        assertTrue(summary.requestsSent in 2..5)
+        assertTrue(logs.any { it.first == ApplyLogLevel.SUCCESS && it.second.contains("APPROVED") })
     }
 
     private fun buildTgz(files: Map<String, ByteArray>): ByteArray {

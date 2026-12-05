@@ -125,7 +125,20 @@ data class CommunityApplyState(
     val lastResultTitle: String = "No request submitted yet",
     val lastResultDetail: String = "Quota resets daily at 00:00 Beijing Time (UTC+8)",
     val isApproved: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val accountState: AccountApplyState = AccountApplyState.NotChecked,
+    val runState: ApplyRunState = ApplyRunState.Idle,
+    val ntpSync: NtpSyncResult? = null,
+    val ntpFailedNeedsConfirm: Boolean = false,
+    val isSyncingNtp: Boolean = false,
+    val latency: LatencyResult? = null,
+    val isMeasuringLatency: Boolean = false,
+    val latencyByTransport: Map<String, LatencyResult> = emptyMap(),
+    val triggerPlan: TriggerPlan? = null,
+    val applySettings: MiApplySettings = MiApplySettings(),
+    val logs: List<ApplyLogEntry> = emptyList(),
+    val historyRuns: List<ApplyHistoryRun> = emptyList(),
+    val revealedToken: String? = null
 )
 
 data class RemoteZipEntry(
