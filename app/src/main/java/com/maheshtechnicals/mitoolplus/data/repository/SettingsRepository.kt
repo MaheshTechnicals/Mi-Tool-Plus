@@ -21,7 +21,7 @@ import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.mitoolDataStore: DataStore<Preferences> by preferencesDataStore(name = "mitool_settings")
+private val Context.mitoolDataStore: DataStore<Preferences> by preferencesDataStore(name = "mitoolplus_settings")
 
 data class PersistedSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -34,8 +34,9 @@ data class PersistedSettings(
 )
 
 /**
- * Persists user preferences, Xiaomi WebView account session, captured community token,
- * and Mi Apply timing/burst settings via DataStore.
+ * Persists user preferences, unified Xiaomi WebView SSO account session
+ * (`passToken`, `unlockApi` serviceToken/ssecurity, `new_bbs_serviceToken`),
+ * auto-detected region, and Mi Apply settings via DataStore.
  */
 class SettingsRepository(private val context: Context) {
 
@@ -44,8 +45,14 @@ class SettingsRepository(private val context: Context) {
         val ACCOUNT_SIGNED_IN = booleanPreferencesKey("account_signed_in")
         val ACCOUNT_USER_ID = stringPreferencesKey("account_user_id")
         val ACCOUNT_REGION = stringPreferencesKey("account_region")
+        val DETECTED_REGION = stringPreferencesKey("detected_region")
         val ACCOUNT_METHOD = stringPreferencesKey("account_method")
         val COMMUNITY_TOKEN = stringPreferencesKey("community_token")
+        val PASS_TOKEN = stringPreferencesKey("pass_token")
+        val PASSPORT_DEVICE_ID = stringPreferencesKey("passport_device_id")
+        val UNLOCK_SERVICE_TOKEN = stringPreferencesKey("unlock_service_token")
+        val UNLOCK_SSECURITY = stringPreferencesKey("unlock_ssecurity")
+        val UNLOCK_COOKIES_JSON = stringPreferencesKey("unlock_cookies_json")
         val COMMUNITY_AUTO_SUBMIT = booleanPreferencesKey("community_auto_submit")
         val COMMUNITY_OFFSET_MS = intPreferencesKey("community_offset_ms")
         val DEVICE_ID = stringPreferencesKey("device_id")
@@ -71,10 +78,19 @@ class SettingsRepository(private val context: Context) {
             DataCenterRegion.entries.firstOrNull { it.code == code }
         } ?: DataCenterRegion.AUTO
 
+        val detectedRegion = prefs[Keys.DETECTED_REGION]?.let { code ->
+            DataCenterRegion.entries.firstOrNull { it.code == code }
+        }
+
         val signedIn = prefs[Keys.ACCOUNT_SIGNED_IN] ?: false
         val userId = prefs[Keys.ACCOUNT_USER_ID].orEmpty()
-        val method = prefs[Keys.ACCOUNT_METHOD] ?: "Xiaomi WebView"
+        val method = prefs[Keys.ACCOUNT_METHOD] ?: "Xiaomi WebView SSO"
         val token = prefs[Keys.COMMUNITY_TOKEN].orEmpty()
+        val passToken = prefs[Keys.PASS_TOKEN].orEmpty()
+        val passportDeviceId = prefs[Keys.PASSPORT_DEVICE_ID].orEmpty()
+        val unlockServiceToken = prefs[Keys.UNLOCK_SERVICE_TOKEN].orEmpty()
+        val unlockSsecurity = prefs[Keys.UNLOCK_SSECURITY].orEmpty()
+        val unlockCookiesJson = prefs[Keys.UNLOCK_COOKIES_JSON].orEmpty()
         val deviceId = prefs[Keys.DEVICE_ID].orEmpty()
 
         val profile = prefs[Keys.APPLY_PROFILE]?.let {
@@ -100,12 +116,18 @@ class SettingsRepository(private val context: Context) {
         PersistedSettings(
             themeMode = theme,
             account = MiAccountSession(
-                isSignedIn = signedIn && (userId.isNotBlank() || token.isNotBlank()),
+                isSignedIn = signedIn && (userId.isNotBlank() || token.isNotBlank() || passToken.isNotBlank()),
                 userId = userId,
-                displayName = userId.ifBlank { if (token.isNotBlank()) "Xiaomi User" else "" },
+                displayName = userId.ifBlank { if (token.isNotBlank() || passToken.isNotBlank()) "Xiaomi User" else "" },
                 region = region,
+                detectedRegion = detectedRegion,
                 verificationMethod = method,
                 communityToken = token,
+                passToken = passToken,
+                passportDeviceId = passportDeviceId,
+                unlockServiceToken = unlockServiceToken,
+                unlockSsecurity = unlockSsecurity,
+                unlockCookiesJson = unlockCookiesJson,
                 deviceId = deviceId
             ),
             communityToken = token,
@@ -148,17 +170,41 @@ class SettingsRepository(private val context: Context) {
     suspend fun saveAccountSession(
         userId: String,
         region: DataCenterRegion,
-        method: String = "Manual ID",
-        communityToken: String? = null
+        method: String = "Xiaomi WebView SSO",
+        communityToken: String? = null,
+        passToken: String? = null,
+        passportDeviceId: String? = null,
+        unlockServiceToken: String? = null,
+        unlockSsecurity: String? = null,
+        unlockCookiesJson: String? = null,
+        detectedRegion: DataCenterRegion? = null
     ) {
         context.mitoolDataStore.edit { prefs ->
             prefs[Keys.ACCOUNT_SIGNED_IN] = true
-            prefs[Keys.ACCOUNT_USER_ID] = userId
+            if (userId.isNotBlank()) prefs[Keys.ACCOUNT_USER_ID] = userId
             prefs[Keys.ACCOUNT_REGION] = region.code
             prefs[Keys.ACCOUNT_METHOD] = method
-            if (communityToken != null) {
-                prefs[Keys.COMMUNITY_TOKEN] = communityToken
-            }
+            if (detectedRegion != null) prefs[Keys.DETECTED_REGION] = detectedRegion.code
+            if (communityToken != null) prefs[Keys.COMMUNITY_TOKEN] = communityToken
+            if (passToken != null) prefs[Keys.PASS_TOKEN] = passToken
+            if (passportDeviceId != null) prefs[Keys.PASSPORT_DEVICE_ID] = passportDeviceId
+            if (unlockServiceToken != null) prefs[Keys.UNLOCK_SERVICE_TOKEN] = unlockServiceToken
+            if (unlockSsecurity != null) prefs[Keys.UNLOCK_SSECURITY] = unlockSsecurity
+            if (unlockCookiesJson != null) prefs[Keys.UNLOCK_COOKIES_JSON] = unlockCookiesJson
+        }
+    }
+
+    suspend fun saveUnlockExchangeResult(
+        unlockServiceToken: String,
+        unlockSsecurity: String,
+        unlockCookiesJson: String,
+        detectedRegion: DataCenterRegion? = null
+    ) {
+        context.mitoolDataStore.edit { prefs ->
+            prefs[Keys.UNLOCK_SERVICE_TOKEN] = unlockServiceToken
+            prefs[Keys.UNLOCK_SSECURITY] = unlockSsecurity
+            prefs[Keys.UNLOCK_COOKIES_JSON] = unlockCookiesJson
+            if (detectedRegion != null) prefs[Keys.DETECTED_REGION] = detectedRegion.code
         }
     }
 
@@ -170,7 +216,13 @@ class SettingsRepository(private val context: Context) {
         context.mitoolDataStore.edit { prefs ->
             prefs[Keys.ACCOUNT_SIGNED_IN] = false
             prefs[Keys.ACCOUNT_USER_ID] = ""
+            prefs.remove(Keys.DETECTED_REGION)
             prefs[Keys.COMMUNITY_TOKEN] = ""
+            prefs[Keys.PASS_TOKEN] = ""
+            prefs[Keys.PASSPORT_DEVICE_ID] = ""
+            prefs[Keys.UNLOCK_SERVICE_TOKEN] = ""
+            prefs[Keys.UNLOCK_SSECURITY] = ""
+            prefs[Keys.UNLOCK_COOKIES_JSON] = ""
         }
     }
 

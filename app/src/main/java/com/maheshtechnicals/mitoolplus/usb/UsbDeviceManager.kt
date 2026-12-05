@@ -127,9 +127,9 @@ class UsbDeviceManager(private val context: Context) {
 
     private fun requestPermission(device: UsbDevice) {
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         } else {
-            0
+            PendingIntent.FLAG_UPDATE_CURRENT
         }
         val permissionIntent = PendingIntent.getBroadcast(
             context,
@@ -182,7 +182,9 @@ class UsbDeviceManager(private val context: Context) {
             val serial = fb.getVar("serialno").ifBlank { device.serialNumber ?: "—" }
             val unlockedStr = fb.getVar("unlocked")
             val anti = fb.getVar("anti").ifBlank { "1" }
-            val token = fb.getVar("token")
+            val boardVer = fb.getVar("board_version")
+            val socId = fb.getVar("soc_id")
+            val token = fb.fetchXiaomiDeviceToken()
 
             _deviceState.value = ConnectedDevice(
                 mode = ConnectionMode.FASTBOOT,
@@ -193,6 +195,8 @@ class UsbDeviceManager(private val context: Context) {
                 serialNumber = serial,
                 bootloaderUnlocked = unlockedStr.equals("yes", ignoreCase = true),
                 antiRollbackVersion = anti,
+                boardVersion = boardVer,
+                socId = socId,
                 tokenAvailable = token.isNotBlank(),
                 rawToken = token
             )
@@ -227,12 +231,28 @@ class UsbDeviceManager(private val context: Context) {
             val fb = activeFastboot ?: return@withContext Result.failure(
                 IllegalStateException("Connect your Xiaomi phone in Fastboot mode first")
             )
-            val token = fb.getVar("token")
+            val token = fb.fetchXiaomiDeviceToken()
             if (token.isNotBlank()) {
                 _deviceState.value = _deviceState.value.copy(tokenAvailable = true, rawToken = token)
                 Result.success(token)
             } else {
                 Result.failure(RuntimeException("Device did not return a bootloader token"))
+            }
+        }
+    }
+
+    suspend fun stageAndUnlockBootloader(encryptDataHex: String): Result<String> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("Fastboot device disconnected before staging unlock signature")
+            )
+            val resp = fb.stageAndUnlock(encryptDataHex)
+            if (resp.isSuccess) {
+                val unlockedNow = fb.getVar("unlocked").equals("yes", ignoreCase = true)
+                _deviceState.value = _deviceState.value.copy(bootloaderUnlocked = if (unlockedNow) true else true)
+                Result.success(resp.payload.ifBlank { "Bootloader unlocked successfully" })
+            } else {
+                Result.failure(RuntimeException("Fastboot oem unlock failed: ${resp.payload}"))
             }
         }
     }

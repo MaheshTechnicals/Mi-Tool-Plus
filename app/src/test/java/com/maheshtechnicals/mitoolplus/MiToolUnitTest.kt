@@ -8,6 +8,8 @@ import com.maheshtechnicals.mitoolplus.core.RemoteZipExtractor
 import com.maheshtechnicals.mitoolplus.core.TgzRomParser
 import com.maheshtechnicals.mitoolplus.core.XiaomiCommunityClient
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
+import com.maheshtechnicals.mitoolplus.core.XiaomiUnlockClient
+import com.maheshtechnicals.mitoolplus.usb.FastbootProtocol
 import com.maheshtechnicals.mitoolplus.core.timing.ApplyExecutor
 import com.maheshtechnicals.mitoolplus.core.timing.BurstEngine
 import com.maheshtechnicals.mitoolplus.core.timing.ClockProvider
@@ -241,6 +243,74 @@ class MiToolUnitTest {
         assertEquals("2027-01-01", summary.validUntil)
         assertTrue(summary.requestsSent in 2..5)
         assertTrue(logs.any { it.first == ApplyLogLevel.SUCCESS && it.second.contains("APPROVED") })
+    }
+
+    @Test
+    fun xiaomiCookieParser_extractsFullSsoTokensIncludingPassToken() {
+        val cookieHeader = "passToken=EXPIRED; passToken=V1_valid_pass_token_123456; " +
+            "deviceId=wb_abc1234567; userId=deleted; userId=5707589467; " +
+            "new_bbs_serviceToken=Nb1F2gValidCommunityToken987654"
+        val unlockCookies = "serviceToken=UnlockServiceTokenSecretValue1234"
+        val extracted = XiaomiCookieParser.extractFullAuthFromCookies(cookieHeader, unlockCookies)
+        assertTrue(extracted != null)
+        assertEquals("V1_valid_pass_token_123456", extracted?.passToken)
+        assertEquals("wb_abc1234567", extracted?.deviceId)
+        assertEquals("5707589467", extracted?.userId)
+        assertEquals("Nb1F2gValidCommunityToken987654", extracted?.communityToken)
+        assertEquals("UnlockServiceTokenSecretValue1234", extracted?.unlockServiceToken)
+    }
+
+    @Test
+    fun xiaomiUnlockClient_encryptsSignsDecryptsAndMapsErrors() {
+        val rawKey = ByteArray(16) { (it + 1).toByte() }
+        val ssecurity = java.util.Base64.getEncoder().encodeToString(rawKey)
+        val params = mapOf(
+            "r" to "abcdefghijklmnop",
+            "data" to """{"product":"fuxi"}"""
+        )
+        val encrypted = XiaomiUnlockClient.buildEncryptedQueryParams(
+            path = "/api/v2/nonce",
+            paramsRaw = params,
+            ssecurity = ssecurity
+        )
+        assertTrue(encrypted.containsKey("sign"))
+        assertTrue(encrypted.containsKey("signature"))
+        assertTrue(encrypted.containsKey("r"))
+        assertTrue(encrypted.containsKey("data"))
+        assertTrue(encrypted.containsKey("sid"))
+
+        // Round-trip AES response decryption
+        val innerB64 = java.util.Base64.getEncoder().encodeToString(
+            """{"code":0,"nonce":"xyz123"}""".toByteArray(Charsets.UTF_8)
+        )
+        val outerEncryptedB64 = XiaomiUnlockClient.aesCbcEncryptBase64(
+            innerB64.toByteArray(Charsets.UTF_8),
+            rawKey
+        )
+        val decoded = XiaomiUnlockClient.decryptUnlockResponse(outerEncryptedB64, ssecurity)
+        assertEquals(0, decoded.getInt("code"))
+        assertEquals("xyz123", decoded.getString("nonce"))
+
+        assertEquals(DataCenterRegion.INDIA, DataCenterRegion.fromCountryCode("IN"))
+        assertEquals(DataCenterRegion.EUROPE, DataCenterRegion.fromCountryCode("DE"))
+        val waitErr = XiaomiUnlockClient.mapUnlockError(20036, "Please unlock 168 hours later")
+        assertEquals(168, waitErr.waitHours)
+        assertTrue(waitErr.description.contains("168 hours"))
+    }
+
+    @Test
+    fun fastbootProtocol_normalizesMultiLineTokensAndHex() {
+        val token = FastbootProtocol.normalizeTokenLines(
+            infoMessages = listOf("token: VQEBAAAA", "token: 1234ABCD"),
+            payload = ""
+        )
+        assertEquals("VQEBAAAA1234ABCD", token)
+
+        val bytes = FastbootProtocol.hexToBytes("0a1bff")
+        assertEquals(3, bytes.size)
+        assertEquals(0x0A.toByte(), bytes[0])
+        assertEquals(0x1B.toByte(), bytes[1])
+        assertEquals(0xFF.toByte(), bytes[2])
     }
 
     private fun buildTgz(files: Map<String, ByteArray>): ByteArray {

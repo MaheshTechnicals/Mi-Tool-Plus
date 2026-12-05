@@ -13,6 +13,7 @@ import com.maheshtechnicals.mitoolplus.core.TgzInspectionResult
 import com.maheshtechnicals.mitoolplus.core.TgzRomParser
 import com.maheshtechnicals.mitoolplus.core.XiaomiCommunityClient
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
+import com.maheshtechnicals.mitoolplus.core.XiaomiUnlockClient
 import com.maheshtechnicals.mitoolplus.core.timing.BurstEngine
 import com.maheshtechnicals.mitoolplus.core.timing.LatencyProbe
 import com.maheshtechnicals.mitoolplus.core.timing.NtpClock
@@ -60,6 +61,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private val usbManager = UsbDeviceManager(application.applicationContext)
     private val remoteZipExtractor = RemoteZipExtractor()
     private val communityClient = XiaomiCommunityClient()
+    private val unlockClient = XiaomiUnlockClient()
     private val ntpClock = NtpClock()
     private val latencyProbe = LatencyProbe(application.applicationContext, communityClient)
     private val burstEngine = BurstEngine(ntpClock, communityClient)
@@ -108,11 +110,21 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             _themeMode.value = saved.themeMode
             _account.value = saved.account.copy(deviceId = currentDeviceId)
             if (saved.account.isSignedIn) {
+                val effRegion = saved.account.effectiveUnlockRegion
                 _unlockState.update {
                     it.copy(
                         currentStep = 1,
-                        statusMessage = "Restored session for ${saved.account.displayName} (${saved.account.region.displayName})."
+                        statusMessage = if (saved.account.hasUnlockServiceSession) {
+                            "Persistent session ready for ${saved.account.displayName} (${effRegion.displayName})."
+                        } else if (saved.account.hasPassportSession) {
+                            "WebView Passport session active for ${saved.account.displayName} (${effRegion.displayName})."
+                        } else {
+                            "Restored session for ${saved.account.displayName}. Tap Sign In via WebView to link Unlock API if needed."
+                        }
                     )
+                }
+                if (saved.account.hasPassportSession && !saved.account.hasUnlockServiceSession) {
+                    launch { ensureUnlockServiceSession(silent = true) }
                 }
             }
             val plan = TriggerPlanner.plan(
@@ -199,72 +211,213 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Account & Mi Unlock ----
 
-    fun completeWebViewLogin(userId: String?, serviceToken: String) {
-        val cleanToken = serviceToken.trim()
-        if (cleanToken.isBlank()) return
-        val resolvedName = userId?.takeIf { it.isNotBlank() } ?: "Xiaomi Account"
+    private fun appendUnlockLog(message: String) {
+        val stamp = FormatUtils.formatBeijingClockMs(ntpClock.beijingNowMs())
+        _unlockState.update { state ->
+            val updated = (state.unlockLogs + "[$stamp] $message").takeLast(60)
+            state.copy(unlockLogs = updated)
+        }
+    }
+
+    fun completeWebViewLogin(auth: XiaomiCookieParser.ExtractedXiaomiAuth) {
+        if (!auth.hasAnyAuth) return
+        val resolvedName = auth.userId?.takeIf { it.isNotBlank() } ?: "Xiaomi Account"
+        val resolvedPassportDeviceId = auth.deviceId?.takeIf { it.isNotBlank() } ?: currentDeviceId
         val region = _account.value.region
+        val cleanCommunity = auth.communityToken.orEmpty().trim()
+        val cleanPass = auth.passToken.orEmpty().trim()
+        val cleanUnlockSvc = auth.unlockServiceToken.orEmpty().trim()
 
         _account.value = MiAccountSession(
             isSignedIn = true,
             userId = resolvedName,
             displayName = resolvedName,
             region = region,
-            verificationMethod = "Xiaomi WebView",
-            communityToken = cleanToken,
+            detectedRegion = _account.value.detectedRegion,
+            verificationMethod = "Xiaomi WebView SSO",
+            communityToken = cleanCommunity,
+            passToken = cleanPass,
+            passportDeviceId = resolvedPassportDeviceId,
+            unlockServiceToken = cleanUnlockSvc,
+            unlockSsecurity = "",
+            unlockCookiesJson = "",
             deviceId = currentDeviceId
         )
+
         _unlockState.update {
             it.copy(
                 currentStep = 1,
-                statusMessage = "Signed in via Xiaomi WebView (${region.displayName}). Connect your phone in Fastboot mode.",
-                errorMessage = null
-            )
-        }
-        _communityState.update {
-            it.copy(
-                cookieToken = cleanToken,
-                accountState = AccountApplyState.NotChecked,
+                isCheckingAuth = cleanPass.isNotBlank(),
+                waitHoursRemaining = null,
                 errorMessage = null,
-                lastResultTitle = "Xiaomi Account Connected",
-                lastResultDetail = "Unlock token auto-captured (${XiaomiCookieParser.maskTokenPreview(cleanToken)}). Ready to check status or arm burst."
+                isUnlockedSuccess = false,
+                statusMessage = if (cleanPass.isNotBlank()) {
+                    "WebView sign-in succeeded ($resolvedName). Auto-linking Unlock API & server region..."
+                } else {
+                    "Signed in ($resolvedName). Connect device in Fastboot mode."
+                }
             )
         }
-        appendApplyLog(ApplyLogLevel.SUCCESS, "WebView sign-in succeeded ($resolvedName); token captured.")
+        appendUnlockLog("WebView SSO completed for $resolvedName (passToken=${cleanPass.isNotBlank()}, community=${cleanCommunity.isNotBlank()}).")
+
+        if (cleanCommunity.isNotBlank()) {
+            _communityState.update {
+                it.copy(
+                    cookieToken = cleanCommunity,
+                    accountState = AccountApplyState.NotChecked,
+                    errorMessage = null,
+                    lastResultTitle = "Xiaomi Account Connected",
+                    lastResultDetail = "Unlock token auto-captured (${XiaomiCookieParser.maskTokenPreview(cleanCommunity)}). Ready to check status or arm burst."
+                )
+            }
+            appendApplyLog(ApplyLogLevel.SUCCESS, "WebView SSO succeeded ($resolvedName); community token captured.")
+        }
+
         viewModelScope.launch {
             settingsRepo.saveAccountSession(
                 userId = resolvedName,
                 region = region,
-                method = "Xiaomi WebView",
-                communityToken = cleanToken
+                method = "Xiaomi WebView SSO",
+                communityToken = cleanCommunity.takeIf { it.isNotBlank() },
+                passToken = cleanPass.takeIf { it.isNotBlank() },
+                passportDeviceId = resolvedPassportDeviceId,
+                unlockServiceToken = cleanUnlockSvc.takeIf { it.isNotBlank() }
             )
-            checkCommunityStatus()
+            if (cleanPass.isNotBlank()) {
+                val detected = unlockClient.detectAccountRegion(cleanPass, resolvedName, resolvedPassportDeviceId)
+                if (detected != null) {
+                    _account.update { it.copy(detectedRegion = detected) }
+                    appendUnlockLog("Auto-detected account Data Center Zone: ${detected.displayName}.")
+                }
+                val svcResult = unlockClient.exchangeServiceSession(cleanPass, resolvedName, resolvedPassportDeviceId)
+                svcResult.fold(
+                    onSuccess = { svc ->
+                        val cJson = svc.cookiesToJson()
+                        _account.update {
+                            it.copy(
+                                unlockServiceToken = svc.serviceToken,
+                                unlockSsecurity = svc.ssecurity,
+                                unlockCookiesJson = cJson
+                            )
+                        }
+                        settingsRepo.saveUnlockExchangeResult(
+                            unlockServiceToken = svc.serviceToken,
+                            unlockSsecurity = svc.ssecurity,
+                            unlockCookiesJson = cJson,
+                            detectedRegion = detected
+                        )
+                        val effRegion = _account.value.effectiveUnlockRegion
+                        appendUnlockLog("Unlock API session active (${effRegion.host}) — no re-login or OTP needed.")
+                        _unlockState.update {
+                            it.copy(
+                                isCheckingAuth = false,
+                                statusMessage = "Xiaomi Unlock SSO ready (${effRegion.displayName}). Connect your phone in Fastboot mode."
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        appendUnlockLog("Unlock API handshake note: ${err.message}")
+                        _unlockState.update {
+                            it.copy(
+                                isCheckingAuth = false,
+                                statusMessage = "Signed in as $resolvedName. Unlock session will retry on demand."
+                            )
+                        }
+                    }
+                )
+            } else {
+                _unlockState.update { it.copy(isCheckingAuth = false) }
+            }
+            if (cleanCommunity.isNotBlank()) {
+                checkCommunityStatus()
+            }
         }
-        _snackbarMessage.value = "Xiaomi Account signed in & unlock token linked!"
+        _snackbarMessage.value = "Xiaomi Account signed in & linked end-to-end!"
     }
 
-    fun signInMiAccount(userId: String, region: DataCenterRegion) {
-        val trimmed = userId.trim()
-        if (trimmed.isBlank()) {
-            _snackbarMessage.value = "Enter your Mi Account ID, Email, or Phone"
-            return
+    fun refreshUnlockSession() {
+        viewModelScope.launch {
+            _unlockState.update { it.copy(isCheckingAuth = true, errorMessage = null) }
+            val session = ensureUnlockServiceSession(forceRefresh = true, silent = false)
+            _unlockState.update {
+                it.copy(
+                    isCheckingAuth = false,
+                    statusMessage = if (session != null) {
+                        "Persistent Unlock session verified (${_account.value.effectiveUnlockRegion.displayName})."
+                    } else {
+                        it.statusMessage
+                    }
+                )
+            }
         }
-        _account.value = _account.value.copy(
-            isSignedIn = true,
-            userId = trimmed,
-            displayName = trimmed,
-            region = region,
-            verificationMethod = "Manual ID"
-        )
-        _unlockState.update {
-            it.copy(
-                currentStep = 1,
-                statusMessage = "Signed in (${region.displayName}). Connect your phone in Fastboot mode.",
-                errorMessage = null
+    }
+
+    private suspend fun ensureUnlockServiceSession(
+        forceRefresh: Boolean = false,
+        silent: Boolean = false
+    ): XiaomiUnlockClient.UnlockServiceSession? {
+        val acc = _account.value
+        val devId = acc.passportDeviceId.ifBlank { currentDeviceId }
+
+        if (!forceRefresh && acc.hasUnlockServiceSession) {
+            val cached = XiaomiUnlockClient.UnlockServiceSession.fromJson(
+                jsonStr = acc.unlockCookiesJson,
+                ssecurity = acc.unlockSsecurity,
+                userId = acc.userId,
+                deviceId = devId,
+                fallbackServiceToken = acc.unlockServiceToken
             )
+            if (cached != null) return cached
         }
-        viewModelScope.launch { settingsRepo.saveAccountSession(trimmed, region, method = "Manual ID") }
-        _snackbarMessage.value = "Mi Account session saved for ${region.displayName}"
+
+        if (!acc.hasPassportSession) {
+            if (!silent) {
+                _unlockState.update {
+                    it.copy(
+                        errorMessage = "Complete Step 1: Sign in once via Xiaomi WebView (Unlock Passport session required)."
+                    )
+                }
+            }
+            return null
+        }
+
+        appendUnlockLog("Refreshing Unlock API ticket silently using persistent WebView passToken...")
+        val detected = acc.detectedRegion ?: unlockClient.detectAccountRegion(acc.passToken, acc.userId, devId)
+        if (detected != null && acc.detectedRegion == null) {
+            _account.update { it.copy(detectedRegion = detected) }
+        }
+
+        val result = unlockClient.exchangeServiceSession(acc.passToken, acc.userId, devId)
+        return result.fold(
+            onSuccess = { svc ->
+                val cJson = svc.cookiesToJson()
+                _account.update {
+                    it.copy(
+                        unlockServiceToken = svc.serviceToken,
+                        unlockSsecurity = svc.ssecurity,
+                        unlockCookiesJson = cJson,
+                        detectedRegion = detected ?: it.detectedRegion
+                    )
+                }
+                settingsRepo.saveUnlockExchangeResult(
+                    unlockServiceToken = svc.serviceToken,
+                    unlockSsecurity = svc.ssecurity,
+                    unlockCookiesJson = cJson,
+                    detectedRegion = detected
+                )
+                appendUnlockLog("Unlock API session refreshed silently (${_account.value.effectiveUnlockRegion.displayName}).")
+                svc
+            },
+            onFailure = { err ->
+                appendUnlockLog("Silent session refresh failed: ${err.message}")
+                if (!silent) {
+                    _unlockState.update {
+                        it.copy(errorMessage = err.message ?: "Xiaomi Passport session expired. Tap Re-Sign In once.")
+                    }
+                }
+                null
+            }
+        )
     }
 
     fun signOutMiAccount() {
@@ -297,36 +450,202 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateRegion(region: DataCenterRegion) {
         _account.update { it.copy(region = region) }
+        appendUnlockLog("Selected Data Center Zone: ${region.displayName} (${_account.value.effectiveUnlockRegion.host}).")
         viewModelScope.launch { settingsRepo.updateRegion(region) }
     }
 
     fun fetchUnlockTokenAndVerify() {
         if (!_account.value.isSignedIn) {
             _unlockState.update {
-                it.copy(errorMessage = "Complete Step 1: Sign in with your Mi Account first.")
+                it.copy(errorMessage = "Complete Step 1: Sign in once via Xiaomi WebView first.")
             }
             return
         }
         viewModelScope.launch {
             _unlockState.update {
-                it.copy(isWorking = true, statusMessage = "Reading device token over USB OTG...", errorMessage = null)
+                it.copy(
+                    currentStep = 2,
+                    isWorking = true,
+                    activeStageLabel = "Checking Xiaomi Unlock session...",
+                    waitHoursRemaining = null,
+                    errorMessage = null,
+                    isUnlockedSuccess = false,
+                    statusMessage = "Validating persistent Xiaomi WebView Unlock session..."
+                )
+            }
+            appendUnlockLog("Starting end-to-end bootloader unlock pipeline...")
+
+            var session = ensureUnlockServiceSession(forceRefresh = false, silent = false)
+            if (session == null) {
+                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "") }
+                return@launch
+            }
+
+            // Step 2: Check Fastboot device & product codename
+            var currentDevice = deviceState.value
+            if (currentDevice.mode != ConnectionMode.FASTBOOT) {
+                _unlockState.update {
+                    it.copy(activeStageLabel = "Scanning USB OTG for Fastboot device...")
+                }
+                currentDevice = usbManager.scanDevicesAndInspect()
+            }
+            if (currentDevice.mode != ConnectionMode.FASTBOOT) {
+                val msg = "Connect your Xiaomi phone in Fastboot mode via USB OTG cable first."
+                appendUnlockLog(msg)
+                _unlockState.update {
+                    it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg)
+                }
+                return@launch
+            }
+            if (currentDevice.bootloaderUnlocked == true) {
+                val msg = "${currentDevice.codename.uppercase()} bootloader is already unlocked."
+                appendUnlockLog(msg)
+                _unlockState.update {
+                    it.copy(
+                        currentStep = 3,
+                        isWorking = false,
+                        activeStageLabel = "Already unlocked",
+                        isUnlockedSuccess = true,
+                        statusMessage = msg
+                    )
+                }
+                return@launch
+            }
+
+            val baseUrl = _account.value.effectiveUnlockRegion.unlockBaseUrl
+            val product = currentDevice.codename.takeIf { it.isNotBlank() && it != "—" } ?: "xiaomi"
+            appendUnlockLog("Target device: $product (Serial: ${currentDevice.serialNumber}) -> $baseUrl")
+
+            // Step 3A: Request Nonce #1 & check device clear / wipe notice (with automatic 401 session refresh retry)
+            _unlockState.update {
+                it.copy(
+                    activeStageLabel = "Querying Xiaomi server & wipe policy...",
+                    statusMessage = "Requesting nonce & unlock policy from ${_account.value.effectiveUnlockRegion.host}..."
+                )
+            }
+            var nonce1Res = unlockClient.fetchNonce(baseUrl, session)
+            if (nonce1Res.exceptionOrNull() is XiaomiUnlockClient.UnauthorizedSessionException &&
+                _account.value.hasPassportSession
+            ) {
+                session = ensureUnlockServiceSession(forceRefresh = true, silent = false) ?: session
+                nonce1Res = unlockClient.fetchNonce(baseUrl, session)
+            }
+            val nonce1 = nonce1Res.getOrElse { err ->
+                val msg = err.message ?: "Failed to fetch Xiaomi unlock nonce"
+                appendUnlockLog("Nonce #1 error: $msg")
+                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                return@launch
+            }
+
+            val clearRes = unlockClient.checkDeviceClear(baseUrl, session, product, nonce1)
+            clearRes.fold(
+                onSuccess = { clr ->
+                    appendUnlockLog("Clear notice: ${clr.notice} (cleanOrNot=${clr.cleanOrNot})")
+                    _unlockState.update {
+                        it.copy(deviceWillWipe = clr.cleanOrNot, serverNotice = clr.notice)
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Device clear policy check failed"
+                    appendUnlockLog("Device clear error: $msg")
+                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    return@launch
+                }
+            )
+
+            // Step 3B: Read fresh per-boot hardware token via Fastboot (`oem get_token` / `getvar token`)
+            _unlockState.update {
+                it.copy(
+                    activeStageLabel = "Reading Fastboot hardware token...",
+                    statusMessage = "Reading fresh hardware token via USB OTG..."
+                )
             }
             val tokenResult = usbManager.fetchUnlockToken()
-            tokenResult.fold(
-                onSuccess = {
+            val deviceToken = tokenResult.getOrElse { err ->
+                val msg = err.message ?: "Could not read bootloader token from Fastboot device"
+                appendUnlockLog("Fastboot token error: $msg")
+                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                return@launch
+            }
+            appendUnlockLog("Read Fastboot deviceToken (${deviceToken.take(20)}..., ${deviceToken.length} chars).")
+
+            // Step 3C: Fresh single-use Nonce #2 & /api/v3/ahaUnlock
+            _unlockState.update {
+                it.copy(
+                    activeStageLabel = "Requesting signed unlock certificate...",
+                    statusMessage = "Submitting signed device token to Xiaomi Unlock Server..."
+                )
+            }
+            val nonce2 = unlockClient.fetchNonce(baseUrl, session).getOrElse { err ->
+                val msg = err.message ?: "Failed to fetch second unlock nonce"
+                appendUnlockLog("Nonce #2 error: $msg")
+                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                return@launch
+            }
+
+            val ahaRes = unlockClient.requestAhaUnlock(
+                baseUrl = baseUrl,
+                session = session,
+                product = product,
+                deviceName = currentDevice.usbDeviceName,
+                deviceToken = deviceToken,
+                boardVersion = currentDevice.boardVersion,
+                socId = currentDevice.socId,
+                nonce = nonce2
+            ).getOrElse { err ->
+                val msg = err.message ?: "Unlock server request failed"
+                appendUnlockLog("ahaUnlock error: $msg")
+                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                return@launch
+            }
+
+            if (!ahaRes.success) {
+                appendUnlockLog("Server returned code ${ahaRes.code}: ${ahaRes.description}")
+                _unlockState.update {
+                    it.copy(
+                        isWorking = false,
+                        activeStageLabel = if (ahaRes.waitHours != null) "Waiting period active" else "",
+                        waitHoursRemaining = ahaRes.waitHours,
+                        errorMessage = ahaRes.description
+                    )
+                }
+                return@launch
+            }
+
+            appendUnlockLog("Received signed encryptData (${ahaRes.encryptDataHex.length / 2} bytes). Staging via Fastboot...")
+
+            // Step 3D: Stage signed encryptData & run `fastboot oem unlock` over USB OTG
+            _unlockState.update {
+                it.copy(
+                    activeStageLabel = "Staging certificate & running oem unlock...",
+                    statusMessage = "Staging signed certificate and unlocking bootloader..."
+                )
+            }
+            val unlockExec = usbManager.stageAndUnlockBootloader(ahaRes.encryptDataHex)
+            unlockExec.fold(
+                onSuccess = { msg ->
+                    appendUnlockLog("Bootloader UNLOCKED: $msg")
                     _unlockState.update {
                         it.copy(
                             currentStep = 3,
                             isWorking = false,
-                            statusMessage = "Device token retrieved from Fastboot. Ready for signature verification at ${_account.value.region.host}."
+                            activeStageLabel = "Unlocked",
+                            isUnlockedSuccess = true,
+                            waitHoursRemaining = null,
+                            errorMessage = null,
+                            statusMessage = "Bootloader unlocked successfully on ${product.uppercase()}!"
                         )
                     }
+                    _snackbarMessage.value = "Bootloader unlocked successfully!"
                 },
                 onFailure = { err ->
+                    val msg = err.message ?: "Fastboot unlock command failed"
+                    appendUnlockLog("Fastboot execution error: $msg")
                     _unlockState.update {
                         it.copy(
                             isWorking = false,
-                            errorMessage = err.message ?: "Connect a Xiaomi phone in Fastboot mode via OTG cable."
+                            activeStageLabel = "",
+                            errorMessage = msg
                         )
                     }
                 }

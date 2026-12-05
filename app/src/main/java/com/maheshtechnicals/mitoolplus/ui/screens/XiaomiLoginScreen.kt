@@ -2,7 +2,6 @@ package com.maheshtechnicals.mitoolplus.ui.screens
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.net.Uri
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -36,20 +35,29 @@ import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val XIAOMI_LOGIN_URLS = listOf(
-    "https://sgp-api.buy.mi.com/bbs/api/global/user/login-in?callbackurl=https%3A%2F%2Fnew-ams.c.mi.com%2Fglobal%2F",
+private const val COMMUNITY_SSO_URL =
+    "https://sgp-api.buy.mi.com/bbs/api/global/user/login-in?callbackurl=https%3A%2F%2Fnew-ams.c.mi.com%2Fglobal%2F"
+private const val PASSPORT_UNLOCK_URL =
+    "https://account.xiaomi.com/pass/serviceLogin?sid=unlockApi&checkSafeAddress=true"
+private const val COMMUNITY_FALLBACK_URL =
     "https://new-ams.c.mi.com/global/"
+
+private val XIAOMI_LOGIN_URLS = listOf(
+    PASSPORT_UNLOCK_URL,
+    COMMUNITY_SSO_URL,
+    COMMUNITY_FALLBACK_URL
 )
 
 /**
- * Embedded Xiaomi Account & Community WebView login screen.
- * Captures `new_bbs_serviceToken` and `userId` cookies automatically upon login success.
+ * Embedded Xiaomi Account WebView SSO screen.
+ * Captures `passToken`, `userId`, `deviceId` (for Mi Unlock API) and `new_bbs_serviceToken`
+ * (for Mi Apply) in one login without prompting re-login or extra OTPs later.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XiaomiLoginScreen(
-    onLoginSuccess: (userId: String?, serviceToken: String) -> Unit,
+    onLoginSuccess: (XiaomiCookieParser.ExtractedXiaomiAuth) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -58,7 +66,12 @@ fun XiaomiLoginScreen(
     var urlIndex by remember { mutableIntStateOf(0) }
     var progress by remember { mutableIntStateOf(0) }
     var captured by remember { mutableStateOf(false) }
-    var statusNotice by remember { mutableStateOf("Sign in to your Xiaomi account — unlock token is captured automatically") }
+    var linkingStep by remember { mutableStateOf(false) }
+    var triedCommunityFollowup by remember { mutableStateOf(false) }
+    var pendingAuth by remember { mutableStateOf<XiaomiCookieParser.ExtractedXiaomiAuth?>(null) }
+    var statusNotice by remember {
+        mutableStateOf("Sign in once with your Xiaomi account — Passport & Unlock tokens stay linked end-to-end")
+    }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -73,35 +86,89 @@ fun XiaomiLoginScreen(
         }
     }
 
-    fun tryExtractAuth(url: String?) {
-        if (captured || url.isNullOrBlank()) return
+    fun collectAllCookies(currentUrl: String?): Pair<String, String> {
         val cm = CookieManager.getInstance()
-        val cookies = listOfNotNull(
-            cm.getCookie(url),
+        val all = listOfNotNull(
+            currentUrl?.let { cm.getCookie(it) },
+            cm.getCookie("https://account.xiaomi.com/"),
+            cm.getCookie("https://account.xiaomi.com/pass/"),
+            cm.getCookie("https://.xiaomi.com/"),
+            cm.getCookie("https://unlock.update.miui.com/"),
+            cm.getCookie("https://unlock.update.intl.miui.com/"),
             cm.getCookie("https://new-ams.c.mi.com/global/"),
             cm.getCookie("https://c.mi.com/"),
             cm.getCookie("https://c.mi.com/global/"),
-            cm.getCookie("https://sgp-api.buy.mi.com/"),
-            cm.getCookie("https://account.xiaomi.com/")
+            cm.getCookie("https://sgp-api.buy.mi.com/")
         ).joinToString("; ")
+        val unlockCookies = listOfNotNull(
+            cm.getCookie("https://unlock.update.miui.com/"),
+            cm.getCookie("https://unlock.update.intl.miui.com/")
+        ).joinToString("; ")
+        return all to unlockCookies
+    }
 
-        val auth = XiaomiCookieParser.extractAuthFromCookies(cookies)
-        if (auth != null) {
-            captured = true
-            scope.launch {
-                onLoginSuccess(auth.userId, auth.serviceToken)
-                cm.flush()
-                delay(700)
-                onBack()
+    fun finalizeCapture(auth: XiaomiCookieParser.ExtractedXiaomiAuth) {
+        if (captured) return
+        captured = true
+        linkingStep = false
+        scope.launch {
+            CookieManager.getInstance().flush()
+            onLoginSuccess(auth)
+            delay(650)
+            onBack()
+        }
+    }
+
+    // Timeout safety if secondary silent SSO hop (e.g. Global Community) is unreachable for CN accounts
+    LaunchedEffect(linkingStep) {
+        if (linkingStep && !captured) {
+            delay(5_500)
+            if (!captured) {
+                val (all, unlockHost) = collectAllCookies(webViewRef?.url)
+                val latest = XiaomiCookieParser.extractFullAuthFromCookies(all, unlockHost) ?: pendingAuth
+                if (latest != null && latest.hasAnyAuth) {
+                    finalizeCapture(latest)
+                }
             }
+        }
+    }
+
+    fun tryExtractAuth(url: String?, allowFollowup: Boolean) {
+        if (captured || url.isNullOrBlank()) return
+        val (all, unlockHost) = collectAllCookies(url)
+        val auth = XiaomiCookieParser.extractFullAuthFromCookies(all, unlockHost) ?: return
+
+        val hasPassport = !auth.passToken.isNullOrBlank() && !auth.userId.isNullOrBlank()
+        val hasCommunity = !auth.communityToken.isNullOrBlank()
+        val stillOnLoginForm = url.contains("account.xiaomi.com/pass/serviceLogin", ignoreCase = true) ||
+            url.contains("account.xiaomi.com/fe/service/login", ignoreCase = true)
+
+        if (hasPassport && hasCommunity) {
+            finalizeCapture(auth)
+            return
+        }
+
+        if (allowFollowup && hasPassport && !hasCommunity && !stillOnLoginForm && !triedCommunityFollowup) {
+            triedCommunityFollowup = true
+            pendingAuth = auth
+            linkingStep = true
+            statusNotice = "Account authenticated — linking Mi Apply community token automatically..."
+            webViewRef?.post { webViewRef?.loadUrl(COMMUNITY_SSO_URL) }
+            return
+        }
+
+        if (hasCommunity || (hasPassport && !stillOnLoginForm)) {
+            finalizeCapture(auth)
         }
     }
 
     fun switchEndpoint(isFallback: Boolean) {
         val next = (urlIndex + 1) % XIAOMI_LOGIN_URLS.size
         urlIndex = next
-        if (isFallback) {
-            statusNotice = "Switched to fallback Xiaomi portal endpoint"
+        statusNotice = if (isFallback) {
+            "Switched to alternate Xiaomi sign-in portal"
+        } else {
+            "Loaded Xiaomi portal endpoint #${next + 1}"
         }
         webViewRef?.loadUrl(XIAOMI_LOGIN_URLS[next])
     }
@@ -126,164 +193,197 @@ fun XiaomiLoginScreen(
                 }
             }
         )
-            if (progress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { progress / 100f },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MiOrange
+
+        if (progress in 1..99) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = MiOrange
+            )
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = MiCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = statusNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
+        Box(modifier = Modifier.weight(1f)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.setSupportMultipleWindows(false)
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.setSupportZoom(true)
+                        // Strip WebView '; wv' marker so Xiaomi Passport / OAuth behaves like standard Chrome
+                        settings.userAgentString = settings.userAgentString
+                            .replace("; wv)", ")")
+                            .replace("; wv", "")
+                            .replace("Version/4.0 ", "")
+
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress
+                            }
+                        }
+
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val reqUri = request?.url ?: return true
+                                val urlStr = reqUri.toString()
+                                if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
+                                    val allowed = XiaomiCookieParser.isAllowedXiaomiHost(reqUri.host)
+                                    if (!allowed) {
+                                        Toast.makeText(
+                                            view?.context ?: return true,
+                                            "Blocked external host: ${reqUri.host}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    return !allowed
+                                }
+                                return true
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?
+                            ) {
+                                super.onReceivedHttpError(view, request, errorResponse)
+                                val code = errorResponse?.statusCode ?: return
+                                if (request?.isForMainFrame == true && code in listOf(403, 404)) {
+                                    if (linkingStep && pendingAuth != null) {
+                                        finalizeCapture(pendingAuth!!)
+                                    } else if (urlIndex + 1 < XIAOMI_LOGIN_URLS.size) {
+                                        view?.post { switchEndpoint(isFallback = true) }
+                                    }
+                                }
+                            }
+
+                            override fun doUpdateVisitedHistory(
+                                view: WebView?,
+                                url: String?,
+                                isReload: Boolean
+                            ) {
+                                super.doUpdateVisitedHistory(view, url, isReload)
+                                tryExtractAuth(url, allowFollowup = false)
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                tryExtractAuth(url, allowFollowup = true)
+                            }
+                        }
+
+                        loadUrl(XIAOMI_LOGIN_URLS.first())
+                        webViewRef = this
+                    }
+                }
+            )
+
+            if (linkingStep && !captured) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.88f)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = MiCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = statusNotice,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(color = MiOrange)
+                            Text("Linking Xiaomi Tokens...", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Finalizing persistent Unlock & Community access — no extra OTP needed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.javaScriptCanOpenWindowsAutomatically = true
-                            settings.setSupportMultipleWindows(false)
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            settings.setSupportZoom(true)
-                            // Strip WebView '; wv' marker so Xiaomi WAF/OAuth accepts browser login cleanly
-                            settings.userAgentString = settings.userAgentString
-                                .replace("; wv)", ")")
-                                .replace("; wv", "")
-                                .replace("Version/4.0 ", "")
-
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    progress = newProgress
-                                }
-                            }
-
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val reqUri = request?.url ?: return true
-                                    val urlStr = reqUri.toString()
-                                    if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
-                                        val allowed = XiaomiCookieParser.isAllowedXiaomiHost(reqUri.host)
-                                        if (!allowed) {
-                                            Toast.makeText(
-                                                view?.context ?: return true,
-                                                "Blocked external host: ${reqUri.host}",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                        return !allowed
-                                    }
-                                    return true
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?
-                                ) {
-                                    super.onReceivedHttpError(view, request, errorResponse)
-                                    if (request?.isForMainFrame == true && errorResponse?.statusCode == 403) {
-                                        if (urlIndex + 1 < XIAOMI_LOGIN_URLS.size) {
-                                            view?.post { switchEndpoint(isFallback = true) }
-                                        }
-                                    }
-                                }
-
-                                override fun doUpdateVisitedHistory(
-                                    view: WebView?,
-                                    url: String?,
-                                    isReload: Boolean
-                                ) {
-                                    super.doUpdateVisitedHistory(view, url, isReload)
-                                    tryExtractAuth(url)
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    tryExtractAuth(url)
-                                }
-                            }
-
-                            loadUrl(XIAOMI_LOGIN_URLS.first())
-                            webViewRef = this
-                        }
-                    }
-                )
-
-                if (captured) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f)),
-                        contentAlignment = Alignment.Center
+            if (captured) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.padding(24.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.padding(24.dp)
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = null,
-                                    tint = StatusSuccess,
-                                    modifier = Modifier.size(56.dp)
-                                )
-                                Text(
-                                    text = "Xiaomi Account Connected!",
-                                    style = MaterialTheme.typography.titleLarge
-                                )
-                                Text(
-                                    text = "Unlock permission token linked across Mi Tool Plus.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = StatusSuccess,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Text(
+                                text = "Xiaomi Account Connected!",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = "Persistent unlock session linked across Mi Tool Plus.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             }
         }
+    }
 }

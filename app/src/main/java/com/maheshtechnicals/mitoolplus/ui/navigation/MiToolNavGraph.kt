@@ -110,10 +110,11 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     account = account,
                     state = unlockState,
                     onOpenWebLogin = openXiaomiLogin,
-                    onSignIn = viewModel::signInMiAccount,
+                    onRefreshUnlockSession = viewModel::refreshUnlockSession,
+                    onRegionChange = viewModel::updateRegion,
                     onSignOut = viewModel::signOutMiAccount,
                     onScanUsb = viewModel::scanUsbDevices,
-                    onFetchToken = viewModel::fetchUnlockTokenAndVerify,
+                    onFetchTokenAndUnlock = viewModel::fetchUnlockTokenAndVerify,
                     onTokenCopied = { viewModel.showMessage("Unlock token copied to clipboard") }
                 )
             }

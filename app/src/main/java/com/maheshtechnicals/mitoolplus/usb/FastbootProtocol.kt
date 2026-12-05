@@ -19,6 +19,37 @@ class FastbootProtocol(
         val infoMessages: List<String> = emptyList()
     )
 
+    companion object {
+        /**
+         * Normalizes multi-line `INFOtoken: ...` / `OKAY...` Fastboot token output
+         * returned by `fastboot oem get_token` or `fastboot getvar token`.
+         */
+        fun normalizeTokenLines(infoMessages: List<String>, payload: String): String {
+            val cleanedInfo = infoMessages.mapNotNull { line ->
+                val stripped = line
+                    .replaceFirst(Regex("^token:\\s*", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                stripped.takeIf { it.isNotEmpty() }
+            }.joinToString("")
+
+            val cleanedPayload = payload
+                .replaceFirst(Regex("^token:\\s*", RegexOption.IGNORE_CASE), "")
+                .trim()
+
+            return (cleanedInfo + cleanedPayload).trim()
+        }
+
+        fun hexToBytes(hex: String): ByteArray {
+            val clean = hex.trim().replace(" ", "").replace("\n", "").replace("\r", "")
+            require(clean.isNotEmpty() && clean.length % 2 == 0) {
+                "Invalid signed unlock hex payload"
+            }
+            return ByteArray(clean.length / 2) { i ->
+                clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        }
+    }
+
     fun getVar(variable: String): String {
         val response = sendCommand("getvar:$variable")
         if (!response.isSuccess) return ""
@@ -29,6 +60,24 @@ class FastbootProtocol(
             append(response.payload)
         }
         return combined.trim()
+    }
+
+    /**
+     * Retrieves Xiaomi's hardware bootloader unlock token using both modern `oem get_token`
+     * (used on HyperOS / MediaTek / recent Qualcomm bootloaders) and `getvar:token`.
+     */
+    fun fetchXiaomiDeviceToken(): String {
+        val oemResp = sendCommand("oem get_token", timeoutMs = 15_000)
+        if (oemResp.isSuccess) {
+            val token = normalizeTokenLines(oemResp.infoMessages, oemResp.payload)
+            if (token.isNotBlank()) return token
+        }
+        val varResp = sendCommand("getvar:token", timeoutMs = 15_000)
+        if (varResp.isSuccess) {
+            val token = normalizeTokenLines(varResp.infoMessages, varResp.payload)
+            if (token.isNotBlank()) return token
+        }
+        return ""
     }
 
     fun sendCommand(command: String, timeoutMs: Int = 10_000): FastbootResponse {
@@ -59,6 +108,19 @@ class FastbootProtocol(
             onProgress(offset.toFloat() / data.size.coerceAtLeast(1).toFloat())
         }
         return readResponse(30_000)
+    }
+
+    /**
+     * Stages Xiaomi server-signed `encryptData` hex bytes into bootloader memory (`fastboot stage`)
+     * and issues `fastboot oem unlock` with a 60s timeout for userdata erasure.
+     */
+    fun stageAndUnlock(encryptDataHex: String): FastbootResponse {
+        val signedBytes = runCatching { hexToBytes(encryptDataHex) }.getOrElse {
+            return FastbootResponse(false, it.message ?: "Invalid server unlock payload")
+        }
+        val staged = downloadData(signedBytes)
+        if (!staged.isSuccess) return staged
+        return sendCommand("oem unlock", timeoutMs = 60_000)
     }
 
     fun flashPartition(partition: String, imageBytes: ByteArray, onProgress: (Float) -> Unit = {}): FastbootResponse {

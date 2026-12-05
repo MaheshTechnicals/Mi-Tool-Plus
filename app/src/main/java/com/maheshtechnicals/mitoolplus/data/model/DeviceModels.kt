@@ -16,17 +16,47 @@ data class ConnectedDevice(
     val serialNumber: String = "—",
     val bootloaderUnlocked: Boolean? = null,
     val antiRollbackVersion: String = "—",
+    val boardVersion: String = "",
+    val socId: String = "",
     val tokenAvailable: Boolean = false,
     val rawToken: String = ""
 )
 
 enum class DataCenterRegion(val displayName: String, val code: String, val host: String) {
     AUTO("Automatic", "auto", "unlock.update.intl.miui.com"),
-    GLOBAL("Global", "global", "unlock.update.intl.miui.com"),
+    GLOBAL("Global (Singapore)", "global", "unlock.update.intl.miui.com"),
     INDIA("India", "india", "in-unlock.update.intl.miui.com"),
     EUROPE("Europe", "europe", "eu-unlock.update.intl.miui.com"),
     RUSSIA("Russia", "russia", "ru-unlock.update.intl.miui.com"),
-    CHINA("China", "china", "unlock.update.miui.com")
+    CHINA("China", "china", "unlock.update.miui.com");
+
+    val unlockBaseUrl: String get() = "https://$host"
+
+    companion object {
+        fun fromCountryCode(countryCode: String?): DataCenterRegion? {
+            return when (countryCode?.trim()?.uppercase()) {
+                null, "" -> null
+                "CN" -> CHINA
+                "IN" -> INDIA
+                "RU" -> RUSSIA
+                "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE",
+                "EL", "GR", "HU", "IS", "IE", "IT", "LV", "LI", "LT", "LU", "MT",
+                "NL", "NO", "PL", "PT", "RO", "SK", "SI", "ES", "SE", "UK", "GB" -> EUROPE
+                else -> GLOBAL
+            }
+        }
+
+        fun fromZoneName(zoneName: String?): DataCenterRegion? {
+            return when (zoneName?.trim()?.lowercase()) {
+                "china" -> CHINA
+                "india" -> INDIA
+                "russia" -> RUSSIA
+                "europe" -> EUROPE
+                "singapore", "global" -> GLOBAL
+                else -> null
+            }
+        }
+    }
 }
 
 data class MiAccountSession(
@@ -34,11 +64,21 @@ data class MiAccountSession(
     val userId: String = "",
     val displayName: String = "",
     val region: DataCenterRegion = DataCenterRegion.AUTO,
-    val verificationMethod: String = "Xiaomi WebView",
+    val detectedRegion: DataCenterRegion? = null,
+    val verificationMethod: String = "Xiaomi WebView SSO",
     val communityToken: String = "",
+    val passToken: String = "",
+    val passportDeviceId: String = "",
+    val unlockServiceToken: String = "",
+    val unlockSsecurity: String = "",
+    val unlockCookiesJson: String = "",
     val deviceId: String = ""
 ) {
     val hasCommunityToken: Boolean get() = communityToken.isNotBlank()
+    val hasPassportSession: Boolean get() = passToken.isNotBlank() && userId.isNotBlank()
+    val hasUnlockServiceSession: Boolean get() = unlockServiceToken.isNotBlank() && unlockSsecurity.isNotBlank()
+    val effectiveUnlockRegion: DataCenterRegion
+        get() = if (region == DataCenterRegion.AUTO) (detectedRegion ?: DataCenterRegion.GLOBAL) else region
 }
 
 enum class FlashMode(
@@ -92,10 +132,15 @@ data class FlashTaskState(
 )
 
 data class UnlockStepState(
-    val currentStep: Int = 0, // 0: Account, 1: Device, 2: Token, 3: Unlock
+    val currentStep: Int = 0, // 0: Account, 1: Device, 2: Signing, 3: Unlocked
     val isWorking: Boolean = false,
+    val isCheckingAuth: Boolean = false,
+    val activeStageLabel: String = "",
     val waitHoursRemaining: Int? = null,
-    val statusMessage: String = "Sign in with your Mi Account to begin bootloader unlock",
+    val deviceWillWipe: Boolean? = null,
+    val serverNotice: String? = null,
+    val statusMessage: String = "Sign in once with your Xiaomi Account (WebView) to begin bootloader unlock",
+    val unlockLogs: List<String> = emptyList(),
     val isUnlockedSuccess: Boolean = false,
     val errorMessage: String? = null
 )

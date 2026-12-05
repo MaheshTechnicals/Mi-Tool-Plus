@@ -65,10 +65,19 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyLarge
                     )
                     Text(
+                        text = if (account.hasUnlockServiceSession || account.hasPassportSession) {
+                            "Unlock SSO: Ready (${account.effectiveUnlockRegion.displayName})"
+                        } else {
+                            "Unlock SSO: Re-Sign In via WebView needed"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (account.hasUnlockServiceSession || account.hasPassportSession) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
                         text = if (account.hasCommunityToken) {
                             "Community Token: ${XiaomiCookieParser.maskTokenPreview(account.communityToken)}"
                         } else {
-                            "Community Token: Not linked yet"
+                            "Community Token: Optional / Not linked yet"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (account.hasCommunityToken) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
