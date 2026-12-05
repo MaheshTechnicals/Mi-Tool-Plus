@@ -11,12 +11,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.*
 import com.maheshtechnicals.mitoolplus.ui.screens.*
+import com.maheshtechnicals.mitoolplus.universal.ui.UniversalHostScreen
 import com.maheshtechnicals.mitoolplus.viewmodel.MiToolViewModel
 
 sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object Dashboard : Route("dashboard", "Home", Icons.Rounded.SpaceDashboard)
     data object Unlock : Route("unlock", "Unlock", Icons.Rounded.LockOpen)
     data object Flash : Route("flash", "Flash", Icons.Rounded.FlashOn)
+    data object Universal : Route("universal", "Universal", Icons.Rounded.DeveloperBoard)
     data object Settings : Route("settings", "Settings", Icons.Rounded.Tune)
     data object Assistant : Route("assistant", "Mi Assistant", Icons.Rounded.SystemUpdate)
     data object Community : Route("community", "Mi Apply", Icons.Rounded.VerifiedUser)
@@ -46,7 +48,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
         }
     }
 
-    val topLevelTabs = listOf(Route.Dashboard, Route.Unlock, Route.Flash, Route.Settings)
+    val topLevelTabs = listOf(Route.Dashboard, Route.Unlock, Route.Flash, Route.Universal, Route.Settings)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
@@ -98,6 +100,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onOpenWebLogin = openXiaomiLogin,
                     onOpenUnlock = { navigateToTab(Route.Unlock.path) },
                     onOpenFlash = { navigateToTab(Route.Flash.path) },
+                    onOpenUniversal = { navigateToTab(Route.Universal.path) },
                     onOpenAssistant = { navController.navigate(Route.Assistant.path) },
                     onOpenCommunity = { navController.navigate(Route.Community.path) },
                     onOpenExtractor = { navController.navigate(Route.Extractor.path) }
@@ -131,8 +134,16 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                         viewModel.handoffSelectedRomToAssistant()
                         navController.navigate(Route.Assistant.path)
                     },
+                    onOpenUniversalFlasher = { navigateToTab(Route.Universal.path) },
                     onStartFlash = viewModel::startFastbootFlash,
                     onCancelFlash = viewModel::cancelFastbootFlash
+                )
+            }
+
+            composable(Route.Universal.path) {
+                UniversalHostScreen(
+                    onOpenMiAssistant = { navController.navigate(Route.Assistant.path) },
+                    onMessage = viewModel::showMessage
                 )
             }
 

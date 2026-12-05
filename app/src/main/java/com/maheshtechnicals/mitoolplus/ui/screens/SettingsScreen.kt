@@ -12,14 +12,20 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.maheshtechnicals.mitoolplus.BuildConfig
 import com.maheshtechnicals.mitoolplus.R
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
+import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import com.maheshtechnicals.mitoolplus.data.model.DataCenterRegion
 import com.maheshtechnicals.mitoolplus.data.model.MiAccountSession
 import com.maheshtechnicals.mitoolplus.ui.components.SectionHeader
@@ -36,6 +42,9 @@ fun SettingsScreen(
     onOpenWebLogin: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val settingsContext = LocalContext.current
+    var showNoticesDialog by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -188,6 +197,43 @@ fun SettingsScreen(
             }
         }
 
+        // Diagnostics & Open Source Notices Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Diagnostics & Attributions", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { UniLogger.shareLogFile(settingsContext) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Share Logs")
+                    }
+                    OutlinedButton(
+                        onClick = { showNoticesDialog = true },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Notices")
+                    }
+                }
+            }
+        }
+
         // About Card
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -210,12 +256,31 @@ fun SettingsScreen(
                 Column {
                     Text("Mi Tool Plus v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Native Material 3 Xiaomi Suite by Mahesh Technicals (Apache-2.0)",
+                        "Native Material 3 Xiaomi & Universal Flasher Suite by Mahesh Technicals (Apache-2.0)",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
+    }
+
+    if (showNoticesDialog) {
+        AlertDialog(
+            onDismissRequest = { showNoticesDialog = false },
+            title = { Text("Open Source Notices") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Mi Tool Plus is licensed under the Apache License 2.0.")
+                    Text("• Universal Fastboot, FastbootD, PayloadDumper, ADB Sideload & Script Engine: Portions Copyright 2026 sid_imp (Leaf Flasher), Apache-2.0.")
+                    Text("• XZ for Java (Tukaani, Public Domain / 0BSD)")
+                    Text("• Apache Commons Compress (Apache-2.0)")
+                    Text("• Zstd-jni (BSD License)")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showNoticesDialog = false }) { Text("Close") }
+            }
+        )
     }
 }

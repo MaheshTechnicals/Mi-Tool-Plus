@@ -100,10 +100,39 @@ fun DeviceStatusHeroCard(
                                     .background(statusColor)
                             )
                             Text(
-                                text = device.mode.label,
+                                text = when {
+                                    device.mode == ConnectionMode.FASTBOOT && device.isUserspace -> "FastbootD Mode"
+                                    else -> device.mode.label
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = statusColor
                             )
+                            if (device.mode == ConnectionMode.FASTBOOT && device.isUserspace) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MiOrange.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "FastbootD",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MiOrange,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (device.mode == ConnectionMode.FASTBOOT && device.slotCount >= 2 && device.currentSlot.isNotBlank() && device.currentSlot != "unknown" && device.currentSlot != "none") {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = StatusSuccess.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "Slot ${device.currentSlot.uppercase()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StatusSuccess,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                         Text(
                             text = if (isConnected) device.codename.uppercase() else "Connect Xiaomi via USB OTG",

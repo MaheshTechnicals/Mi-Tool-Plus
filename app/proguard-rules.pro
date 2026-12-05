@@ -1,5 +1,8 @@
 -keepattributes Signature,InnerClasses,EnclosingMethod
 -keepattributes SourceFile,LineNumberTable
 -keep class com.maheshtechnicals.mitoolplus.data.model.** { *; }
+-keep class com.github.luben.zstd.** { *; }
+-keep class org.tukaani.xz.** { *; }
+-keep class com.maheshtechnicals.mitoolplus.universal.script.PayloadDumper** { *; }
 -dontwarn org.apache.commons.compress.**
 -dontwarn org.tukaani.xz.**

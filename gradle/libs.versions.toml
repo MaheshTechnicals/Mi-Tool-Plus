@@ -13,6 +13,7 @@ json = "20240303"
 xz = "1.12"
 commonsCompress = "1.28.0"
 zstdJni = "1.6.0-1"
+documentfile = "1.0.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -34,6 +35,7 @@ org-json = { group = "org.json", name = "json", version.ref = "json" }
 tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 apache-commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 zstd-jni-jvm = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

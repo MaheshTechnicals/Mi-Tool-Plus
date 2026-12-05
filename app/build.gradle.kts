@@ -17,8 +17,8 @@ android {
         applicationId = "com.maheshtechnicals.mitoolplus"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -69,6 +69,17 @@ android {
         abortOnError = true
         checkReleaseBuilds = true
     }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
 }
 
 dependencies {
@@ -85,6 +96,7 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.documentfile)
     implementation(libs.tukaani.xz)
     implementation(libs.apache.commons.compress)
     implementation("com.github.luben:zstd-jni:${libs.versions.zstdJni.get()}@aar")

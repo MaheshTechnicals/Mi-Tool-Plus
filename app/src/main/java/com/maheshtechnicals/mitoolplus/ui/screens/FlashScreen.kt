@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
+import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
 import com.maheshtechnicals.mitoolplus.data.model.FlashMode
 import com.maheshtechnicals.mitoolplus.data.model.FlashTaskState
 import com.maheshtechnicals.mitoolplus.data.model.RomPackageType
@@ -48,6 +49,7 @@ fun FlashScreen(
     onAutoRebootChanged: (Boolean) -> Unit,
     onSinglePartitionChanged: (String) -> Unit,
     onOpenAssistantForRecoveryRom: () -> Unit,
+    onOpenUniversalFlasher: () -> Unit = {},
     onStartFlash: () -> Unit,
     onCancelFlash: () -> Unit
 ) {
@@ -83,6 +85,15 @@ fun FlashScreen(
         RomPackageType.ZIP_FASTBOOT,
         RomPackageType.FOLDER_FASTBOOT
     )
+    val hasLockInPlan = state.plannedActions.any {
+        it is FastbootAction.OemCommand &&
+            it.command.contains("lock", ignoreCase = true) &&
+            !it.command.contains("unlock", ignoreCase = true)
+    }
+    val hasEraseOrWipeInPlan = state.plannedActions.any {
+        (it is FastbootAction.Erase && it.partition.equals("userdata", ignoreCase = true)) ||
+            it is FastbootAction.WipeSuper
+    }
 
     val codenameMismatch = state.targetProductCodename.isNotBlank() &&
         device.mode == ConnectionMode.FASTBOOT &&
@@ -101,6 +112,33 @@ fun FlashScreen(
             title = "Mi Flash",
             subtitle = "Zero-OOM USB OTG flasher supporting TGZ, TAR, ZIP, Extracted Folders & Single IMG"
         )
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onOpenUniversalFlasher),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Need FastbootD A/B wizard, payload.bin extractor, or ADB sideload?",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Universal ->",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MiCyan,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
 
         StatusBanner(
             message = state.errorMessage ?: state.statusMessage,
@@ -459,7 +497,9 @@ fun FlashScreen(
         Button(
             onClick = {
                 val requiresWipeDialog = (isFullRomPackage && state.flashMode.isDestructive) ||
-                    state.romType == RomPackageType.SINGLE_IMAGE
+                    state.romType == RomPackageType.SINGLE_IMAGE ||
+                    hasLockInPlan ||
+                    hasEraseOrWipeInPlan
                 if (requiresWipeDialog && state.romValid && device.mode == ConnectionMode.FASTBOOT) {
                     showDestructiveConfirm = true
                 } else {
@@ -501,16 +541,24 @@ fun FlashScreen(
             icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
             title = {
                 Text(
-                    if (state.romType == RomPackageType.SINGLE_IMAGE) "Flash '${state.singlePartitionName}'?"
-                    else "Confirm ${state.flashMode.title}"
+                    when {
+                        hasLockInPlan -> "Confirm Flash & Bootloader Lock"
+                        state.romType == RomPackageType.SINGLE_IMAGE -> "Flash '${state.singlePartitionName}'?"
+                        else -> "Confirm ${state.flashMode.title}"
+                    }
                 )
             },
             text = {
                 Text(
-                    if (state.romType == RomPackageType.SINGLE_IMAGE) {
-                        "This will write ${state.selectedFileName} directly to partition '${state.singlePartitionName}' on ${device.codename}."
-                    } else {
-                        "${state.flashMode.subtitle}. Proceed flashing ${state.selectedFileName}?"
+                    when {
+                        hasLockInPlan ->
+                            "WARNING: This script runs `oem lock` / `flashing lock` and will re-lock the bootloader on ${device.codename}. Only proceed if the ROM region matches your device."
+                        state.romType == RomPackageType.SINGLE_IMAGE ->
+                            "This will write ${state.selectedFileName} directly to partition '${state.singlePartitionName}' on ${device.codename}."
+                        hasEraseOrWipeInPlan ->
+                            "This operation erases userdata or wipes super partitions. Proceed flashing ${state.selectedFileName}?"
+                        else ->
+                            "${state.flashMode.subtitle}. Proceed flashing ${state.selectedFileName}?"
                     }
                 )
             },

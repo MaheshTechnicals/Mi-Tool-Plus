@@ -49,8 +49,10 @@ import com.maheshtechnicals.mitoolplus.data.model.UnlockStepState
 import com.maheshtechnicals.mitoolplus.data.repository.ApplyHistoryRepository
 import com.maheshtechnicals.mitoolplus.data.repository.SettingsRepository
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
+import com.maheshtechnicals.mitoolplus.universal.service.FlashForegroundService
 import com.maheshtechnicals.mitoolplus.usb.SparseImageHelper
 import com.maheshtechnicals.mitoolplus.usb.UsbDeviceManager
+import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -172,6 +174,12 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             launch {
                 latencyProbe.byTransport.collect { map ->
                     _communityState.update { it.copy(latencyByTransport = map) }
+                }
+            }
+            launch {
+                FlashForegroundService.cancelRequests.collect {
+                    if (_flashState.value.isRunning) cancelFastbootFlash()
+                    if (_assistantState.value.isRunning) cancelAssistantSideload()
                 }
             }
         }
@@ -473,195 +481,208 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
+        if (UsbHub.isBusy.value) {
+            _unlockState.update {
+                it.copy(errorMessage = "Another USB operation is running (${UsbHub.busyReason.value ?: "busy"}).")
+            }
+            return
+        }
         viewModelScope.launch {
-            _unlockState.update {
-                it.copy(
-                    currentStep = 2,
-                    isWorking = true,
-                    activeStageLabel = "Checking Xiaomi Unlock session...",
-                    waitHoursRemaining = null,
-                    errorMessage = null,
-                    isUnlockedSuccess = false,
-                    statusMessage = "Validating persistent Xiaomi WebView Unlock session..."
-                )
-            }
-            appendUnlockLog("Starting end-to-end bootloader unlock pipeline...")
-
-            var session = ensureUnlockServiceSession(forceRefresh = false, silent = false)
-            if (session == null) {
-                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "") }
-                return@launch
-            }
-
-            // Step 2: Check Fastboot device & product codename
-            var currentDevice = deviceState.value
-            if (currentDevice.mode != ConnectionMode.FASTBOOT) {
-                _unlockState.update {
-                    it.copy(activeStageLabel = "Scanning USB OTG for Fastboot device...")
-                }
-                currentDevice = usbManager.scanDevicesAndInspect()
-            }
-            if (currentDevice.mode != ConnectionMode.FASTBOOT) {
-                val msg = "Connect your Xiaomi phone in Fastboot mode via USB OTG cable first."
-                appendUnlockLog(msg)
-                _unlockState.update {
-                    it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg)
-                }
-                return@launch
-            }
-            if (currentDevice.bootloaderUnlocked == true) {
-                val msg = "${currentDevice.codename.uppercase()} bootloader is already unlocked."
-                appendUnlockLog(msg)
+            val lockResult = UsbHub.runExclusive("Mi Unlock pipeline") {
                 _unlockState.update {
                     it.copy(
-                        currentStep = 3,
-                        isWorking = false,
-                        activeStageLabel = "Already unlocked",
-                        isUnlockedSuccess = true,
-                        statusMessage = msg
+                        currentStep = 2,
+                        isWorking = true,
+                        activeStageLabel = "Checking Xiaomi Unlock session...",
+                        waitHoursRemaining = null,
+                        errorMessage = null,
+                        isUnlockedSuccess = false,
+                        statusMessage = "Validating persistent Xiaomi WebView Unlock session..."
                     )
                 }
-                return@launch
-            }
+                appendUnlockLog("Starting end-to-end bootloader unlock pipeline...")
 
-            val baseUrl = _account.value.effectiveUnlockRegion.unlockBaseUrl
-            val product = currentDevice.codename.takeIf { it.isNotBlank() && it != "—" } ?: "xiaomi"
-            appendUnlockLog("Target device: $product (Serial: ${currentDevice.serialNumber}) -> $baseUrl")
+                var session = ensureUnlockServiceSession(forceRefresh = false, silent = false)
+                if (session == null) {
+                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "") }
+                    return@runExclusive
+                }
 
-            // Step 3A: Request Nonce #1 & check device clear / wipe notice (with automatic 401 session refresh retry)
-            _unlockState.update {
-                it.copy(
-                    activeStageLabel = "Querying Xiaomi server & wipe policy...",
-                    statusMessage = "Requesting nonce & unlock policy from ${_account.value.effectiveUnlockRegion.host}..."
-                )
-            }
-            var nonce1Res = unlockClient.fetchNonce(baseUrl, session)
-            if (nonce1Res.exceptionOrNull() is XiaomiUnlockClient.UnauthorizedSessionException &&
-                _account.value.hasPassportSession
-            ) {
-                session = ensureUnlockServiceSession(forceRefresh = true, silent = false) ?: session
-                nonce1Res = unlockClient.fetchNonce(baseUrl, session)
-            }
-            val nonce1 = nonce1Res.getOrElse { err ->
-                val msg = err.message ?: "Failed to fetch Xiaomi unlock nonce"
-                appendUnlockLog("Nonce #1 error: $msg")
-                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
-                return@launch
-            }
-
-            val clearRes = unlockClient.checkDeviceClear(baseUrl, session, product, nonce1)
-            clearRes.fold(
-                onSuccess = { clr ->
-                    appendUnlockLog("Clear notice: ${clr.notice} (cleanOrNot=${clr.cleanOrNot})")
+                // Step 2: Check Fastboot device & product codename
+                var currentDevice = deviceState.value
+                if (currentDevice.mode != ConnectionMode.FASTBOOT) {
                     _unlockState.update {
-                        it.copy(deviceWillWipe = clr.cleanOrNot, serverNotice = clr.notice)
+                        it.copy(activeStageLabel = "Scanning USB OTG for Fastboot device...")
                     }
-                },
-                onFailure = { err ->
-                    val msg = err.message ?: "Device clear policy check failed"
-                    appendUnlockLog("Device clear error: $msg")
-                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
-                    return@launch
+                    currentDevice = usbManager.scanDevicesAndInspect()
                 }
-            )
-
-            // Step 3B: Read fresh per-boot hardware token via Fastboot (`oem get_token` / `getvar token`)
-            _unlockState.update {
-                it.copy(
-                    activeStageLabel = "Reading Fastboot hardware token...",
-                    statusMessage = "Reading fresh hardware token via USB OTG..."
-                )
-            }
-            val tokenResult = usbManager.fetchUnlockToken()
-            val deviceToken = tokenResult.getOrElse { err ->
-                val msg = err.message ?: "Could not read bootloader token from Fastboot device"
-                appendUnlockLog("Fastboot token error: $msg")
-                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
-                return@launch
-            }
-            appendUnlockLog("Read Fastboot deviceToken (${deviceToken.take(20)}..., ${deviceToken.length} chars).")
-
-            // Step 3C: Fresh single-use Nonce #2 & /api/v3/ahaUnlock
-            _unlockState.update {
-                it.copy(
-                    activeStageLabel = "Requesting signed unlock certificate...",
-                    statusMessage = "Submitting signed device token to Xiaomi Unlock Server..."
-                )
-            }
-            val nonce2 = unlockClient.fetchNonce(baseUrl, session).getOrElse { err ->
-                val msg = err.message ?: "Failed to fetch second unlock nonce"
-                appendUnlockLog("Nonce #2 error: $msg")
-                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
-                return@launch
-            }
-
-            val ahaRes = unlockClient.requestAhaUnlock(
-                baseUrl = baseUrl,
-                session = session,
-                product = product,
-                deviceName = currentDevice.usbDeviceName,
-                deviceToken = deviceToken,
-                boardVersion = currentDevice.boardVersion,
-                socId = currentDevice.socId,
-                nonce = nonce2
-            ).getOrElse { err ->
-                val msg = err.message ?: "Unlock server request failed"
-                appendUnlockLog("ahaUnlock error: $msg")
-                _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
-                return@launch
-            }
-
-            if (!ahaRes.success) {
-                appendUnlockLog("Server returned code ${ahaRes.code}: ${ahaRes.description}")
-                _unlockState.update {
-                    it.copy(
-                        isWorking = false,
-                        activeStageLabel = if (ahaRes.waitHours != null) "Waiting period active" else "",
-                        waitHoursRemaining = ahaRes.waitHours,
-                        errorMessage = ahaRes.description
-                    )
+                if (currentDevice.mode != ConnectionMode.FASTBOOT) {
+                    val msg = "Connect your Xiaomi phone in Fastboot mode via USB OTG cable first."
+                    appendUnlockLog(msg)
+                    _unlockState.update {
+                        it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg)
+                    }
+                    return@runExclusive
                 }
-                return@launch
-            }
-
-            appendUnlockLog("Received signed encryptData (${ahaRes.encryptDataHex.length / 2} bytes). Staging via Fastboot...")
-
-            // Step 3D: Stage signed encryptData & run `fastboot oem unlock` over USB OTG
-            _unlockState.update {
-                it.copy(
-                    activeStageLabel = "Staging certificate & running oem unlock...",
-                    statusMessage = "Staging signed certificate and unlocking bootloader..."
-                )
-            }
-            val unlockExec = usbManager.stageAndUnlockBootloader(ahaRes.encryptDataHex)
-            unlockExec.fold(
-                onSuccess = { msg ->
-                    appendUnlockLog("Bootloader UNLOCKED: $msg")
+                if (currentDevice.bootloaderUnlocked == true) {
+                    val msg = "${currentDevice.codename.uppercase()} bootloader is already unlocked."
+                    appendUnlockLog(msg)
                     _unlockState.update {
                         it.copy(
                             currentStep = 3,
                             isWorking = false,
-                            activeStageLabel = "Unlocked",
+                            activeStageLabel = "Already unlocked",
                             isUnlockedSuccess = true,
-                            waitHoursRemaining = null,
-                            errorMessage = null,
-                            statusMessage = "Bootloader unlocked successfully on ${product.uppercase()}!"
+                            statusMessage = msg
                         )
                     }
-                    _snackbarMessage.value = "Bootloader unlocked successfully!"
-                },
-                onFailure = { err ->
-                    val msg = err.message ?: "Fastboot unlock command failed"
-                    appendUnlockLog("Fastboot execution error: $msg")
+                    return@runExclusive
+                }
+
+                val baseUrl = _account.value.effectiveUnlockRegion.unlockBaseUrl
+                val product = currentDevice.codename.takeIf { it.isNotBlank() && it != "—" } ?: "xiaomi"
+                appendUnlockLog("Target device: $product (Serial: ${currentDevice.serialNumber}) -> $baseUrl")
+
+                // Step 3A: Request Nonce #1 & check device clear / wipe notice (with automatic 401 session refresh retry)
+                _unlockState.update {
+                    it.copy(
+                        activeStageLabel = "Querying Xiaomi server & wipe policy...",
+                        statusMessage = "Requesting nonce & unlock policy from ${_account.value.effectiveUnlockRegion.host}..."
+                    )
+                }
+                var nonce1Res = unlockClient.fetchNonce(baseUrl, session)
+                if (nonce1Res.exceptionOrNull() is XiaomiUnlockClient.UnauthorizedSessionException &&
+                    _account.value.hasPassportSession
+                ) {
+                    session = ensureUnlockServiceSession(forceRefresh = true, silent = false) ?: session
+                    nonce1Res = unlockClient.fetchNonce(baseUrl, session)
+                }
+                val nonce1 = nonce1Res.getOrElse { err ->
+                    val msg = err.message ?: "Failed to fetch Xiaomi unlock nonce"
+                    appendUnlockLog("Nonce #1 error: $msg")
+                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    return@runExclusive
+                }
+
+                val clearRes = unlockClient.checkDeviceClear(baseUrl, session, product, nonce1)
+                clearRes.fold(
+                    onSuccess = { clr ->
+                        appendUnlockLog("Clear notice: ${clr.notice} (cleanOrNot=${clr.cleanOrNot})")
+                        _unlockState.update {
+                            it.copy(deviceWillWipe = clr.cleanOrNot, serverNotice = clr.notice)
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Device clear policy check failed"
+                        appendUnlockLog("Device clear error: $msg")
+                        _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                        return@runExclusive
+                    }
+                )
+
+                // Step 3B: Read fresh per-boot hardware token via Fastboot (`oem get_token` / `getvar token`)
+                _unlockState.update {
+                    it.copy(
+                        activeStageLabel = "Reading Fastboot hardware token...",
+                        statusMessage = "Reading fresh hardware token via USB OTG..."
+                    )
+                }
+                val tokenResult = usbManager.fetchUnlockToken()
+                val deviceToken = tokenResult.getOrElse { err ->
+                    val msg = err.message ?: "Could not read bootloader token from Fastboot device"
+                    appendUnlockLog("Fastboot token error: $msg")
+                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    return@runExclusive
+                }
+                appendUnlockLog("Read Fastboot deviceToken (${deviceToken.take(20)}..., ${deviceToken.length} chars).")
+
+                // Step 3C: Fresh single-use Nonce #2 & /api/v3/ahaUnlock
+                _unlockState.update {
+                    it.copy(
+                        activeStageLabel = "Requesting signed unlock certificate...",
+                        statusMessage = "Submitting signed device token to Xiaomi Unlock Server..."
+                    )
+                }
+                val nonce2 = unlockClient.fetchNonce(baseUrl, session).getOrElse { err ->
+                    val msg = err.message ?: "Failed to fetch second unlock nonce"
+                    appendUnlockLog("Nonce #2 error: $msg")
+                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    return@runExclusive
+                }
+
+                val ahaRes = unlockClient.requestAhaUnlock(
+                    baseUrl = baseUrl,
+                    session = session,
+                    product = product,
+                    deviceName = currentDevice.usbDeviceName,
+                    deviceToken = deviceToken,
+                    boardVersion = currentDevice.boardVersion,
+                    socId = currentDevice.socId,
+                    nonce = nonce2
+                ).getOrElse { err ->
+                    val msg = err.message ?: "Unlock server request failed"
+                    appendUnlockLog("ahaUnlock error: $msg")
+                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    return@runExclusive
+                }
+
+                if (!ahaRes.success) {
+                    appendUnlockLog("Server returned code ${ahaRes.code}: ${ahaRes.description}")
                     _unlockState.update {
                         it.copy(
                             isWorking = false,
-                            activeStageLabel = "",
-                            errorMessage = msg
+                            activeStageLabel = if (ahaRes.waitHours != null) "Waiting period active" else "",
+                            waitHoursRemaining = ahaRes.waitHours,
+                            errorMessage = ahaRes.description
                         )
                     }
+                    return@runExclusive
                 }
-            )
+
+                appendUnlockLog("Received signed encryptData (${ahaRes.encryptDataHex.length / 2} bytes). Staging via Fastboot...")
+
+                // Step 3D: Stage signed encryptData & run `fastboot oem unlock` over USB OTG
+                _unlockState.update {
+                    it.copy(
+                        activeStageLabel = "Staging certificate & running oem unlock...",
+                        statusMessage = "Staging signed certificate and unlocking bootloader..."
+                    )
+                }
+                val unlockExec = usbManager.stageAndUnlockBootloader(ahaRes.encryptDataHex)
+                unlockExec.fold(
+                    onSuccess = { msg ->
+                        appendUnlockLog("Bootloader UNLOCKED: $msg")
+                        _unlockState.update {
+                            it.copy(
+                                currentStep = 3,
+                                isWorking = false,
+                                activeStageLabel = "Unlocked",
+                                isUnlockedSuccess = true,
+                                waitHoursRemaining = null,
+                                errorMessage = null,
+                                statusMessage = "Bootloader unlocked successfully on ${product.uppercase()}!"
+                            )
+                        }
+                        _snackbarMessage.value = "Bootloader unlocked successfully!"
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Fastboot unlock command failed"
+                        appendUnlockLog("Fastboot execution error: $msg")
+                        _unlockState.update {
+                            it.copy(
+                                isWorking = false,
+                                activeStageLabel = "",
+                                errorMessage = msg
+                            )
+                        }
+                    }
+                )
+            }
+            lockResult.onFailure { err ->
+                _unlockState.update {
+                    it.copy(isWorking = false, activeStageLabel = "", errorMessage = err.message ?: "Unlock failed")
+                }
+            }
         }
     }
 
@@ -859,6 +880,12 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        if (UsbHub.isBusy.value) {
+            _flashState.update {
+                it.copy(errorMessage = "Another USB operation is running (${UsbHub.busyReason.value ?: "busy"}).")
+            }
+            return
+        }
         val uri = Uri.parse(state.selectedFileUri)
         val app = getApplication<Application>()
         val resolver = app.contentResolver
@@ -866,21 +893,23 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
         flashJob?.cancel()
         flashJob = viewModelScope.launch {
-            _flashState.update {
-                it.copy(
-                    isRunning = true,
-                    errorMessage = null,
-                    isComplete = false,
-                    completedPartitions = 0,
-                    progress = 0f,
-                    statusMessage = "Checking Fastboot parameters & preparing stream...",
-                    activityEvents = listOf(
-                        "Connected: ${dev.codename} (${dev.serialNumber}) • Source: ${inspection.packageType.label}"
+            FlashForegroundService.start(app, "Mi Flash (${state.flashMode.title})", "Preparing ROM stream...", 0)
+            val lockResult = UsbHub.runExclusive("Mi Flash (${state.flashMode.title})") {
+                _flashState.update {
+                    it.copy(
+                        isRunning = true,
+                        errorMessage = null,
+                        isComplete = false,
+                        completedPartitions = 0,
+                        progress = 0f,
+                        statusMessage = "Checking Fastboot parameters & preparing stream...",
+                        activityEvents = listOf(
+                            "Connected: ${dev.codename} (${dev.serialNumber}) • Source: ${inspection.packageType.label}"
+                        )
                     )
-                )
-            }
+                }
 
-            val flashResult = withContext(Dispatchers.IO) {
+                val flashResult = withContext(Dispatchers.IO) {
                 runCatching {
                     val slotCount = usbManager.getFastbootVar("slot-count").toIntOrNull()
                     val isAbDevice = (slotCount ?: 0) >= 2
@@ -1083,21 +1112,105 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                                     if (action.target.equals("fastboot", ignoreCase = true) ||
                                         action.target.equals("bootloader", ignoreCase = true)
                                     ) {
-                                        // Wait up to 20s for USB OTG re-enumeration into fastbootd / bootloader
-                                        var reconnected = false
-                                        delay(2500)
-                                        repeat(12) {
-                                            if (!isActive) error("Cancelled while waiting for ${action.target}")
-                                            val scanned = usbManager.scanDevicesAndInspect()
-                                            if (scanned.mode == ConnectionMode.FASTBOOT) {
-                                                reconnected = true
-                                                return@repeat
-                                            }
-                                            delay(1500)
+                                        val expectUserspace = action.target.equals("fastboot", ignoreCase = true)
+                                        _flashState.update {
+                                            it.copy(
+                                                statusMessage = if (expectUserspace) "Waiting for FastbootD reconnection..." else "Waiting for Bootloader reconnection..."
+                                            )
                                         }
-                                        if (!reconnected) {
+                                        val reconnected = usbManager.waitForFastbootTransition(
+                                            expectUserspace = expectUserspace,
+                                            timeoutMs = 45_000L
+                                        )
+                                        if (reconnected == null) {
                                             error("Timed out waiting for USB OTG reconnection after ${action.summaryLabel()}")
                                         }
+                                    }
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.DeleteLogical -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "delete-logical ${action.partition}",
+                                            completedPartitions = idx,
+                                            statusMessage = "Deleting logical partition ${action.partition}...",
+                                            activityEvents = it.activityEvents + action.summaryLabel()
+                                        )
+                                    }
+                                    usbManager.executeFastbootRawCommand("delete-logical-partition:${action.partition}")
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.CreateLogical -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "create-logical ${action.partition}",
+                                            completedPartitions = idx,
+                                            statusMessage = "Creating logical partition ${action.partition}...",
+                                            activityEvents = it.activityEvents + action.summaryLabel()
+                                        )
+                                    }
+                                    usbManager.executeFastbootRawCommand("create-logical-partition:${action.partition}:${action.sizeBytes}").getOrThrow()
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.ResizeLogical -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "resize-logical ${action.partition}",
+                                            completedPartitions = idx,
+                                            statusMessage = "Resizing logical partition ${action.partition}...",
+                                            activityEvents = it.activityEvents + action.summaryLabel()
+                                        )
+                                    }
+                                    usbManager.executeFastbootRawCommand("resize-logical-partition:${action.partition}:${action.sizeBytes}").getOrThrow()
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.WipeSuper -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "wipe-super",
+                                            completedPartitions = idx,
+                                            statusMessage = "Wiping super dynamic partition...",
+                                            activityEvents = it.activityEvents + action.summaryLabel()
+                                        )
+                                    }
+                                    val staged = extractedFiles[action.imageFileName]
+                                    val uri = inspection.imageDocumentUris[action.imageFileName]
+                                    if (staged != null && staged.exists()) {
+                                        staged.inputStream().buffered(64 * 1024).use { fis ->
+                                            usbManager.flashPartitionStream("super_empty", staged.length(), fis, ::updateStepProgress).getOrThrow()
+                                        }
+                                    } else if (uri != null) {
+                                        resolver.openInputStream(uri)?.use { inp ->
+                                            usbManager.flashPartitionStream("super_empty", action.sizeBytes, inp, ::updateStepProgress).getOrThrow()
+                                        } ?: error("Cannot open ${action.imageFileName}")
+                                    }
+                                    usbManager.executeFastbootRawCommand("update-super:super:wipe").getOrThrow()
+                                    updateStepProgress(1f)
+                                }
+
+                                FastbootAction.SnapshotCancel -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            currentPartition = "snapshot-update",
+                                            completedPartitions = idx,
+                                            statusMessage = "Cancelling pending virtual A/B snapshot...",
+                                            activityEvents = it.activityEvents + "snapshot-update cancel"
+                                        )
+                                    }
+                                    usbManager.executeFastbootRawCommand("snapshot-update:cancel")
+                                    updateStepProgress(1f)
+                                }
+
+                                is FastbootAction.SkippedNotice -> {
+                                    _flashState.update {
+                                        it.copy(
+                                            completedPartitions = idx,
+                                            activityEvents = it.activityEvents + "Note: ${action.reason}"
+                                        )
                                     }
                                     updateStepProgress(1f)
                                 }
@@ -1120,30 +1233,37 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            flashResult.fold(
-                onSuccess = {
-                    val count = _flashState.value.totalPartitions
-                    _flashState.update {
-                        it.copy(
-                            isRunning = false,
-                            isComplete = true,
-                            completedPartitions = count,
-                            progress = 1f,
-                            currentPartition = "Complete",
-                            statusMessage = "ROM flashing completed successfully (${state.flashMode.title}).",
-                            activityEvents = it.activityEvents + "All $count Fastboot step(s) completed."
-                        )
+                flashResult.fold(
+                    onSuccess = {
+                        val count = _flashState.value.totalPartitions
+                        _flashState.update {
+                            it.copy(
+                                isRunning = false,
+                                isComplete = true,
+                                completedPartitions = count,
+                                progress = 1f,
+                                currentPartition = "Complete",
+                                statusMessage = "ROM flashing completed successfully (${state.flashMode.title}).",
+                                activityEvents = it.activityEvents + "All $count Fastboot step(s) completed."
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _flashState.update {
+                            it.copy(
+                                isRunning = false,
+                                errorMessage = err.message ?: "Fastboot flashing failed"
+                            )
+                        }
                     }
-                },
-                onFailure = { err ->
-                    _flashState.update {
-                        it.copy(
-                            isRunning = false,
-                            errorMessage = err.message ?: "Fastboot flashing failed"
-                        )
-                    }
+                )
+            }
+            FlashForegroundService.stop(app)
+            lockResult.onFailure { err ->
+                _flashState.update {
+                    it.copy(isRunning = false, errorMessage = err.message ?: "Fastboot flashing failed")
                 }
-            )
+            }
         }
     }
 
@@ -1162,24 +1282,16 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (!SparseImageHelper.isSparseFile(file)) {
-            error("Partition image ${file.name} (${FormatUtils.formatBytes(len)}) exceeds Fastboot max-download-size (${FormatUtils.formatBytes(maxDownloadSize)}) and is not sparse.")
-        }
-
-        val estSlices = ((len / maxDownloadSize).coerceAtLeast(1L) + 1L).toFloat()
-        SparseImageHelper.streamResparesedSlices(file, maxDownloadSize, sliceWorkDir) { slice ->
-            _flashState.update {
-                it.copy(
-                    statusMessage = "Flashing $partition (sparse chunk #${slice.sliceIndex + 1}, ${FormatUtils.formatBytes(slice.sizeBytes)})..."
-                )
+        // Uses SparseChunkHelper (supports both already-sparse resparsing & raw->sparse on-the-fly chunking)
+        usbManager.flashPartitionChunked(
+            partition = partition,
+            totalBytes = len,
+            openStream = { file.inputStream().buffered(64 * 1024) },
+            onProgress = onProgress,
+            onInfo = { info ->
+                _flashState.update { it.copy(statusMessage = info) }
             }
-            slice.file.inputStream().buffered(64 * 1024).use { fis ->
-                usbManager.flashPartitionStream(partition, slice.sizeBytes, fis) { partProg ->
-                    val frac = ((slice.sliceIndex + partProg) / estSlices).coerceIn(0f, 0.99f)
-                    onProgress(frac)
-                }.getOrThrow()
-            }
-        }
+        ).getOrThrow()
         onProgress(1f)
     }
 
@@ -1396,99 +1508,108 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        if (UsbHub.isBusy.value) {
+            _assistantState.update {
+                it.copy(errorMessage = "Another USB operation is running (${UsbHub.busyReason.value ?: "busy"}).")
+            }
+            return
+        }
+        val app = getApplication<Application>()
         val uri = Uri.parse(state.selectedRomUri)
         sideloadJob?.cancel()
         sideloadJob = viewModelScope.launch {
-            _assistantState.update {
-                it.copy(
-                    isRunning = true,
-                    isComplete = false,
-                    errorMessage = null,
-                    progress = 0f,
-                    sideloadPhaseLabel = "Preparing",
-                    statusMessage = "Inspecting file size & Recovery session..."
-                )
-            }
-            appendAssistantLog("Starting Mi-Assistant sideload (${state.sideloadMode.label})...")
-
-            val resolver = getApplication<Application>().contentResolver
-            val totalSize = withContext(Dispatchers.IO) {
-                resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (c.moveToFirst() && idx >= 0) c.getLong(idx) else -1L
-                } ?: resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-            }
-
-            if (totalSize <= 0L) {
-                _assistantState.update {
-                    it.copy(isRunning = false, errorMessage = "Unable to determine ROM file size for sideloading.")
-                }
-                return@launch
-            }
-
-            var validateToken: String? = null
-            if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
-                var devInfo = _assistantState.value.deviceInfo
-                if (!devInfo.isLoaded) {
-                    _assistantState.update {
-                        it.copy(sideloadPhaseLabel = "Reading Device Info", statusMessage = "Reading Mi-Assistant telemetry...")
-                    }
-                    devInfo = usbManager.readMiAssistantDeviceInfo().getOrElse { err ->
-                        val msg = err.message ?: "Failed reading device info from Mi-Recovery"
-                        appendAssistantLog("Error: $msg")
-                        _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
-                        return@launch
-                    }
-                    _assistantState.update {
-                        it.copy(
-                            deviceInfo = devInfo,
-                            deviceCodename = devInfo.device.ifBlank { it.deviceCodename },
-                            deviceMiuiVersion = devInfo.version.ifBlank { it.deviceMiuiVersion }
-                        )
-                    }
-                }
-
-                _assistantState.update {
-                    it.copy(sideloadPhaseLabel = "Computing MD5 / SHA-1", statusMessage = "Calculating MD5 & SHA-1 checksums (${FormatUtils.formatBytes(totalSize)})...")
-                }
-                appendAssistantLog("Computing MD5 + SHA-1 for ${state.selectedRomName}...")
-                val hashes = runCatching {
-                    resolver.openInputStream(uri)?.use { stream ->
-                        assistantClient.computeMd5AndSha1(
-                            stream = stream,
-                            totalBytes = totalSize,
-                            onProgress = { hp ->
-                                _assistantState.update {
-                                    it.copy(
-                                        progress = hp * 0.2f,
-                                        statusMessage = "Hashing Recovery ZIP (${(hp * 100).toInt()}%)..."
-                                    )
-                                }
-                            },
-                            isCancelled = { !isActive }
-                        )
-                    } ?: error("Unable to open ROM stream for checksum verification")
-                }.getOrElse { err ->
-                    _assistantState.update { it.copy(isRunning = false, errorMessage = err.message ?: "Checksum failed") }
-                    return@launch
-                }
-                appendAssistantLog("MD5: ${hashes.md5.take(12)}... • SHA1: ${hashes.sha1.take(12)}...")
-
+            FlashForegroundService.start(app, "Mi Assistant Sideload", "Inspecting Recovery ROM...", 0)
+            val lockResult = UsbHub.runExclusive("Mi Assistant Sideload") {
                 _assistantState.update {
                     it.copy(
-                        sideloadPhaseLabel = "Server Verification",
-                        statusMessage = "Verifying package signature with update.miui.com..."
+                        isRunning = true,
+                        isComplete = false,
+                        errorMessage = null,
+                        progress = 0f,
+                        sideloadPhaseLabel = "Preparing",
+                        statusMessage = "Inspecting file size & Recovery session..."
                     )
                 }
-                val verified = assistantClient.verifyPackageForDevice(devInfo, hashes.md5, hashes.sha1).getOrElse { err ->
-                    val msg = err.message ?: "Xiaomi server rejected Recovery ROM validation"
-                    appendAssistantLog("Validation failed: $msg")
-                    _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
-                    return@launch
+                appendAssistantLog("Starting Mi-Assistant sideload (${state.sideloadMode.label})...")
+
+                val resolver = app.contentResolver
+                val totalSize = withContext(Dispatchers.IO) {
+                    resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (c.moveToFirst() && idx >= 0) c.getLong(idx) else -1L
+                    } ?: resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
                 }
-                validateToken = verified.validateToken
-                appendAssistantLog("Server issued RSA Validate ticket (Erase=${verified.eraseFlag.ifBlank { "unknown" }}).")
-            }
+
+                if (totalSize <= 0L) {
+                    _assistantState.update {
+                        it.copy(isRunning = false, errorMessage = "Unable to determine ROM file size for sideloading.")
+                    }
+                    return@runExclusive
+                }
+
+                var validateToken: String? = null
+                if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
+                    var devInfo = _assistantState.value.deviceInfo
+                    if (!devInfo.isLoaded) {
+                        _assistantState.update {
+                            it.copy(sideloadPhaseLabel = "Reading Device Info", statusMessage = "Reading Mi-Assistant telemetry...")
+                        }
+                        devInfo = usbManager.readMiAssistantDeviceInfo().getOrElse { err ->
+                            val msg = err.message ?: "Failed reading device info from Mi-Recovery"
+                            appendAssistantLog("Error: $msg")
+                            _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                            return@runExclusive
+                        }
+                        _assistantState.update {
+                            it.copy(
+                                deviceInfo = devInfo,
+                                deviceCodename = devInfo.device.ifBlank { it.deviceCodename },
+                                deviceMiuiVersion = devInfo.version.ifBlank { it.deviceMiuiVersion }
+                            )
+                        }
+                    }
+
+                    _assistantState.update {
+                        it.copy(sideloadPhaseLabel = "Computing MD5 / SHA-1", statusMessage = "Calculating MD5 & SHA-1 checksums (${FormatUtils.formatBytes(totalSize)})...")
+                    }
+                    appendAssistantLog("Computing MD5 + SHA-1 for ${state.selectedRomName}...")
+                    val hashes = runCatching {
+                        resolver.openInputStream(uri)?.use { stream ->
+                            assistantClient.computeMd5AndSha1(
+                                stream = stream,
+                                totalBytes = totalSize,
+                                onProgress = { hp ->
+                                    _assistantState.update {
+                                        it.copy(
+                                            progress = hp * 0.2f,
+                                            statusMessage = "Hashing Recovery ZIP (${(hp * 100).toInt()}%)..."
+                                        )
+                                    }
+                                },
+                                isCancelled = { !isActive }
+                            )
+                        } ?: error("Unable to open ROM stream for checksum verification")
+                    }.getOrElse { err ->
+                        _assistantState.update { it.copy(isRunning = false, errorMessage = err.message ?: "Checksum failed") }
+                        return@runExclusive
+                    }
+                    appendAssistantLog("MD5: ${hashes.md5.take(12)}... • SHA1: ${hashes.sha1.take(12)}...")
+
+                    _assistantState.update {
+                        it.copy(
+                            sideloadPhaseLabel = "Server Verification",
+                            statusMessage = "Verifying package signature with update.miui.com..."
+                        )
+                    }
+                    val verified = assistantClient.verifyPackageForDevice(devInfo, hashes.md5, hashes.sha1).getOrElse { err ->
+                        val msg = err.message ?: "Xiaomi server rejected Recovery ROM validation"
+                        appendAssistantLog("Validation failed: $msg")
+                        _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                        return@runExclusive
+                    }
+                    validateToken = verified.validateToken
+                    appendAssistantLog("Server issued RSA Validate ticket (Erase=${verified.eraseFlag.ifBlank { "unknown" }}).")
+                }
 
             // Use seekable FileChannel random-access block sideload when ParcelFileDescriptor is supported
             val pfd = withContext(Dispatchers.IO) {
@@ -1574,6 +1695,13 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 )
+            }
+            }
+            FlashForegroundService.stop(app)
+            lockResult.onFailure { err ->
+                _assistantState.update {
+                    it.copy(isRunning = false, errorMessage = err.message ?: "Mi-Assistant sideload failed")
+                }
             }
         }
     }

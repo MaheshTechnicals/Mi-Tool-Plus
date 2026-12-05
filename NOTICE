@@ -1,0 +1,22 @@
+Mi Tool Plus
+Copyright 2026 Mahesh Technicals
+
+Licensed under the Apache License, Version 2.0 (the "License").
+
+Portions derived from Leaf Flasher by sid_imp (https://github.com/devvsid/LeafFlasher),
+licensed under the Apache License, Version 2.0:
+  - Universal USB Host Fastboot / FastbootD / ADB / Recovery Sideload engine
+  - Flash script parser, execution engine, sparse chunk slicing & AVB vbmeta patching
+  - Zero-copy OTA payload.bin parser/extractor and ZIP central-directory scanner
+
+Additional open-source attributions & references:
+- otaripper (https://github.com/syedinsaf/otaripper), Apache-2.0
+  Used as architectural reference for zero-copy OTA payload.bin parsing in PayloadDumper.
+- Android Open Source Project (AOSP) Platform Tools
+  (https://android.googlesource.com/platform/system/core/), Apache-2.0
+  Protocol specifications for Fastboot / FastbootD, Android Sparse images,
+  AVB 2.0 vbmeta header flags, and ADB USB wire / sideload framing.
+- Apache Commons Compress (https://github.com/apache/commons-compress), Apache-2.0
+- Tukaani XZ for Java (https://github.com/tukaani-project/xz-java), 0BSD / Public Domain
+- Zstd-jni (https://github.com/luben/zstd-jni), BSD 2-Clause / BSD 3-Clause License
+- Jetpack Compose, AndroidX Libraries & Kotlin Coroutines, Apache-2.0

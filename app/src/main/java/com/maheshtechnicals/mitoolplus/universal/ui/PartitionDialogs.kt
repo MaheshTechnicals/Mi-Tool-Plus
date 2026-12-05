@@ -1,0 +1,522 @@
+package com.maheshtechnicals.mitoolplus.universal.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.maheshtechnicals.mitoolplus.universal.script.ExtractedPartitionItem
+import com.maheshtechnicals.mitoolplus.universal.script.FlashScriptParser
+import com.maheshtechnicals.mitoolplus.universal.script.FlashTask
+import com.maheshtechnicals.mitoolplus.universal.script.TaskType
+import com.maheshtechnicals.mitoolplus.universal.script.ZipPartitionEntry
+import com.maheshtechnicals.mitoolplus.universal.script.ZipPartitionOrigin
+import com.maheshtechnicals.mitoolplus.ui.theme.MiCyan
+import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
+import java.util.Locale
+
+@Composable
+fun ZipPartitionExtractorDialog(
+    archiveName: String,
+    isInspecting: Boolean,
+    partitions: List<ZipPartitionEntry>,
+    errorMessage: String?,
+    outputFolderLabel: String,
+    isCustomOutputFolder: Boolean,
+    formatBytes: (Long) -> String,
+    onDismiss: () -> Unit,
+    onChooseOutputFolder: () -> Unit,
+    onResetOutputFolder: () -> Unit,
+    onExtractSelected: (List<ZipPartitionEntry>) -> Unit
+) {
+    var selectedIds by remember(partitions) { mutableStateOf<Set<String>>(emptySet()) }
+    var searchQuery by remember(partitions) { mutableStateOf("") }
+    var selectedCategory by remember(partitions) { mutableStateOf("All") }
+
+    val rootPresetIds = remember(partitions) {
+        partitions.filter { entry ->
+            val stem = FlashScriptParser.normalizePartitionStem(entry.name)
+            stem == "boot" || stem == "init_boot"
+        }.map { it.id }.toSet()
+    }
+
+    val categories = remember(partitions) {
+        buildList {
+            add("All" to "All (${partitions.size})")
+            listOf("Core", "VBMeta", "Firmware", "Logical", "Super Wipe", "Extra").forEach { cat ->
+                val count = partitions.count { it.category == cat }
+                if (count > 0) add(cat to "$cat ($count)")
+            }
+        }
+    }
+
+    val filtered = remember(partitions, selectedCategory, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        partitions.filter { entry ->
+            val catOk = selectedCategory == "All" || entry.category == selectedCategory
+            val qOk = q.isEmpty() ||
+                entry.name.lowercase(Locale.US).contains(q) ||
+                entry.outputFileName.lowercase(Locale.US).contains(q)
+            catOk && qOk
+        }
+    }
+
+    val selectedEntries = remember(partitions, selectedIds) {
+        partitions.filter { it.id in selectedIds }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.88f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Extract Partition Images", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = archiveName.ifBlank { "ROM Archive" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MiCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close")
+                    }
+                }
+
+                // Output folder bar
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Output Folder", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = outputFolderLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row {
+                            if (isCustomOutputFolder) {
+                                TextButton(onClick = onResetOutputFolder) { Text("Reset") }
+                            }
+                            TextButton(onClick = onChooseOutputFolder) { Text("Change") }
+                        }
+                    }
+                }
+
+                when {
+                    isInspecting -> {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator()
+                                Text("Inspecting ZIP / payload.bin entries...")
+                            }
+                        }
+                    }
+
+                    !errorMessage.isNullOrBlank() -> {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(errorMessage, color = StatusDanger, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+
+                    else -> {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search partitions (boot, init_boot, vbmeta...)") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (rootPresetIds.isNotEmpty()) {
+                                AssistChip(
+                                    onClick = { selectedIds = rootPresetIds },
+                                    label = { Text("Root Preset (boot)") },
+                                    leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                )
+                            }
+                            categories.forEach { (cat, label) ->
+                                FilterChip(
+                                    selected = selectedCategory == cat,
+                                    onClick = { selectedCategory = cat },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(filtered, key = { it.id }) { entry ->
+                                val isSelected = entry.id in selectedIds
+                                val originLabel = if (entry.origin == ZipPartitionOrigin.PAYLOAD_BIN) "payload.bin" else "ZIP entry"
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            selectedIds = if (isSelected) selectedIds - entry.id else selectedIds + entry.id
+                                        },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isSelected) MiCyan.copy(alpha = 0.14f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = if (isSelected) BorderStroke(1.dp, MiCyan.copy(alpha = 0.5f)) else null
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            onCheckedChange = { checked ->
+                                                selectedIds = if (checked) selectedIds + entry.id else selectedIds - entry.id
+                                            }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = entry.outputFileName,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${entry.category} • $originLabel • ${formatBytes(entry.sizeBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    selectedIds = if (selectedIds.size == filtered.size && filtered.isNotEmpty()) emptySet()
+                                    else filtered.map { it.id }.toSet()
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(if (selectedIds.size == filtered.size && filtered.isNotEmpty()) "Clear" else "Select All")
+                            }
+                            Button(
+                                onClick = { onExtractSelected(selectedEntries) },
+                                enabled = selectedEntries.isNotEmpty(),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                            ) {
+                                Text("Extract (${selectedEntries.size})")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExtractedPartitionsDialog(
+    romTitle: String,
+    extractedPartitions: List<ExtractedPartitionItem>,
+    plannedTasks: List<FlashTask>,
+    selectedSlotLabel: String,
+    formatBytes: (Long) -> String,
+    onDismiss: () -> Unit
+) {
+    var activeTab by remember { mutableIntStateOf(0) }
+    var selectedFilter by remember { mutableStateOf("All") }
+
+    val filterOptions = remember(extractedPartitions) {
+        val blCount = extractedPartitions.count { !it.isFastbootd }
+        val fdCount = extractedPartitions.count { it.isFastbootd }
+        buildList {
+            add("All" to "All (${extractedPartitions.size})")
+            add("Bootloader" to "Bootloader ($blCount)")
+            add("FastbootD" to "FastbootD ($fdCount)")
+        }
+    }
+
+    val filtered = remember(extractedPartitions, selectedFilter) {
+        when (selectedFilter) {
+            "Bootloader" -> extractedPartitions.filter { !it.isFastbootd }
+            "FastbootD" -> extractedPartitions.filter { it.isFastbootd }
+            else -> extractedPartitions
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.84f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("ROM Inspection", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = "$romTitle • $selectedSlotLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MiCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close")
+                    }
+                }
+
+                PrimaryTabRow(selectedTabIndex = activeTab) {
+                    Tab(
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        text = { Text("Images (${extractedPartitions.size})") }
+                    )
+                    Tab(
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        text = { Text("Flash Order (${plannedTasks.size})") }
+                    )
+                }
+
+                if (activeTab == 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        filterOptions.forEach { (key, label) ->
+                            FilterChip(
+                                selected = selectedFilter == key,
+                                onClick = { selectedFilter = key },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(filtered, key = { "${it.stem}:${it.fileName}" }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.stem, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "${item.fileName} • ${formatBytes(item.fileSize)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text(if (item.isFastbootd) "FastbootD" else "Bootloader") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(plannedTasks.size) { index ->
+                            val task = plannedTasks[index]
+                            val color = when {
+                                task.type == TaskType.FLASH && !task.isFilePresent -> StatusDanger
+                                task.type == TaskType.REBOOT_FASTBOOT -> MiCyan
+                                task.type == TaskType.ERASE || task.type == TaskType.WIPE -> StatusWarning
+                                else -> StatusSuccess
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "${index + 1}.",
+                                        fontFamily = FontFamily.Monospace,
+                                        color = color,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = task.rawCommandLine,
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = color
+                                        )
+                                        if (task.type == TaskType.FLASH && !task.isFilePresent) {
+                                            Text(
+                                                text = "Missing file: ${task.fileName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StatusDanger
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DestructiveConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    requireAcknowledgeCheck: Boolean = false,
+    acknowledgeLabel: String = "I understand this action cannot be undone",
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    var acknowledged by remember(title, requireAcknowledgeCheck) { mutableStateOf(!requireAcknowledgeCheck) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(message, style = MaterialTheme.typography.bodyMedium)
+                if (requireAcknowledgeCheck) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { acknowledged = !acknowledged }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                        Text(acknowledgeLabel, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onDismiss()
+                    onConfirm()
+                },
+                enabled = acknowledged,
+                colors = ButtonDefaults.buttonColors(containerColor = StatusDanger)
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

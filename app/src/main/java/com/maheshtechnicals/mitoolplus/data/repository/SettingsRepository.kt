@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.maheshtechnicals.mitoolplus.core.SecretCipher
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
 import com.maheshtechnicals.mitoolplus.core.timing.BurstEngine
 import com.maheshtechnicals.mitoolplus.core.timing.TriggerPlanner
@@ -81,12 +82,12 @@ class SettingsRepository(private val context: Context) {
         val signedIn = prefs[Keys.ACCOUNT_SIGNED_IN] ?: false
         val userId = prefs[Keys.ACCOUNT_USER_ID].orEmpty()
         val method = prefs[Keys.ACCOUNT_METHOD] ?: "Xiaomi WebView SSO"
-        val token = prefs[Keys.COMMUNITY_TOKEN].orEmpty()
-        val passToken = prefs[Keys.PASS_TOKEN].orEmpty()
+        val token = SecretCipher.decrypt(prefs[Keys.COMMUNITY_TOKEN].orEmpty())
+        val passToken = SecretCipher.decrypt(prefs[Keys.PASS_TOKEN].orEmpty())
         val passportDeviceId = prefs[Keys.PASSPORT_DEVICE_ID].orEmpty()
-        val unlockServiceToken = prefs[Keys.UNLOCK_SERVICE_TOKEN].orEmpty()
-        val unlockSsecurity = prefs[Keys.UNLOCK_SSECURITY].orEmpty()
-        val unlockCookiesJson = prefs[Keys.UNLOCK_COOKIES_JSON].orEmpty()
+        val unlockServiceToken = SecretCipher.decrypt(prefs[Keys.UNLOCK_SERVICE_TOKEN].orEmpty())
+        val unlockSsecurity = SecretCipher.decrypt(prefs[Keys.UNLOCK_SSECURITY].orEmpty())
+        val unlockCookiesJson = SecretCipher.decrypt(prefs[Keys.UNLOCK_COOKIES_JSON].orEmpty())
         val deviceId = prefs[Keys.DEVICE_ID].orEmpty()
 
         val profile = prefs[Keys.APPLY_PROFILE]?.let {
@@ -179,12 +180,12 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.ACCOUNT_REGION] = region.code
             prefs[Keys.ACCOUNT_METHOD] = method
             if (detectedRegion != null) prefs[Keys.DETECTED_REGION] = detectedRegion.code
-            if (communityToken != null) prefs[Keys.COMMUNITY_TOKEN] = communityToken
-            if (passToken != null) prefs[Keys.PASS_TOKEN] = passToken
+            if (communityToken != null) prefs[Keys.COMMUNITY_TOKEN] = SecretCipher.encrypt(communityToken)
+            if (passToken != null) prefs[Keys.PASS_TOKEN] = SecretCipher.encrypt(passToken)
             if (passportDeviceId != null) prefs[Keys.PASSPORT_DEVICE_ID] = passportDeviceId
-            if (unlockServiceToken != null) prefs[Keys.UNLOCK_SERVICE_TOKEN] = unlockServiceToken
-            if (unlockSsecurity != null) prefs[Keys.UNLOCK_SSECURITY] = unlockSsecurity
-            if (unlockCookiesJson != null) prefs[Keys.UNLOCK_COOKIES_JSON] = unlockCookiesJson
+            if (unlockServiceToken != null) prefs[Keys.UNLOCK_SERVICE_TOKEN] = SecretCipher.encrypt(unlockServiceToken)
+            if (unlockSsecurity != null) prefs[Keys.UNLOCK_SSECURITY] = SecretCipher.encrypt(unlockSsecurity)
+            if (unlockCookiesJson != null) prefs[Keys.UNLOCK_COOKIES_JSON] = SecretCipher.encrypt(unlockCookiesJson)
         }
     }
 
@@ -195,9 +196,9 @@ class SettingsRepository(private val context: Context) {
         detectedRegion: DataCenterRegion? = null
     ) {
         context.mitoolDataStore.edit { prefs ->
-            prefs[Keys.UNLOCK_SERVICE_TOKEN] = unlockServiceToken
-            prefs[Keys.UNLOCK_SSECURITY] = unlockSsecurity
-            prefs[Keys.UNLOCK_COOKIES_JSON] = unlockCookiesJson
+            prefs[Keys.UNLOCK_SERVICE_TOKEN] = SecretCipher.encrypt(unlockServiceToken)
+            prefs[Keys.UNLOCK_SSECURITY] = SecretCipher.encrypt(unlockSsecurity)
+            prefs[Keys.UNLOCK_COOKIES_JSON] = SecretCipher.encrypt(unlockCookiesJson)
             if (detectedRegion != null) prefs[Keys.DETECTED_REGION] = detectedRegion.code
         }
     }
@@ -222,7 +223,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun saveCommunityToken(token: String) {
         context.mitoolDataStore.edit { prefs ->
-            prefs[Keys.COMMUNITY_TOKEN] = token
+            prefs[Keys.COMMUNITY_TOKEN] = SecretCipher.encrypt(token)
         }
     }
 

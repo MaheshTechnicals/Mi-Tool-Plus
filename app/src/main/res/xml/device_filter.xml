@@ -1,11 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Google / Standard Android Fastboot & ADB (0x18D1 = 6353) -->
-    <usb-device vendor-id="6353" />
-    <!-- Xiaomi Inc. Fastboot / Mi-Assistant / ADB (0x2717 = 10007) -->
+    <!-- Strict Android Fastboot (Bootloader & FastbootD: 255/66/3) and ADB / Recovery Sideload (255/66/1) -->
+    <!-- Excludes Qualcomm EDL (9008), MediaTek BROM/Preloader, CDC, and MTP -->
+    <usb-device class="255" subclass="66" protocol="3" />
+    <usb-device class="255" subclass="66" protocol="1" />
+    <!-- Extra Xiaomi VID entry for Mi-Assistant recovery devices whose interface class differs -->
     <usb-device vendor-id="10007" />
-    <!-- Qualcomm HS-USB / Fastboot (0x05C6 = 1478) -->
-    <usb-device vendor-id="1478" />
-    <!-- MediaTek Preloader / Fastboot (0x0E8D = 3725) -->
-    <usb-device vendor-id="3725" />
 </resources>

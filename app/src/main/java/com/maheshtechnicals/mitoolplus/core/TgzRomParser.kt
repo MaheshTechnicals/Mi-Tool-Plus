@@ -3,6 +3,8 @@ package com.maheshtechnicals.mitoolplus.core
 import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
 import com.maheshtechnicals.mitoolplus.data.model.FastbootFlashStep
 import com.maheshtechnicals.mitoolplus.data.model.FlashMode
+import com.maheshtechnicals.mitoolplus.universal.script.FlashScriptParser
+import com.maheshtechnicals.mitoolplus.universal.script.TaskType
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -121,8 +123,9 @@ object TgzRomParser {
     }
 
     /**
-     * Parses official Xiaomi `flash_all*.sh` / `.bat` and Xiaomi.eu scripts, handling `$*`, `%*`,
-     * `` `dirname $0`/ ``, `%~dp0\`, flags, `flash`, `erase`, `set_active`, `oem`, and `reboot`.
+     * Parses official Xiaomi `flash_all*.sh` / `.bat`, Xiaomi.eu, and universal scripts by delegating
+     * tokenization, loops, variables, and flags to [FlashScriptParser], while preserving Xiaomi `_ab`
+     * expansion and missing/non-image file warnings.
      */
     fun parseScriptActions(
         scriptText: String,
@@ -130,92 +133,80 @@ object TgzRomParser {
         isAbDevice: Boolean? = null
     ): List<FastbootAction> {
         val actions = mutableListOf<FastbootAction>()
+        val parsedTasks = FlashScriptParser.parseScript(scriptText)
 
-        scriptText.lineSequence().forEach { rawLine ->
-            val trimmed = rawLine.trim()
-            if (trimmed.isEmpty() ||
-                trimmed.startsWith("#") ||
-                trimmed.startsWith("::") ||
-                trimmed.startsWith("REM ", ignoreCase = true) ||
-                trimmed.startsWith("@echo", ignoreCase = true) ||
-                trimmed.startsWith("echo ", ignoreCase = true)
-            ) {
-                return@forEach
-            }
-
-            // Strip shell failure suffix `|| ...` and Windows caret continuations
-            val beforeOr = trimmed.substringBefore("||").substringBefore("&&").trim()
-            if (!beforeOr.contains("fastboot", ignoreCase = true)) return@forEach
-
-            val normalizedCmd = beforeOr
-                .replace("`dirname $0`/", "")
-                .replace("$(dirname $0)/", "")
-                .replace("$(dirname \"$0\")/", "")
-                .replace("%~dp0\\", "")
-                .replace("%~dp0/", "")
-                .replace("%~dp0", "")
-                .replace("$*", " ")
-                .replace("%*", " ")
-                .replace('\\', '/')
-
-            val tokens = tokenizeCommand(normalizedCmd)
-            val fbIdx = tokens.indexOfFirst {
-                val base = it.substringAfterLast('/').lowercase()
-                base == "fastboot" || base == "fastboot.exe"
-            }
-            if (fbIdx < 0) return@forEach
-
-            val args = mutableListOf<String>()
-            var i = fbIdx + 1
-            while (i < tokens.size) {
-                val tok = tokens[i]
-                when {
-                    tok == "-s" && i + 1 < tokens.size -> i += 2 // skip serial arg if scripted
-                    tok.startsWith("-") -> i += 1 // skip flags like --disable-verity
-                    else -> {
-                        args.add(tok)
-                        i += 1
-                    }
-                }
-            }
-            if (args.isEmpty()) return@forEach
-
-            when (args[0].lowercase()) {
-                "flash" -> if (args.size >= 3) {
-                    val rawPart = args[1]
-                    val rawPath = args[2].trim('"', '\'')
-                    val targetName = rawPath.substringAfterLast('/')
-                    val matchedEntry = imageEntries.keys.firstOrNull {
-                        it.equals(rawPath.trimStart('.', '/'), ignoreCase = true) ||
+        for (task in parsedTasks) {
+            when (task.type) {
+                TaskType.FLASH -> {
+                    val targetName = task.fileName.trim('"', '\'').substringAfterLast('/')
+                    if (FlashScriptParser.isWipeSuperTask(task)) {
+                        val superMatch = imageEntries.keys.firstOrNull {
                             it.substringAfterLast('/').equals(targetName, ignoreCase = true)
-                    } ?: return@forEach
-                    val size = imageEntries[matchedEntry] ?: 0L
+                        }
+                        if (superMatch != null) {
+                            actions.add(FastbootAction.WipeSuper(superMatch, imageEntries[superMatch] ?: 0L))
+                        } else {
+                            actions.add(FastbootAction.SkippedNotice("Skipped wipe-super: $targetName not in archive"))
+                        }
+                        continue
+                    }
 
+                    val matchedEntry = imageEntries.keys.firstOrNull {
+                        it.equals(task.fileName.trimStart('.', '/'), ignoreCase = true) ||
+                            it.substringAfterLast('/').equals(targetName, ignoreCase = true)
+                    }
+                    if (matchedEntry == null) {
+                        actions.add(
+                            FastbootAction.SkippedNotice("Skipped '${task.partition}' ($targetName not matched as flashable image)")
+                        )
+                        continue
+                    }
+                    val size = imageEntries[matchedEntry] ?: 0L
+                    val rawPart = task.partition
                     if (rawPart.endsWith("_ab", ignoreCase = true) && isAbDevice != false) {
                         val base = rawPart.dropLast(3)
-                        actions.add(FastbootAction.Flash("${base}_a", matchedEntry, size))
-                        actions.add(FastbootAction.Flash("${base}_b", matchedEntry, size))
+                        actions.add(FastbootAction.Flash("${base}_a", matchedEntry, size, task.disableVerity, task.disableVerification))
+                        actions.add(FastbootAction.Flash("${base}_b", matchedEntry, size, task.disableVerity, task.disableVerification))
                     } else if (rawPart.endsWith("_ab", ignoreCase = true) && isAbDevice == false) {
-                        actions.add(FastbootAction.Flash(rawPart.dropLast(3), matchedEntry, size))
+                        actions.add(FastbootAction.Flash(rawPart.dropLast(3), matchedEntry, size, task.disableVerity, task.disableVerification))
                     } else {
-                        actions.add(FastbootAction.Flash(rawPart, matchedEntry, size))
+                        val resolvedPart = if (task.slot != null && !rawPart.endsWith("_a") && !rawPart.endsWith("_b")) {
+                            "${rawPart}_${task.slot}"
+                        } else {
+                            rawPart
+                        }
+                        actions.add(FastbootAction.Flash(resolvedPart, matchedEntry, size, task.disableVerity, task.disableVerification))
                     }
                 }
-                "erase" -> if (args.size >= 2) {
-                    actions.add(FastbootAction.Erase(args[1]))
+                TaskType.ERASE -> actions.add(FastbootAction.Erase(task.partition))
+                TaskType.WIPE -> {
+                    actions.add(FastbootAction.Erase("userdata"))
+                    actions.add(FastbootAction.Erase("metadata"))
                 }
-                "set_active" -> if (args.size >= 2) {
-                    actions.add(FastbootAction.SetActiveSlot(args[1]))
+                TaskType.SET_ACTIVE -> actions.add(FastbootAction.SetActiveSlot(task.slot ?: task.partition.ifBlank { "a" }))
+                TaskType.DELETE_LOGICAL -> actions.add(FastbootAction.DeleteLogical(task.partition))
+                TaskType.CREATE_LOGICAL -> actions.add(
+                    FastbootAction.CreateLogical(task.partition, task.extraArgs.firstOrNull()?.toLongOrNull() ?: 0L)
+                )
+                TaskType.RESIZE_LOGICAL -> actions.add(
+                    FastbootAction.ResizeLogical(task.partition, task.extraArgs.firstOrNull()?.toLongOrNull() ?: 0L)
+                )
+                TaskType.REBOOT -> actions.add(FastbootAction.RebootTarget(""))
+                TaskType.REBOOT_BOOTLOADER -> actions.add(FastbootAction.RebootTarget("bootloader"))
+                TaskType.REBOOT_FASTBOOT -> actions.add(FastbootAction.RebootTarget("fastboot"))
+                TaskType.REBOOT_RECOVERY -> actions.add(FastbootAction.RebootTarget("recovery"))
+                TaskType.RAW -> when (task.partition.lowercase()) {
+                    "oem" -> if (task.extraArgs.isNotEmpty()) {
+                        actions.add(FastbootAction.OemCommand(task.extraArgs.joinToString(" ")))
+                    }
+                    "flashing" -> if (task.extraArgs.isNotEmpty()) {
+                        actions.add(FastbootAction.OemCommand("flashing ${task.extraArgs.joinToString(" ")}"))
+                    }
+                    "snapshot-update" -> if (task.extraArgs.firstOrNull()?.equals("cancel", ignoreCase = true) == true) {
+                        actions.add(FastbootAction.SnapshotCancel)
+                    }
                 }
-                "oem" -> if (args.size >= 2) {
-                    actions.add(FastbootAction.OemCommand(args.drop(1).joinToString(" ")))
-                }
-                "reboot" -> {
-                    val target = args.getOrNull(1).orEmpty()
-                    actions.add(FastbootAction.RebootTarget(target))
-                }
-                "reboot-bootloader" -> actions.add(FastbootAction.RebootTarget("bootloader"))
-                "reboot-fastboot" -> actions.add(FastbootAction.RebootTarget("fastboot"))
+                TaskType.GETVAR -> Unit
             }
         }
         return actions

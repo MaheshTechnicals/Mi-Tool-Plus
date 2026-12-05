@@ -39,6 +39,7 @@ fun DashboardScreen(
     onOpenWebLogin: () -> Unit,
     onOpenUnlock: () -> Unit,
     onOpenFlash: () -> Unit,
+    onOpenUniversal: () -> Unit,
     onOpenAssistant: () -> Unit,
     onOpenCommunity: () -> Unit,
     onOpenExtractor: () -> Unit
@@ -212,6 +213,15 @@ fun DashboardScreen(
             icon = Icons.Rounded.CloudDownload,
             accentColor = Color(0xFFA855F7),
             onClick = onOpenExtractor
+        )
+
+        ToolFeatureCard(
+            title = "Universal Flasher",
+            subtitle = "Multi-brand FastbootD ROM wizard, single partition flasher, payload.bin extractor, ADB sideload & device terminal",
+            badge = "Any Android",
+            icon = Icons.Rounded.DeveloperBoard,
+            accentColor = MiCyan,
+            onClick = onOpenUniversal
         )
 
         Spacer(Modifier.height(12.dp))

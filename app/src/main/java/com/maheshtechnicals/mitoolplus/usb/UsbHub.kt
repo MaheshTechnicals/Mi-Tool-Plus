@@ -1,0 +1,296 @@
+package com.maheshtechnicals.mitoolplus.usb
+
+import android.app.Activity
+import android.content.Context
+import android.hardware.usb.UsbDevice
+import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
+import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
+import com.maheshtechnicals.mitoolplus.universal.fastboot.AdbUsbDevice
+import com.maheshtechnicals.mitoolplus.universal.fastboot.DeviceInfo
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootConstants
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootDevice
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootMode
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootResponse
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootUsbDevice
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootUsbManager
+import com.maheshtechnicals.mitoolplus.universal.fastboot.ResponseType
+import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Single process-wide owner of USB OTG Host discovery, permissions, connections,
+ * and mutual exclusion lock ([OperationLock]) shared cleanly between Mi-specific tools
+ * and the Universal Flasher suite.
+ */
+object UsbHub {
+
+    const val XIAOMI_VENDOR_ID = 0x2717
+
+    private val initialized = AtomicBoolean(false)
+    private val started = AtomicBoolean(false)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var usbManagerField: FastbootUsbManager? = null
+
+    val usbManager: FastbootUsbManager
+        get() = usbManagerField ?: error("UsbHub.init(context) must be called before accessing usbManager")
+
+    // Global operation lock preventing concurrent Mi Flash / Universal / Unlock / Sideload runs
+    private val operationMutex = Mutex()
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _busyReason = MutableStateFlow<String?>(null)
+    val busyReason: StateFlow<String?> = _busyReason.asStateFlow()
+
+    private val _miDeviceState = MutableStateFlow(ConnectedDevice())
+    val miDeviceState: StateFlow<ConnectedDevice> = _miDeviceState.asStateFlow()
+
+    // Cached lazy Xiaomi bootloader variables keyed by USB deviceId to avoid redundant queries
+    private var lastMiQueryDeviceId: Int = -1
+    private var cachedUnlocked: Boolean? = null
+    private var cachedAnti: String = "—"
+    private var cachedBoardVer: String = ""
+    private var cachedSocId: String = ""
+
+    fun init(context: Context): FastbootUsbManager {
+        val appCtx = context.applicationContext
+        if (initialized.compareAndSet(false, true)) {
+            UniLogger.init(appCtx)
+            val mgr = FastbootUsbManager(appCtx).apply {
+                onDiagnosticLog = { msg -> UniLogger.log(msg) }
+            }
+            usbManagerField = mgr
+
+            ioScope.launch {
+                combine(
+                    mgr.modeFlow,
+                    mgr.deviceFlow,
+                    mgr.adbDeviceFlow,
+                    mgr.deviceInfoFlow
+                ) { mode, fbDev, adbDev, info ->
+                    Quad(mode, fbDev, adbDev, info)
+                }.collect { (mode, fbDev, adbDev, info) ->
+                    updateMiDeviceProjection(mode, fbDev, adbDev, info)
+                }
+            }
+        }
+        return usbManager
+    }
+
+    fun start(context: Context) {
+        val mgr = init(context)
+        if (started.compareAndSet(false, true)) {
+            mgr.start()
+        }
+    }
+
+    fun stop() {
+        if (started.compareAndSet(true, false)) {
+            usbManagerField?.stop()
+        }
+    }
+
+    fun attachActivity(activity: Activity) {
+        init(activity).attachActivity(activity)
+    }
+
+    fun handleUsbAttached(device: UsbDevice) {
+        usbManagerField?.onDeviceAttached(device)
+    }
+
+    suspend fun <T> runExclusive(reason: String, block: suspend () -> T): Result<T> {
+        if (!operationMutex.tryLock()) {
+            val active = _busyReason.value ?: "busy"
+            return Result.failure(IllegalStateException("Another operation is running ($active)"))
+        }
+        return try {
+            _busyReason.value = reason
+            _isBusy.value = true
+            Result.success(block())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            _busyReason.value = null
+            _isBusy.value = false
+            operationMutex.unlock()
+        }
+    }
+
+    val modeFlow: StateFlow<FastbootMode>
+        get() = usbManager.modeFlow
+
+    val deviceFlow: StateFlow<FastbootDevice?>
+        get() = usbManager.deviceFlow
+
+    val adbDeviceFlow: StateFlow<AdbUsbDevice?>
+        get() = usbManager.adbDeviceFlow
+
+    val adbAwaitingAuthFlow: StateFlow<Boolean>
+        get() = usbManager.adbAwaitingAuthFlow
+
+    val deviceInfoFlow: StateFlow<DeviceInfo?>
+        get() = usbManager.deviceInfoFlow
+
+    fun asMiDevice(): ConnectedDevice = _miDeviceState.value
+
+    private suspend fun updateMiDeviceProjection(
+        mode: FastbootMode,
+        fbDev: FastbootDevice?,
+        adbDev: AdbUsbDevice?,
+        info: DeviceInfo?
+    ) {
+        when (mode) {
+            FastbootMode.RECONNECTING -> {
+                // Keep transient UI without flipping Mi screens to DISCONNECTED mid-reboot
+                return
+            }
+            FastbootMode.BOOTLOADER, FastbootMode.FASTBOOTD -> {
+                val usbDev = (fbDev as? FastbootUsbDevice)?.usbDevice
+                val devId = usbDev?.deviceId ?: -1
+                val vid = usbDev?.vendorId ?: 0
+                val pid = usbDev?.productId ?: 0
+                val userspace = mode == FastbootMode.FASTBOOTD || info?.isUserspace == true
+
+                if (devId != lastMiQueryDeviceId) {
+                    lastMiQueryDeviceId = devId
+                    cachedUnlocked = null
+                    cachedAnti = "—"
+                    cachedBoardVer = ""
+                    cachedSocId = ""
+                    // Only query Xiaomi bootloader-only vars (unlocked/anti) on Xiaomi VID & non-userspace;
+                    // `oem get_token` stays lazy until Mi Unlock explicitly requests it.
+                    if (!userspace && vid == XIAOMI_VENDOR_ID && fbDev != null) {
+                        val unlockedStr = fbDev.getVariable("unlocked")
+                        if (!unlockedStr.isNullOrBlank()) {
+                            cachedUnlocked = unlockedStr.equals("yes", ignoreCase = true)
+                        }
+                        val antiStr = fbDev.getVariable("anti")
+                        if (!antiStr.isNullOrBlank()) cachedAnti = antiStr.trim()
+                        cachedBoardVer = fbDev.getVariable("board_version").orEmpty().trim()
+                        cachedSocId = fbDev.getVariable("soc_id").orEmpty().trim()
+                    }
+                }
+
+                val slot = info?.currentSlot
+                    ?.takeIf { it.isNotBlank() && it != "unknown" && it != "none" }
+                    .orEmpty()
+                _miDeviceState.value = ConnectedDevice(
+                    mode = ConnectionMode.FASTBOOT,
+                    usbDeviceName = usbDev?.productName ?: (info?.productName ?: "Fastboot Device"),
+                    vendorId = vid,
+                    productId = pid,
+                    codename = info?.productName?.takeIf { it.isNotBlank() } ?: "—",
+                    serialNumber = info?.serialNumber?.takeIf { it.isNotBlank() } ?: (fbDev?.serialNumber ?: "—"),
+                    bootloaderUnlocked = cachedUnlocked,
+                    antiRollbackVersion = cachedAnti,
+                    boardVersion = cachedBoardVer,
+                    socId = cachedSocId,
+                    tokenAvailable = _miDeviceState.value.tokenAvailable && vid == XIAOMI_VENDOR_ID,
+                    rawToken = if (vid == XIAOMI_VENDOR_ID) _miDeviceState.value.rawToken else "",
+                    isUserspace = userspace,
+                    slotCount = info?.slotCount ?: 0,
+                    currentSlot = slot,
+                    maxDownloadSize = info?.maxDownloadSize ?: 0L
+                )
+            }
+            FastbootMode.ADB_SIDELOAD, FastbootMode.ADB_RECOVERY, FastbootMode.ADB -> {
+                val usbDev = adbDev?.usbDevice
+                val vid = usbDev?.vendorId ?: 0
+                val pid = usbDev?.productId ?: 0
+                // Keep Mi Assistant active strictly for Xiaomi VID devices; other brands stay Universal-only
+                if (vid == XIAOMI_VENDOR_ID) {
+                    val props = adbDev?.bannerProps.orEmpty()
+                    val codename = props["ro.product.device"]?.takeIf { it.isNotBlank() }
+                        ?: props["ro.product.model"]?.takeIf { it.isNotBlank() }
+                        ?: info?.productName?.takeIf { it.isNotBlank() }
+                        ?: usbDev?.productName
+                        ?: "Xiaomi Recovery"
+                    _miDeviceState.value = ConnectedDevice(
+                        mode = ConnectionMode.MI_ASSISTANT,
+                        usbDeviceName = usbDev?.productName ?: "Xiaomi Mi-Assistant",
+                        vendorId = vid,
+                        productId = pid,
+                        codename = codename,
+                        serialNumber = runCatching { usbDev?.serialNumber }.getOrNull() ?: "—"
+                    )
+                } else {
+                    _miDeviceState.value = ConnectedDevice()
+                }
+            }
+            FastbootMode.DISCONNECTED -> {
+                lastMiQueryDeviceId = -1
+                cachedUnlocked = null
+                cachedAnti = "—"
+                cachedBoardVer = ""
+                cachedSocId = ""
+                _miDeviceState.value = ConnectedDevice()
+            }
+        }
+    }
+
+    /**
+     * Retrieves Xiaomi's hardware bootloader unlock token lazily via `oem get_token`
+     * or `getvar:token` without invoking during routine device inspections.
+     */
+    suspend fun fetchXiaomiDeviceToken(fb: FastbootDevice): String = withContext(Dispatchers.IO) {
+        val oemInfos = mutableListOf<String>()
+        val oemResp = fb.sendCommand("oem get_token", timeoutMs = 15_000) { oemInfos.add(it) }
+        if (oemResp.isSuccess) {
+            val token = FastbootProtocol.normalizeTokenLines(oemInfos, oemResp.payload)
+            if (token.isNotBlank()) return@withContext token
+        }
+        val varInfos = mutableListOf<String>()
+        val varResp = fb.sendCommand("getvar:token", timeoutMs = 15_000) { varInfos.add(it) }
+        if (varResp.isSuccess) {
+            val token = FastbootProtocol.normalizeTokenLines(varInfos, varResp.payload)
+            if (token.isNotBlank()) return@withContext token
+        }
+        ""
+    }
+
+    suspend fun stageAndUnlock(fb: FastbootDevice, encryptDataHex: String): FastbootResponse = withContext(Dispatchers.IO) {
+        val signedBytes = runCatching { FastbootProtocol.hexToBytes(encryptDataHex) }.getOrElse {
+            return@withContext FastbootResponse(ResponseType.FAIL, it.message ?: "Invalid server unlock payload")
+        }
+        val staged = fb.downloadData(ByteArrayInputStream(signedBytes), signedBytes.size.toLong())
+        if (!staged.isSuccess) return@withContext staged
+        fb.sendCommand("oem unlock", timeoutMs = 60_000)
+    }
+
+    fun updateCachedMiUnlockToken(token: String) {
+        _miDeviceState.value = _miDeviceState.value.copy(
+            tokenAvailable = token.isNotBlank(),
+            rawToken = token
+        )
+    }
+
+    fun markBootloaderUnlocked() {
+        cachedUnlocked = true
+        _miDeviceState.value = _miDeviceState.value.copy(bootloaderUnlocked = true)
+    }
+
+    fun updateMiAssistantDeviceMeta(codename: String, serial: String) {
+        _miDeviceState.value = _miDeviceState.value.copy(
+            codename = codename.ifBlank { _miDeviceState.value.codename },
+            serialNumber = serial.ifBlank { _miDeviceState.value.serialNumber }
+        )
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+}

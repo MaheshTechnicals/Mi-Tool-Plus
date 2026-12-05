@@ -1,0 +1,393 @@
+package com.maheshtechnicals.mitoolplus.universal.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.maheshtechnicals.mitoolplus.ui.components.StatusBanner
+import com.maheshtechnicals.mitoolplus.ui.theme.MiCyan
+import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
+import com.maheshtechnicals.mitoolplus.universal.vm.UniversalViewModel
+import java.util.Locale
+
+private val criticalPartitions = setOf(
+    "xbl", "xbl_config", "abl", "sbl1", "tz", "rpm", "preloader", "lk", "hyp", "devcfg", "super"
+)
+
+@Composable
+fun PartitionTab(
+    viewModel: UniversalViewModel,
+    onShowHelp: (UniversalHelpTopic) -> Unit,
+    onMessage: (String) -> Unit,
+    onStartServiceNotice: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val partitionName by viewModel.singlePartitionName.collectAsState()
+    val selectedUri by viewModel.singleSelectedFileUri.collectAsState()
+    val selectedFileName by viewModel.singleSelectedFileName.collectAsState()
+    val selectedFileSize by viewModel.singleSelectedFileSize.collectAsState()
+    val disableVerity by viewModel.singleDisableVerity.collectAsState()
+    val fastbootMode by viewModel.fastbootMode.collectAsState()
+    val isFlashing by viewModel.isSinglePartitionFlashing.collectAsState()
+    val flashPercent by viewModel.singlePartitionProgressPercent.collectAsState()
+    val flashStatus by viewModel.singlePartitionStatusText.collectAsState()
+    val flashSpeed by viewModel.singlePartitionSpeedMb.collectAsState()
+
+    val showZipExtractDialog by viewModel.showZipPartitionExtractDialog.collectAsState()
+    val isInspectingZip by viewModel.isInspectingZipPartitions.collectAsState()
+    val inspectedZipName by viewModel.inspectedZipName.collectAsState()
+    val inspectedPartitions by viewModel.inspectedZipPartitions.collectAsState()
+    val zipError by viewModel.zipInspectionError.collectAsState()
+    val selectiveFolderLabel by viewModel.selectiveOutputFolderLabel.collectAsState()
+    val selectiveTreeUri by viewModel.selectiveOutputTreeUri.collectAsState()
+    val selectiveProgress by viewModel.selectiveExtractProgress.collectAsState()
+    val isSelectiveExtracting by viewModel.isSelectiveExtracting.collectAsState()
+    val lastSelectiveResult by viewModel.lastSelectiveExtractResult.collectAsState()
+    val isLogExpanded by viewModel.isLogExpanded.collectAsState()
+
+    var showTargetPicker by remember { mutableStateOf(false) }
+    var showImageFilePicker by remember { mutableStateOf(false) }
+    var showZipFilePicker by remember { mutableStateOf(false) }
+    var showCriticalConfirm by remember { mutableStateOf(false) }
+
+    val safImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { viewModel.setSingleSelectedFile(it) }
+    }
+    val safZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri?.let { viewModel.inspectZipForSingleExtract(it) }
+    }
+    val safOutputTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        viewModel.setSelectiveOutputTreeUri(uri)
+    }
+
+    val needsCriticalConfirm = remember(partitionName) {
+        val base = partitionName.lowercase(Locale.US).removeSuffix("_a").removeSuffix("_b")
+        base in criticalPartitions
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        StatusBanner(
+            message = "Logical partitions (system, vendor, product, odm) require FastbootD mode. Bootloader handles boot, init_boot, recovery, dtbo, and vbmeta."
+        )
+
+        // Target Partition Card
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Target Partition", style = MaterialTheme.typography.titleMedium)
+                    FeatureHelpIconButton(UniversalHelpTopic.SINGLE_PARTITION, onShowHelp)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = partitionName,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MiCyan
+                        )
+                        Text(
+                            text = "Tap Change to pick another target or custom partition",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { showTargetPicker = true },
+                        enabled = !isFlashing,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Change")
+                    }
+                }
+            }
+        }
+
+        // Selective Partition Extractor Card
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Extract .img from ROM ZIP / payload.bin", style = MaterialTheme.typography.titleMedium)
+                    FeatureHelpIconButton(UniversalHelpTopic.ZIP_EXTRACT, onShowHelp)
+                }
+                Text(
+                    text = "Inspect any local ROM .zip or OTA package and extract only boot, init_boot, vbmeta, or other images on-device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (isSelectiveExtracting) {
+                    LinearProgressIndicator(
+                        progress = { (selectiveProgress.percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MiCyan
+                    )
+                    Text(
+                        text = selectiveProgress.currentFile.ifBlank { "Extracting..." },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MiCyan
+                    )
+                    OutlinedButton(
+                        onClick = viewModel::cancelSelectiveZipExtraction,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel Extraction")
+                    }
+                } else {
+                    Button(
+                        onClick = { showZipFilePicker = true },
+                        enabled = !isFlashing,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Browse ZIP / payload.bin")
+                    }
+                }
+
+                lastSelectiveResult?.let { summary ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StatusSuccess.copy(alpha = 0.12f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Extracted ${summary.savedFiles.size} image(s) to ${summary.destinationDisplayPath}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusSuccess,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val firstImg = summary.savedFiles.firstOrNull()
+                            if (firstImg != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { viewModel.loadExtractedImageForSingleFlash(firstImg) }) {
+                                        Text("Load ${firstImg.fileName} to Flasher")
+                                    }
+                                    TextButton(onClick = viewModel::clearLastSelectiveExtractResult) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Image File & Flash Card
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Image File to Flash", style = MaterialTheme.typography.titleMedium)
+                    FeatureHelpIconButton(UniversalHelpTopic.VBMETA_VERITY, onShowHelp)
+                }
+
+                OutlinedButton(
+                    onClick = { showImageFilePicker = true },
+                    enabled = !isFlashing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.SdStorage, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (selectedFileName.isNullOrBlank()) "Pick .img / .bin File"
+                        else "${selectedFileName} (${viewModel.formatBytes(selectedFileSize)})",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Disable AVB / Verity", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Appends --disable-verity --disable-verification for vbmeta flashes",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = disableVerity, onCheckedChange = viewModel::setSingleDisableVerity)
+                }
+
+                if (isFlashing) {
+                    LinearProgressIndicator(
+                        progress = { (flashPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MiOrange
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(flashStatus, style = MaterialTheme.typography.bodySmall, color = MiCyan)
+                        if (flashSpeed > 0.0) {
+                            Text(
+                                text = String.format(Locale.US, "%.1f MB/s", flashSpeed),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StatusSuccess
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onStartServiceNotice("Flashing $partitionName")
+                        if (needsCriticalConfirm) showCriticalConfirm = true
+                        else viewModel.flashSinglePartition()
+                    },
+                    enabled = selectedUri != null && fastbootMode.isBootloaderOrFastbootd && !isFlashing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                ) {
+                    Icon(Icons.Rounded.FlashOn, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (!fastbootMode.isBootloaderOrFastbootd) "Connect Fastboot / FastbootD Device"
+                        else "Flash $partitionName",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        UniversalConsoleCard(
+            logsFlow = viewModel.logs,
+            isExpanded = isLogExpanded,
+            onToggleExpanded = viewModel::toggleLogExpanded,
+            onClearLogs = viewModel::clearLogs,
+            onShareLog = viewModel::shareLogFile,
+            onMessage = onMessage
+        )
+    }
+
+    if (showTargetPicker) {
+        PartitionTargetPickerDialog(
+            currentTarget = partitionName,
+            suggestedTargets = viewModel.getSuggestedPartitionTargets(),
+            onDismiss = { showTargetPicker = false },
+            onSelectTarget = viewModel::setSinglePartitionTarget
+        )
+    }
+
+    if (showImageFilePicker) {
+        UniversalFilePickerDialog(
+            title = "Select Partition Image",
+            subtitle = "Pick boot.img, init_boot.img, recovery.img, vbmeta.img, or super.img",
+            filter = UniversalPickerFilter.IMAGE_OR_FILE,
+            onDismiss = { showImageFilePicker = false },
+            onFilePicked = { file -> viewModel.setSingleSelectedFile(Uri.fromFile(file)) },
+            onFallbackSafDocument = { safImagePicker.launch(arrayOf("*/*")) }
+        )
+    }
+
+    if (showZipFilePicker) {
+        UniversalFilePickerDialog(
+            title = "Select ROM ZIP to Inspect",
+            subtitle = "Choose a ROM archive containing payload.bin or fastboot .img files",
+            filter = UniversalPickerFilter.ZIP_ARCHIVE,
+            onDismiss = { showZipFilePicker = false },
+            onFilePicked = { file -> viewModel.inspectZipFileForSingleExtract(file) },
+            onFallbackSafDocument = { safZipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+        )
+    }
+
+    if (showZipExtractDialog) {
+        ZipPartitionExtractorDialog(
+            archiveName = inspectedZipName,
+            isInspecting = isInspectingZip,
+            partitions = inspectedPartitions,
+            errorMessage = zipError,
+            outputFolderLabel = selectiveFolderLabel,
+            isCustomOutputFolder = selectiveTreeUri != null,
+            formatBytes = viewModel::formatBytes,
+            onDismiss = viewModel::dismissZipPartitionExtractDialog,
+            onChooseOutputFolder = { safOutputTreePicker.launch(null) },
+            onResetOutputFolder = { viewModel.setSelectiveOutputTreeUri(null) },
+            onExtractSelected = viewModel::startSelectiveZipExtraction
+        )
+    }
+
+    if (showCriticalConfirm) {
+        DestructiveConfirmDialog(
+            title = "Critical Partition Warning ($partitionName)",
+            message = "Flashing a wrong or mismatched image to '$partitionName' can prevent your device from booting to Fastboot.",
+            confirmLabel = "Confirm Flash $partitionName",
+            requireAcknowledgeCheck = true,
+            onDismiss = { showCriticalConfirm = false },
+            onConfirm = viewModel::flashSinglePartition
+        )
+    }
+}

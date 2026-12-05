@@ -19,7 +19,11 @@ data class ConnectedDevice(
     val boardVersion: String = "",
     val socId: String = "",
     val tokenAvailable: Boolean = false,
-    val rawToken: String = ""
+    val rawToken: String = "",
+    val isUserspace: Boolean = false,
+    val slotCount: Int = 0,
+    val currentSlot: String = "",
+    val maxDownloadSize: Long = 0L
 )
 
 enum class DataCenterRegion(val displayName: String, val code: String, val host: String) {
@@ -123,11 +127,23 @@ enum class RomPackageType(val label: String) {
 }
 
 sealed class FastbootAction {
-    data class Flash(val partition: String, val imageFileName: String, val sizeBytes: Long = 0L) : FastbootAction()
+    data class Flash(
+        val partition: String,
+        val imageFileName: String,
+        val sizeBytes: Long = 0L,
+        val disableVerity: Boolean = false,
+        val disableVerification: Boolean = false
+    ) : FastbootAction()
     data class Erase(val partition: String) : FastbootAction()
     data class SetActiveSlot(val slot: String) : FastbootAction()
     data class OemCommand(val command: String) : FastbootAction()
     data class RebootTarget(val target: String) : FastbootAction()
+    data class DeleteLogical(val partition: String) : FastbootAction()
+    data class CreateLogical(val partition: String, val sizeBytes: Long) : FastbootAction()
+    data class ResizeLogical(val partition: String, val sizeBytes: Long) : FastbootAction()
+    data class WipeSuper(val imageFileName: String, val sizeBytes: Long = 0L) : FastbootAction()
+    data object SnapshotCancel : FastbootAction()
+    data class SkippedNotice(val reason: String) : FastbootAction()
 
     fun summaryLabel(): String = when (this) {
         is Flash -> "flash $partition <- ${imageFileName.substringAfterLast('/')}"
@@ -135,6 +151,12 @@ sealed class FastbootAction {
         is SetActiveSlot -> "set_active $slot"
         is OemCommand -> "oem $command"
         is RebootTarget -> if (target.isBlank()) "reboot" else "reboot-$target"
+        is DeleteLogical -> "delete-logical $partition"
+        is CreateLogical -> "create-logical $partition ($sizeBytes)"
+        is ResizeLogical -> "resize-logical $partition ($sizeBytes)"
+        is WipeSuper -> "wipe-super <- ${imageFileName.substringAfterLast('/')}"
+        SnapshotCancel -> "snapshot-update cancel"
+        is SkippedNotice -> "warning: $reason"
     }
 }
 
