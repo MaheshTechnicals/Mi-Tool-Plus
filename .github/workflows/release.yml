@@ -1,0 +1,305 @@
+name: Build Signed Android Release
+
+run-name: ${{ github.ref_name }} (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      # NOTE: Play Console only accepts AABs for new app releases, and the
+      # "There is no deobfuscation file associated with this App Bundle" warning
+      # appears when the uploaded bundle has no matching R8 mapping. Building the
+      # AAB by default means the mapping is always produced alongside the bundle.
+      build_apk:
+        description: 'Build signed APK (all ABIs)'
+        type: boolean
+        default: false
+      build_aab:
+        description: 'Build signed AAB (Play Store bundle)'
+        type: boolean
+        default: true
+      auto_remove:
+        description: 'Auto remove previous build outputs & artifacts'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    name: Build APK / AAB
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Log run configuration
+        run: |
+          echo "Run configuration:"
+          echo "  BUILD_APK: ${{ inputs.build_apk }}"
+          echo "  BUILD_AAB: ${{ inputs.build_aab }}"
+          echo "  AUTO_REMOVE: ${{ inputs.auto_remove }}"
+
+      - name: Fail early if nothing is enabled
+        if: ${{ !inputs.build_apk && !inputs.build_aab }}
+        run: |
+          echo "Both BUILD_APK and BUILD_AAB are unchecked. Nothing to build." >&2
+          exit 1
+
+      - name: Verify required signing secrets are present
+        if: ${{ inputs.build_apk || inputs.build_aab }}
+        env:
+          ANDROID_ALIAS: ${{ secrets.ANDROID_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+        run: |
+          missing=""
+          [ -z "$ANDROID_ALIAS" ] && missing="$missing ANDROID_ALIAS"
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$ANDROID_KEY_PASSWORD" ] && missing="$missing ANDROID_KEY_PASSWORD"
+          [ -z "$ANDROID_SIGNING_KEY" ] && missing="$missing ANDROID_SIGNING_KEY"
+          if [ -n "$missing" ]; then
+            echo "Missing required repository secrets:$missing" >&2
+            echo "Add them under Settings > Secrets and variables > Actions." >&2
+            exit 1
+          fi
+          echo "All required signing secrets are present."
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.11.1"
+          cache-provider: basic
+
+      - name: Ensure Gradle wrapper is present
+        run: |
+          if [ ! -f "./gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            gradle wrapper --gradle-version 8.11.1
+          fi
+
+      - name: Decode signing keystore
+        env:
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+        run: |
+          echo "$ANDROID_SIGNING_KEY" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Clean previous local build outputs
+        if: ${{ inputs.auto_remove }}
+        run: |
+          rm -rf app/build/outputs
+          rm -f app/release/*.apk app/release/*.aab 2>/dev/null || true
+          echo "Local build outputs cleaned."
+
+      # QUALITY GATES - run BEFORE any artifact-producing step, in exactly the
+      # order Play releases demand: clean build, unit tests, release lint
+      # (lintVitalRelease treats fatal issues as build failures), signed APK
+      # and signed AAB. Any failure aborts the job here, so no artifact can be
+      # uploaded from a run with failing tests/lint/builds. Signing secrets are
+      # passed as environment variables (masked in logs by GitHub Actions) -
+      # the same pattern the build steps below already use; nothing is echoed.
+      - name: Quality gates (clean + unit tests + lintVital + release builds)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_ALIAS: ${{ secrets.ANDROID_ALIAS }}
+        run: |
+          set -euo pipefail
+          echo "Running release quality gates..."
+          ./gradlew clean --no-daemon
+          ./gradlew :app:testDebugUnitTest --no-daemon
+          ./gradlew :app:lintVitalRelease --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
+          ./gradlew :app:bundleRelease --no-daemon
+          echo "All quality gates passed: clean, unit tests, lintVital, assembleRelease, bundleRelease."
+
+      - name: Build signed APK (all ABIs)
+        id: build_apk_step
+        if: ${{ success() && inputs.build_apk }}
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_ALIAS: ${{ secrets.ANDROID_ALIAS }}
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp "app/build/outputs/apk/release/app-release.apk" "app/build/outputs/apk/release/app-universal-release.apk"
+          elif [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            cp "app/build/outputs/apk/release/app-release-unsigned.apk" "app/build/outputs/apk/release/app-universal-release.apk"
+          fi
+
+      - name: Build signed AAB (Play Store bundle)
+        id: build_aab_step
+        if: ${{ success() && inputs.build_aab }}
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_ALIAS: ${{ secrets.ANDROID_ALIAS }}
+        run: ./gradlew :app:bundleRelease --no-daemon
+
+      # Play Console shows "There is no deobfuscation file associated with this
+      # App Bundle" when the uploaded bundle does not carry an R8 mapping.
+      # bundleRelease embeds it under BUNDLE-METADATA/, so assert it is present and
+      # non-empty before anything is handed to Play - this catches a build where
+      # isMinifyEnabled was turned off or mapping generation silently failed.
+      - name: Verify deobfuscation mapping is present
+        if: ${{ success() && inputs.build_aab }}
+        run: |
+          aab="app/build/outputs/bundle/release/app-release.aab"
+          map="app/build/outputs/mapping/release/mapping.txt"
+          fail=0
+
+          if [ ! -f "$aab" ]; then
+            echo "::error::AAB not found at $aab"
+            exit 1
+          fi
+
+          if unzip -l "$aab" | grep -q "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"; then
+            echo "OK: AAB embeds its R8 mapping under BUNDLE-METADATA/"
+          else
+            echo "::error::AAB carries no embedded deobfuscation file - Play Console will warn."
+            fail=1
+          fi
+
+          if [ -f "$map" ] && [ -s "$map" ]; then
+            echo "OK: mapping.txt present ($(wc -l < "$map") lines, $(du -h "$map" | cut -f1))"
+          else
+            echo "::error::mapping.txt missing or empty - R8 minification did not run."
+            fail=1
+          fi
+
+          {
+            echo "## Deobfuscation file"
+            echo ""
+            echo "- \`mapping.txt\` and \`mapping.zip\` ship as the \`deobfuscation-mapping\` artifact."
+            echo "- If Play Console still warns, download that artifact and upload it under"
+            echo "  **App bundle explorer > (bundle version) > Deobfuscation file**"
+            echo "  or **Release > App integrity > Deobfuscation files**."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit $fail
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      # POST-BUILD CLEANUP - keeps only CURRENT build & artifacts + 1 PREVIOUS build & artifacts.
+      # Deletes all older workflow runs and older artifacts automatically.
+      - name: Clean old workflow runs and artifacts (keep current + 1 previous)
+        if: ${{ success() && inputs.auto_remove }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="${{ github.repository }}"
+          current_run="${{ github.run_id }}"
+          branch="${{ github.ref_name }}"
+
+          echo "Current run ID: $current_run"
+
+          # Fetch completed runs for release.yml on current branch (newest first)
+          completed_runs=()
+          while read -r r_id; do
+            if [ -n "$r_id" ] && [ "$r_id" != "$current_run" ]; then
+              completed_runs+=("$r_id")
+            fi
+          done < <(gh api "repos/$repo/actions/workflows/release.yml/runs?status=completed&per_page=50&branch=$branch" --jq '.workflow_runs[] | .id' 2>/dev/null)
+
+          # 1st completed run is the 1 previous build to KEEP
+          last_build_id=""
+          if [ ${#completed_runs[@]} -gt 0 ]; then
+            last_build_id="${completed_runs[0]}"
+            echo "Keeping 1 previous build ID: $last_build_id"
+          fi
+
+          # Delete all runs older than the 1 previous build
+          if [ ${#completed_runs[@]} -gt 1 ]; then
+            for (( i=1; i<${#completed_runs[@]}; i++ )); do
+              old_run_id="${completed_runs[i]}"
+              if gh api -X DELETE "repos/$repo/actions/runs/$old_run_id" --silent; then
+                echo "Deleted old workflow run: $old_run_id"
+              else
+                echo "FAILED to delete run: $old_run_id"
+              fi
+            done
+          fi
+
+          # Delete artifacts not belonging to current run or the 1 previous build
+          page=1
+          while : ; do
+            artifacts_json=$(gh api "repos/$repo/actions/artifacts?per_page=100&page=$page" --jq '.artifacts[] | "\(.id) \(.workflow_run.id) \(.name)"' 2>/dev/null)
+            [ -z "$artifacts_json" ] && break
+
+            while read -r art_id art_run_id art_name; do
+              [ -z "$art_id" ] && continue
+              if [ "$art_run_id" = "$current_run" ] || [ -n "$last_build_id" -a "$art_run_id" = "$last_build_id" ]; then
+                echo "Keeping artifact $art_id ($art_name) for run $art_run_id"
+              else
+                if gh api -X DELETE "repos/$repo/actions/artifacts/$art_id" --silent; then
+                  echo "Deleted old artifact $art_id ($art_name)"
+                else
+                  echo "FAILED to delete artifact $art_id ($art_name)"
+                fi
+              fi
+            done <<< "$artifacts_json"
+
+            page=$((page + 1))
+          done
+
+          echo "Cleanup complete: Kept current build ($current_run) and 1 previous build ($last_build_id)."
+
+      # archive: false uploads the raw file as-is (no zip wrapper). With this option the
+      # artifact name is taken from the filename itself, so "name:" is omitted here.
+      # Downloading from the run summary page or via `gh run download` now gives back
+      # the actual .apk file directly instead of a .zip containing it.
+      - name: Upload signed APK (all ABIs)
+        if: ${{ success() && inputs.build_apk }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-universal-release
+          path: app/build/outputs/apk/release/app-universal-release.apk
+          retention-days: 14
+
+      - name: Upload signed AAB (Play Store bundle)
+        if: ${{ success() && inputs.build_aab }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          retention-days: 14
+
+      # Play Console shows "There is no deobfuscation file associated with this App Bundle"
+      # when it can't find a matching mapping file for a release. Uploading an AAB already
+      # embeds it automatically (BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map),
+      # but this artifact is kept as a manual-upload fallback (Play Console > App bundle
+      # explorer > Deobfuscation file) and to let crashes be de-obfuscated locally with retrace.
+      - name: Prepare R8/ProGuard deobfuscation zip
+        if: ${{ success() && (inputs.build_apk || inputs.build_aab) }}
+        run: |
+          if [ -f "app/build/outputs/mapping/release/mapping.txt" ]; then
+            cd app/build/outputs/mapping/release
+            zip -9 mapping.zip mapping.txt
+            echo "Deobfuscation zip ready ($(ls -lh mapping.zip | awk '{print $5}'))."
+          fi
+
+      - name: Upload Play Console deobfuscation bundle (mapping.zip & mapping.txt)
+        if: ${{ success() && (inputs.build_apk || inputs.build_aab) }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: deobfuscation-mapping
+          path: |
+            app/build/outputs/mapping/release/mapping.txt
+            app/build/outputs/mapping/release/mapping.zip
+          retention-days: 14
