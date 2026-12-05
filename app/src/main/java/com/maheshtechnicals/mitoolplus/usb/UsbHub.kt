@@ -280,19 +280,23 @@ object UsbHub {
         FastbootMode.RECONNECTING, FastbootMode.DISCONNECTED -> ConnectionMode.DISCONNECTED
     }
 
+    /**
+     * Builds the bootloader token from `oem get_token` / `getvar token` output.
+     * Matches the reference MiUnlockTool: only lines carrying a `token:` key are used, and when the
+     * bootloader splits the token over several INFO lines (e.g. MTK devices) they are concatenated.
+     * Unrelated INFO chatter such as "(bootloader) ..." lines is ignored.
+     */
     fun normalizeTokenLines(infoMessages: List<String>, payload: String): String {
-        val cleanedInfo = infoMessages.mapNotNull { line ->
-            val stripped = line
-                .replaceFirst(Regex("^token:\\s*", RegexOption.IGNORE_CASE), "")
-                .trim()
-            stripped.takeIf { it.isNotEmpty() }
-        }.joinToString("")
+        val keyed = Regex("token:\\s*", RegexOption.IGNORE_CASE)
+        val all = infoMessages + payload
+        val keyedParts = all.mapNotNull { line ->
+            val m = keyed.find(line) ?: return@mapNotNull null
+            line.substring(m.range.last + 1).trim().takeIf { it.isNotEmpty() }
+        }
+        if (keyedParts.isNotEmpty()) return keyedParts.joinToString("").trim()
 
-        val cleanedPayload = payload
-            .replaceFirst(Regex("^token:\\s*", RegexOption.IGNORE_CASE), "")
-            .trim()
-
-        return (cleanedInfo + cleanedPayload).trim()
+        // No explicit `token:` key (plain OKAY payload from getvar:token): use the raw value(s).
+        return all.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("").trim()
     }
 
     fun hexToBytes(hex: String): ByteArray {

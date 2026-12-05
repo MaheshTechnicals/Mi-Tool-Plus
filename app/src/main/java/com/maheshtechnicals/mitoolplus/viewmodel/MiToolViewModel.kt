@@ -617,10 +617,12 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     baseUrl = baseUrl,
                     session = session,
                     product = product,
-                    deviceName = currentDevice.usbDeviceName,
+                    // Reference MiUnlockTool sends blank deviceInfo extras; sending USB descriptor strings
+                    // or board ids that the server doesn't expect can trigger 10000 / 20039 rejections.
+                    deviceName = "",
                     deviceToken = deviceToken,
-                    boardVersion = currentDevice.boardVersion,
-                    socId = currentDevice.socId,
+                    boardVersion = "",
+                    socId = "",
                     nonce = nonce2
                 ).getOrElse { err ->
                     val msg = err.message ?: "Unlock server request failed"
