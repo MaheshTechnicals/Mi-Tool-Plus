@@ -10,6 +10,7 @@ import java.net.URL
 data class CommunityApiResponse(
     val success: Boolean,
     val approved: Boolean,
+    val tokenExpired: Boolean = false,
     val title: String,
     val detail: String
 )
@@ -24,11 +25,27 @@ class XiaomiCommunityClient {
         private const val BASE_URL = "https://sgp-api.buy.mi.com/bbs/api/global"
         private const val STATE_ENDPOINT = "$BASE_URL/user/bl-switch/state"
         private const val APPLY_ENDPOINT = "$BASE_URL/apply/bl-auth"
-        private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Xiaomi) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"
+        private const val VERSION_CODE = "500411"
+        private const val VERSION_NAME = "5.4.11"
+        private const val USER_AGENT = "okhttp/4.12.0"
     }
 
-    suspend fun checkAndApply(rawToken: String): CommunityApiResponse = withContext(Dispatchers.IO) {
-        val cookieHeader = buildCookieHeader(rawToken)
+    suspend fun checkAndApply(
+        rawToken: String,
+        deviceId: String = XiaomiCookieParser.generateDeviceId()
+    ): CommunityApiResponse = withContext(Dispatchers.IO) {
+        val cleanToken = XiaomiCookieParser.extractTokenFromInput(rawToken)
+        if (cleanToken.isBlank()) {
+            return@withContext CommunityApiResponse(
+                success = false,
+                approved = false,
+                tokenExpired = true,
+                title = "Invalid Token Format",
+                detail = "Sign in via Xiaomi WebView or paste a valid new_bbs_serviceToken."
+            )
+        }
+
+        val cookieHeader = buildCookieHeader(cleanToken, deviceId)
         val stateResult = runCatching { requestJson("GET", STATE_ENDPOINT, cookieHeader, null) }
         val stateJson = stateResult.getOrElse { err ->
             return@withContext CommunityApiResponse(
@@ -44,8 +61,9 @@ class XiaomiCommunityClient {
             return@withContext CommunityApiResponse(
                 success = false,
                 approved = false,
+                tokenExpired = true,
                 title = "Cookie Expired or Invalid",
-                detail = "Xiaomi returned code 100004. Paste a fresh new_bbs_serviceToken cookie."
+                detail = "Xiaomi returned code 100004. Sign in again via Xiaomi WebView to refresh your token."
             )
         }
         if (stateCode != 0) {
@@ -63,7 +81,7 @@ class XiaomiCommunityClient {
         val buttonState = data?.optInt("button_state", 0) ?: 0
         val deadline = data?.optString("deadline_format", "").orEmpty()
 
-        if (isPass == 4) {
+        if (isPass == 1) {
             return@withContext CommunityApiResponse(
                 success = true,
                 approved = true,
@@ -72,16 +90,25 @@ class XiaomiCommunityClient {
             )
         }
 
-        if (buttonState == 2 || buttonState == 3) {
+        if (isPass == 4 && buttonState == 2) {
             return@withContext CommunityApiResponse(
                 success = false,
                 approved = false,
-                title = "Account Not Eligible Yet",
-                detail = if (deadline.isNotBlank()) "Cooldown or quota wait until $deadline." else "Xiaomi Community reported button_state=$buttonState."
+                title = "Account Blocked / Cooldown",
+                detail = if (deadline.isNotBlank()) "Blocked until $deadline." else "Account is currently in cooldown."
             )
         }
 
-        // Submit unlock permission application
+        if (isPass == 4 && buttonState == 3) {
+            return@withContext CommunityApiResponse(
+                success = false,
+                approved = false,
+                title = "Account Too New (<30 Days)",
+                detail = "Xiaomi Community requires your account to be active for at least 30 days."
+            )
+        }
+
+        // buttonState == 1 (or other eligible states): submit unlock permission application
         val applyResult = runCatching {
             requestJson("POST", APPLY_ENDPOINT, cookieHeader, """{"is_retry":true}""")
         }
@@ -95,8 +122,28 @@ class XiaomiCommunityClient {
         }
 
         val applyCode = applyJson.optInt("code", -1)
-        if (applyCode != 0) {
-            return@withContext CommunityApiResponse(
+        when (applyCode) {
+            100004 -> return@withContext CommunityApiResponse(
+                success = false,
+                approved = false,
+                tokenExpired = true,
+                title = "Session Token Expired",
+                detail = "Xiaomi returned code 100004. Sign in via WebView again to refresh token."
+            )
+            100001 -> return@withContext CommunityApiResponse(
+                success = false,
+                approved = false,
+                title = "Request Rejected (Code 100001)",
+                detail = "Application rejected by Xiaomi Community."
+            )
+            100003 -> return@withContext CommunityApiResponse(
+                success = false,
+                approved = false,
+                title = "Status Pending / Recheck",
+                detail = "Server returned code 100003. Check eligibility status again."
+            )
+            0 -> Unit
+            else -> return@withContext CommunityApiResponse(
                 success = false,
                 approved = false,
                 title = "Apply Rejected (Code $applyCode)",
@@ -138,10 +185,8 @@ class XiaomiCommunityClient {
         }
     }
 
-    private fun buildCookieHeader(rawToken: String): String {
-        val trimmed = rawToken.trim()
-        return if (trimmed.contains("=")) trimmed
-        else "new_bbs_serviceToken=$trimmed; popRunToken=$trimmed"
+    private fun buildCookieHeader(token: String, deviceId: String): String {
+        return "new_bbs_serviceToken=$token;versionCode=$VERSION_CODE;versionName=$VERSION_NAME;deviceId=$deviceId;"
     }
 
     private fun requestJson(
@@ -157,6 +202,7 @@ class XiaomiCommunityClient {
             setRequestProperty("Cookie", cookieHeader)
             setRequestProperty("User-Agent", USER_AGENT)
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("Connection", "keep-alive")
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")

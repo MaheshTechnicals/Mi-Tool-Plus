@@ -1,11 +1,13 @@
 package com.miforge.mitool.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -31,6 +33,7 @@ fun DashboardScreen(
     onScanUsb: () -> Unit,
     onRebootSystem: () -> Unit,
     onRebootFastboot: () -> Unit,
+    onOpenWebLogin: () -> Unit,
     onOpenUnlock: () -> Unit,
     onOpenFlash: () -> Unit,
     onOpenAssistant: () -> Unit,
@@ -66,7 +69,7 @@ fun DashboardScreen(
             Surface(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .clickable(onClick = onOpenUnlock),
+                    .clickable(onClick = { if (account.isSignedIn) onOpenUnlock() else onOpenWebLogin() }),
                 shape = RoundedCornerShape(50),
                 color = MaterialTheme.colorScheme.surfaceVariant
             ) {
@@ -78,11 +81,11 @@ fun DashboardScreen(
                     Icon(
                         imageVector = Icons.Rounded.AccountCircle,
                         contentDescription = null,
-                        tint = if (account.isSignedIn) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (account.isSignedIn) StatusSuccess else MiOrange,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = if (account.isSignedIn) account.displayName.take(12) else "Not Signed In",
+                        text = if (account.isSignedIn) account.displayName.take(14) else "Sign In",
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -96,6 +99,42 @@ fun DashboardScreen(
             onRebootSystem = onRebootSystem,
             onRebootFastboot = onRebootFastboot
         )
+
+        if (!account.isSignedIn) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onOpenWebLogin),
+                shape = RoundedCornerShape(20.dp),
+                color = MiOrange.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MiOrange.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Login,
+                        contentDescription = null,
+                        tint = MiOrange
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sign in with Xiaomi Account",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "One-time WebView login auto-links unlock permission token across MiTool",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MiOrange)
+                }
+            }
+        }
 
         // Core Tools Bento Grid
         SectionHeader(

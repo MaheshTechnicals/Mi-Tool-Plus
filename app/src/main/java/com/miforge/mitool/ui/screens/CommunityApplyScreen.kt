@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.ScheduleSend
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.miforge.mitool.core.FormatUtils
 import com.miforge.mitool.data.model.CommunityApplyState
+import com.miforge.mitool.data.model.MiAccountSession
 import com.miforge.mitool.ui.components.SectionHeader
 import com.miforge.mitool.ui.theme.MiOrange
 import com.miforge.mitool.ui.theme.StatusSuccess
@@ -29,6 +31,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun CommunityApplyScreen(
     state: CommunityApplyState,
+    account: MiAccountSession,
+    onOpenWebLogin: () -> Unit,
     onCookieChange: (String) -> Unit,
     onAutoSubmitChange: (Boolean) -> Unit,
     onOffsetChange: (Int) -> Unit,
@@ -108,6 +112,19 @@ fun CommunityApplyScreen(
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                OutlinedButton(
+                    onClick = onOpenWebLogin,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (account.hasCommunityToken) "Re-Sign In via Xiaomi WebView (Refresh Token)"
+                        else "Sign in via Xiaomi WebView (Auto-Token)"
+                    )
+                }
+
                 OutlinedTextField(
                     value = state.cookieToken,
                     onValueChange = onCookieChange,

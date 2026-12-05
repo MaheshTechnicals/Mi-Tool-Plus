@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import com.miforge.mitool.core.XiaomiCookieParser
 import com.miforge.mitool.data.model.ConnectedDevice
 import com.miforge.mitool.data.model.ConnectionMode
 import com.miforge.mitool.data.model.DataCenterRegion
@@ -33,6 +34,7 @@ fun UnlockScreen(
     device: ConnectedDevice,
     account: MiAccountSession,
     state: UnlockStepState,
+    onOpenWebLogin: () -> Unit,
     onSignIn: (String, DataCenterRegion) -> Unit,
     onSignOut: () -> Unit,
     onScanUsb: () -> Unit,
@@ -42,6 +44,7 @@ fun UnlockScreen(
     var accountInput by remember { mutableStateOf(account.userId) }
     var selectedRegion by remember { mutableStateOf(account.region) }
     var regionDropdownExpanded by remember { mutableStateOf(false) }
+    var showManualEntry by remember { mutableStateOf(false) }
     var showConfirmUnlockDialog by remember { mutableStateOf(false) }
 
     val clipboardManager = LocalClipboardManager.current
@@ -100,70 +103,108 @@ fun UnlockScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(account.displayName, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Data Center: ${account.region.displayName}",
+                                "Data Center: ${account.region.displayName} • ${account.verificationMethod}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (account.hasCommunityToken) {
+                                Text(
+                                    "Unlock Token Linked (${XiaomiCookieParser.maskTokenPreview(account.communityToken)})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StatusSuccess
+                                )
+                            }
                         }
                         TextButton(onClick = onSignOut) {
                             Text("Sign Out")
                         }
                     }
-                } else {
-                    OutlinedTextField(
-                        value = accountInput,
-                        onValueChange = { accountInput = it },
-                        label = { Text("Mi Account ID, Email, or Phone") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    ExposedDropdownMenuBox(
-                        expanded = regionDropdownExpanded,
-                        onExpandedChange = { regionDropdownExpanded = !regionDropdownExpanded }
-                    ) {
-                        OutlinedTextField(
-                            value = selectedRegion.displayName,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Data Center Zone") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(regionDropdownExpanded) },
-                            modifier = Modifier
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                .fillMaxWidth(),
+                    if (!account.hasCommunityToken) {
+                        OutlinedButton(
+                            onClick = onOpenWebLogin,
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp)
-                        )
-                        ExposedDropdownMenu(
-                            expanded = regionDropdownExpanded,
-                            onDismissRequest = { regionDropdownExpanded = false }
                         ) {
-                            DataCenterRegion.entries.forEach { region ->
-                                DropdownMenuItem(
-                                    text = { Text("${region.displayName} (${region.host})") },
-                                    onClick = {
-                                        selectedRegion = region
-                                        regionDropdownExpanded = false
-                                    }
-                                )
-                            }
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Link Xiaomi WebView Token")
                         }
                     }
-
+                } else {
                     Button(
-                        onClick = {
-                            keyboardController?.hide()
-                            onSignIn(accountInput, selectedRegion)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                        onClick = onOpenWebLogin,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Save Account Session")
+                        Text("Sign in with Xiaomi Account (WebView)")
+                    }
+
+                    TextButton(
+                        onClick = { showManualEntry = !showManualEntry },
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(if (showManualEntry) "Hide Manual Account ID" else "Or Enter Account ID Manually")
+                    }
+
+                    if (showManualEntry) {
+                        OutlinedTextField(
+                            value = accountInput,
+                            onValueChange = { accountInput = it },
+                            label = { Text("Mi Account ID, Email, or Phone") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+
+                        ExposedDropdownMenuBox(
+                            expanded = regionDropdownExpanded,
+                            onExpandedChange = { regionDropdownExpanded = !regionDropdownExpanded }
+                        ) {
+                            OutlinedTextField(
+                                value = selectedRegion.displayName,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Data Center Zone") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(regionDropdownExpanded) },
+                                modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            ExposedDropdownMenu(
+                                expanded = regionDropdownExpanded,
+                                onDismissRequest = { regionDropdownExpanded = false }
+                            ) {
+                                DataCenterRegion.entries.forEach { region ->
+                                    DropdownMenuItem(
+                                        text = { Text("${region.displayName} (${region.host})") },
+                                        onClick = {
+                                            selectedRegion = region
+                                            regionDropdownExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                keyboardController?.hide()
+                                onSignIn(accountInput, selectedRegion)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Save Manual Account Session")
+                        }
                     }
                 }
             }

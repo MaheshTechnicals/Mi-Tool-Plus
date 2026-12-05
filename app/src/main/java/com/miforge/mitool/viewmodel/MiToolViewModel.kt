@@ -3,6 +3,7 @@ package com.miforge.mitool.viewmodel
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.miforge.mitool.core.FormatUtils
@@ -11,6 +12,7 @@ import com.miforge.mitool.core.RemoteZipExtractor
 import com.miforge.mitool.core.TgzInspectionResult
 import com.miforge.mitool.core.TgzRomParser
 import com.miforge.mitool.core.XiaomiCommunityClient
+import com.miforge.mitool.core.XiaomiCookieParser
 import com.miforge.mitool.data.model.AssistantTaskState
 import com.miforge.mitool.data.model.CommunityApplyState
 import com.miforge.mitool.data.model.ConnectedDevice
@@ -74,12 +76,15 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private var sideloadJob: Job? = null
     private var communityArmJob: Job? = null
 
+    private var currentDeviceId: String = ""
+
     init {
         usbManager.register()
         viewModelScope.launch {
             val saved = settingsRepo.settingsFlow.first()
+            currentDeviceId = saved.deviceId.ifBlank { settingsRepo.ensureDeviceId() }
             _themeMode.value = saved.themeMode
-            _account.value = saved.account
+            _account.value = saved.account.copy(deviceId = currentDeviceId)
             if (saved.account.isSignedIn) {
                 _unlockState.update {
                     it.copy(
@@ -92,7 +97,13 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     cookieToken = saved.communityToken,
                     autoSubmitAtMidnightCst = saved.communityAutoSubmit,
-                    offsetMillis = saved.communityOffsetMillis
+                    offsetMillis = saved.communityOffsetMillis,
+                    lastResultTitle = if (saved.communityToken.isNotBlank()) "Xiaomi Token Linked" else it.lastResultTitle,
+                    lastResultDetail = if (saved.communityToken.isNotBlank()) {
+                        "Community unlock token ready (${XiaomiCookieParser.maskTokenPreview(saved.communityToken)})."
+                    } else {
+                        it.lastResultDetail
+                    }
                 )
             }
         }
@@ -143,17 +154,59 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Account & Mi Unlock ----
 
+    fun completeWebViewLogin(userId: String?, serviceToken: String) {
+        val cleanToken = serviceToken.trim()
+        if (cleanToken.isBlank()) return
+        val resolvedName = userId?.takeIf { it.isNotBlank() } ?: "Xiaomi Account"
+        val region = _account.value.region
+
+        _account.value = MiAccountSession(
+            isSignedIn = true,
+            userId = resolvedName,
+            displayName = resolvedName,
+            region = region,
+            verificationMethod = "Xiaomi WebView",
+            communityToken = cleanToken,
+            deviceId = currentDeviceId
+        )
+        _unlockState.update {
+            it.copy(
+                currentStep = 1,
+                statusMessage = "Signed in via Xiaomi WebView (${region.displayName}). Connect your phone in Fastboot mode.",
+                errorMessage = null
+            )
+        }
+        _communityState.update {
+            it.copy(
+                cookieToken = cleanToken,
+                errorMessage = null,
+                lastResultTitle = "Xiaomi Account Connected",
+                lastResultDetail = "Unlock token auto-captured (${XiaomiCookieParser.maskTokenPreview(cleanToken)}). Ready to check status or arm 00:00 CST."
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.saveAccountSession(
+                userId = resolvedName,
+                region = region,
+                method = "Xiaomi WebView",
+                communityToken = cleanToken
+            )
+        }
+        _snackbarMessage.value = "Xiaomi Account signed in & unlock token linked!"
+    }
+
     fun signInMiAccount(userId: String, region: DataCenterRegion) {
         val trimmed = userId.trim()
         if (trimmed.isBlank()) {
             _snackbarMessage.value = "Enter your Mi Account ID, Email, or Phone"
             return
         }
-        _account.value = MiAccountSession(
+        _account.value = _account.value.copy(
             isSignedIn = true,
             userId = trimmed,
             displayName = trimmed,
-            region = region
+            region = region,
+            verificationMethod = "Manual ID"
         )
         _unlockState.update {
             it.copy(
@@ -162,15 +215,32 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 errorMessage = null
             )
         }
-        viewModelScope.launch { settingsRepo.saveAccountSession(trimmed, region) }
+        viewModelScope.launch { settingsRepo.saveAccountSession(trimmed, region, method = "Manual ID") }
         _snackbarMessage.value = "Mi Account session saved for ${region.displayName}"
     }
 
     fun signOutMiAccount() {
-        _account.value = MiAccountSession()
+        cancelArmedAutoSubmit()
+        _account.value = MiAccountSession(deviceId = currentDeviceId)
         _unlockState.value = UnlockStepState()
+        _communityState.update {
+            it.copy(
+                cookieToken = "",
+                isApproved = false,
+                isArmed = false,
+                armedCountdown = "",
+                lastResultTitle = "No request submitted yet",
+                lastResultDetail = "Quota resets daily at 00:00 Beijing Time (UTC+8)"
+            )
+        }
+        runCatching {
+            CookieManager.getInstance().apply {
+                removeAllCookies(null)
+                flush()
+            }
+        }
         viewModelScope.launch { settingsRepo.clearAccountSession() }
-        _snackbarMessage.value = "Signed out of Mi Account"
+        _snackbarMessage.value = "Signed out of Xiaomi Account"
     }
 
     fun updateRegion(region: DataCenterRegion) {
@@ -540,10 +610,11 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Mi Community Apply ----
 
     fun updateCommunityCookie(token: String) {
-        _communityState.update { it.copy(cookieToken = token, errorMessage = null) }
+        val normalized = XiaomiCookieParser.extractServiceTokenFromCookies(token) ?: token
+        _communityState.update { it.copy(cookieToken = normalized, errorMessage = null) }
         val state = _communityState.value
         viewModelScope.launch {
-            settingsRepo.saveCommunityConfig(token, state.autoSubmitAtMidnightCst, state.offsetMillis)
+            settingsRepo.saveCommunityConfig(normalized, state.autoSubmitAtMidnightCst, state.offsetMillis)
         }
     }
 
@@ -579,7 +650,10 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     lastResultDetail = "Checking bootloader switch status & applying at sgp-api.buy.mi.com..."
                 )
             }
-            val resp = communityClient.checkAndApply(token)
+            val resp = communityClient.checkAndApply(
+                rawToken = token,
+                deviceId = currentDeviceId.ifBlank { XiaomiCookieParser.generateDeviceId() }
+            )
             _communityState.update {
                 it.copy(
                     isSubmitting = false,
@@ -624,7 +698,10 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 _communityState.update {
                     it.copy(isArmed = false, armedCountdown = "", isSubmitting = true)
                 }
-                val resp = communityClient.checkAndApply(token)
+                val resp = communityClient.checkAndApply(
+                    rawToken = token,
+                    deviceId = currentDeviceId.ifBlank { XiaomiCookieParser.generateDeviceId() }
+                )
                 _communityState.update {
                     it.copy(
                         isSubmitting = false,

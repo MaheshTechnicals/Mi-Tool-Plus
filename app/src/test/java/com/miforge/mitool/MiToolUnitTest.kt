@@ -4,6 +4,7 @@ import com.miforge.mitool.core.FormatUtils
 import com.miforge.mitool.core.RecoveryRomInspector
 import com.miforge.mitool.core.RemoteZipExtractor
 import com.miforge.mitool.core.TgzRomParser
+import com.miforge.mitool.core.XiaomiCookieParser
 import com.miforge.mitool.data.model.DataCenterRegion
 import com.miforge.mitool.data.model.FlashMode
 import org.junit.Assert.assertEquals
@@ -121,6 +122,20 @@ class MiToolUnitTest {
         assertEquals(2, entries.size)
         assertEquals("images/boot.img", entries[0].fileName)
         assertEquals("images/vbmeta.img", entries[1].fileName)
+    }
+
+    @Test
+    fun xiaomiCookieParser_extractsTokenAndUserIdStrictly() {
+        val validCookie = "userId=198273645; new_bbs_serviceToken=AbCdEf1234567890XYZ_token; path=/"
+        val auth = XiaomiCookieParser.extractAuthFromCookies(validCookie)
+        assertEquals("198273645", auth?.userId)
+        assertEquals("AbCdEf1234567890XYZ_token", auth?.serviceToken)
+
+        assertEquals(null, XiaomiCookieParser.extractServiceTokenFromCookies("new_bbs_serviceToken=deleted;"))
+        assertEquals(null, XiaomiCookieParser.extractServiceTokenFromCookies("new_bbs_serviceToken=short;"))
+        assertTrue(XiaomiCookieParser.isAllowedXiaomiHost("account.xiaomi.com"))
+        assertTrue(XiaomiCookieParser.isAllowedXiaomiHost("sgp-api.buy.mi.com"))
+        assertFalse(XiaomiCookieParser.isAllowedXiaomiHost("evil.example.com"))
     }
 
     private fun buildTgz(files: Map<String, ByteArray>): ByteArray {

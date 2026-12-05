@@ -2,6 +2,7 @@ package com.miforge.mitool.ui.navigation
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +21,7 @@ sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object Assistant : Route("assistant", "Mi Assistant", Icons.Rounded.SystemUpdate)
     data object Community : Route("community", "Mi Apply", Icons.Rounded.VerifiedUser)
     data object Extractor : Route("extractor", "Extractor", Icons.Rounded.CloudDownload)
+    data object XiaomiLogin : Route("xiaomi_login", "Xiaomi Sign In", Icons.AutoMirrored.Rounded.Login)
 }
 
 @Composable
@@ -58,6 +60,12 @@ fun MiToolApp(viewModel: MiToolViewModel) {
         }
     }
 
+    val openXiaomiLogin: () -> Unit = {
+        navController.navigate(Route.XiaomiLogin.path) {
+            launchSingleTop = true
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -87,6 +95,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onScanUsb = viewModel::scanUsbDevices,
                     onRebootSystem = { viewModel.rebootDevice("") },
                     onRebootFastboot = { viewModel.rebootDevice("bootloader") },
+                    onOpenWebLogin = openXiaomiLogin,
                     onOpenUnlock = { navigateToTab(Route.Unlock.path) },
                     onOpenFlash = { navigateToTab(Route.Flash.path) },
                     onOpenAssistant = { navController.navigate(Route.Assistant.path) },
@@ -100,6 +109,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     device = device,
                     account = account,
                     state = unlockState,
+                    onOpenWebLogin = openXiaomiLogin,
                     onSignIn = viewModel::signInMiAccount,
                     onSignOut = viewModel::signOutMiAccount,
                     onScanUsb = viewModel::scanUsbDevices,
@@ -133,6 +143,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
             composable(Route.Community.path) {
                 CommunityApplyScreen(
                     state = communityState,
+                    account = account,
+                    onOpenWebLogin = openXiaomiLogin,
                     onCookieChange = viewModel::updateCommunityCookie,
                     onAutoSubmitChange = viewModel::setCommunityAutoSubmit,
                     onOffsetChange = viewModel::setCommunityOffset,
@@ -160,7 +172,15 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     account = account,
                     onThemeChange = viewModel::setThemeMode,
                     onRegionChange = viewModel::updateRegion,
+                    onOpenWebLogin = openXiaomiLogin,
                     onSignOut = viewModel::signOutMiAccount
+                )
+            }
+
+            composable(Route.XiaomiLogin.path) {
+                XiaomiLoginScreen(
+                    onLoginSuccess = viewModel::completeWebViewLogin,
+                    onBack = { navController.popBackStack() }
                 )
             }
         }

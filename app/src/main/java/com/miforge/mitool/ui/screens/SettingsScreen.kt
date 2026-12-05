@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -14,10 +15,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.miforge.mitool.BuildConfig
+import com.miforge.mitool.core.XiaomiCookieParser
 import com.miforge.mitool.data.model.DataCenterRegion
 import com.miforge.mitool.data.model.MiAccountSession
 import com.miforge.mitool.ui.components.SectionHeader
 import com.miforge.mitool.ui.theme.AppThemeMode
+import com.miforge.mitool.ui.theme.MiOrange
+import com.miforge.mitool.ui.theme.StatusSuccess
 
 @Composable
 fun SettingsScreen(
@@ -25,6 +29,7 @@ fun SettingsScreen(
     account: MiAccountSession,
     onThemeChange: (AppThemeMode) -> Unit,
     onRegionChange: (DataCenterRegion) -> Unit,
+    onOpenWebLogin: () -> Unit,
     onSignOut: () -> Unit
 ) {
     Column(
@@ -36,8 +41,76 @@ fun SettingsScreen(
     ) {
         SectionHeader(
             title = "Settings",
-            subtitle = "Appearance, server region & USB diagnostics"
+            subtitle = "Appearance, server region & Xiaomi account session"
         )
+
+        // Xiaomi Account Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Xiaomi Account Session", style = MaterialTheme.typography.titleMedium)
+                if (account.isSignedIn) {
+                    Text(
+                        text = "${account.displayName} (${account.verificationMethod})",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = if (account.hasCommunityToken) {
+                            "Community Token: ${XiaomiCookieParser.maskTokenPreview(account.communityToken)}"
+                        } else {
+                            "Community Token: Not linked yet"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (account.hasCommunityToken) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenWebLogin,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Re-Sign In")
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sign Out")
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Sign in once via Xiaomi WebView to link your account and unlock permission token across all tools.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenWebLogin,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign in with Xiaomi Account (WebView)")
+                    }
+                }
+            }
+        }
 
         // Theme Picker Card
         Surface(
@@ -99,18 +172,6 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
-        }
-
-        if (account.isSignedIn) {
-            OutlinedButton(
-                onClick = onSignOut,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Clear Saved Mi Account Session")
             }
         }
 

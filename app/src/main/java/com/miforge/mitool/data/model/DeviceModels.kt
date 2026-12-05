@@ -34,8 +34,12 @@ data class MiAccountSession(
     val userId: String = "",
     val displayName: String = "",
     val region: DataCenterRegion = DataCenterRegion.AUTO,
-    val verificationMethod: String = "Email / SMS"
-)
+    val verificationMethod: String = "Xiaomi WebView",
+    val communityToken: String = "",
+    val deviceId: String = ""
+) {
+    val hasCommunityToken: Boolean get() = communityToken.isNotBlank()
+}
 
 enum class FlashMode(
     val title: String,
