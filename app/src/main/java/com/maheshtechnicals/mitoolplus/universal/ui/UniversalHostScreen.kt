@@ -211,20 +211,45 @@ fun UniversalHostScreen(
     )
 
     if (showGuideDialog) {
+        var guideStep by remember { mutableIntStateOf(0) }
+        val steps = listOf(
+            "1. ROM Flasher (Bootloader & FastbootD)" to
+                "Load any Fastboot .zip, OTA payload.bin .zip, .tgz, unpacked folder, or loose .img files. Configure A/B slots, Wipe Data, custom .img overrides (root boot/init_boot), and VBMeta verity before flashing.",
+            "2. Single Partition & ZIP/Payload Extractor" to
+                "Inspect multi-GB ROM ZIPs or payload.bin archives without unpacking the whole ROM, extract boot/init_boot/vbmeta directly to storage, and flash individual partitions with automatic sparse chunking.",
+            "3. Universal ADB Sideload" to
+                "Stream GApps, Magisk, KernelSU, AnyKernel3, or custom recovery OTA ZIPs via ADB Sideload (with RSA key authorization). For locked Xiaomi Stock Recovery, use the dedicated Mi Assistant tool.",
+            "4. Device Tools & Supported Modes" to
+                "Run custom Fastboot/ADB commands with file attachments, reboot across System / Bootloader / FastbootD / Recovery, switch A/B slots, Format Data, and capture full diagnostic log ZIPs.\n\nNote: Samsung Odin/Download Mode, Qualcomm EDL (9008), and MediaTek BROM are NOT supported."
+        )
+        val (stepTitle, stepBody) = steps[guideStep]
         AlertDialog(
             onDismissRequest = { showGuideDialog = false },
             icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MiCyan) },
-            title = { Text("Universal Flasher Guide") },
+            title = { Text(stepTitle) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("• Flasher: Load any ROM .zip, .tgz, or unpacked folder with .bat/.sh script, customize A/B slots, overrides & VBMeta.")
-                    Text("• Partition: Flash single .img partitions directly (including boot, init_boot, recovery, vbmeta, super) or extract them from ROM ZIP / payload.bin.")
-                    Text("• Sideload: Stream recovery ZIP packages via USB ADB Sideload to TWRP, OrangeFox, or AOSP recoveries.")
-                    Text("• Tools: Custom fastboot/adb commands, reboot controls, active A/B slot switch, Format Data, and diagnostic log capture.")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Tutor Step ${guideStep + 1} of ${steps.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MiCyan
+                    )
+                    Text(stepBody, style = MaterialTheme.typography.bodyMedium)
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showGuideDialog = false }) { Text("Got it") }
+                if (guideStep < steps.lastIndex) {
+                    TextButton(onClick = { guideStep++ }) { Text("Next") }
+                } else {
+                    TextButton(onClick = { showGuideDialog = false }) { Text("Done") }
+                }
+            },
+            dismissButton = {
+                if (guideStep > 0) {
+                    TextButton(onClick = { guideStep-- }) { Text("Back") }
+                } else {
+                    TextButton(onClick = { showGuideDialog = false }) { Text("Close") }
+                }
             }
         )
     }

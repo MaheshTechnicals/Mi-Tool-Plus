@@ -213,8 +213,8 @@ object UsbHub {
                 val usbDev = adbDev?.usbDevice
                 val vid = usbDev?.vendorId ?: 0
                 val pid = usbDev?.productId ?: 0
-                // Keep Mi Assistant active strictly for Xiaomi VID devices; other brands stay Universal-only
-                if (vid == XIAOMI_VENDOR_ID) {
+                val mappedMode = mapModeToConnectionMode(mode, isXiaomiVendor = vid == XIAOMI_VENDOR_ID)
+                if (mappedMode == ConnectionMode.MI_ASSISTANT) {
                     val props = adbDev?.bannerProps.orEmpty()
                     val codename = props["ro.product.device"]?.takeIf { it.isNotBlank() }
                         ?: props["ro.product.model"]?.takeIf { it.isNotBlank() }
@@ -252,25 +252,57 @@ object UsbHub {
         val oemInfos = mutableListOf<String>()
         val oemResp = fb.sendCommand("oem get_token", timeoutMs = 15_000) { oemInfos.add(it) }
         if (oemResp.isSuccess) {
-            val token = FastbootProtocol.normalizeTokenLines(oemInfos, oemResp.payload)
+            val token = normalizeTokenLines(oemInfos, oemResp.payload)
             if (token.isNotBlank()) return@withContext token
         }
         val varInfos = mutableListOf<String>()
         val varResp = fb.sendCommand("getvar:token", timeoutMs = 15_000) { varInfos.add(it) }
         if (varResp.isSuccess) {
-            val token = FastbootProtocol.normalizeTokenLines(varInfos, varResp.payload)
+            val token = normalizeTokenLines(varInfos, varResp.payload)
             if (token.isNotBlank()) return@withContext token
         }
         ""
     }
 
     suspend fun stageAndUnlock(fb: FastbootDevice, encryptDataHex: String): FastbootResponse = withContext(Dispatchers.IO) {
-        val signedBytes = runCatching { FastbootProtocol.hexToBytes(encryptDataHex) }.getOrElse {
+        val signedBytes = runCatching { hexToBytes(encryptDataHex) }.getOrElse {
             return@withContext FastbootResponse(ResponseType.FAIL, it.message ?: "Invalid server unlock payload")
         }
         val staged = fb.downloadData(ByteArrayInputStream(signedBytes), signedBytes.size.toLong())
         if (!staged.isSuccess) return@withContext staged
         fb.sendCommand("oem unlock", timeoutMs = 60_000)
+    }
+
+    fun mapModeToConnectionMode(mode: FastbootMode, isXiaomiVendor: Boolean): ConnectionMode = when (mode) {
+        FastbootMode.BOOTLOADER, FastbootMode.FASTBOOTD -> ConnectionMode.FASTBOOT
+        FastbootMode.ADB_SIDELOAD, FastbootMode.ADB_RECOVERY, FastbootMode.ADB ->
+            if (isXiaomiVendor) ConnectionMode.MI_ASSISTANT else ConnectionMode.DISCONNECTED
+        FastbootMode.RECONNECTING, FastbootMode.DISCONNECTED -> ConnectionMode.DISCONNECTED
+    }
+
+    fun normalizeTokenLines(infoMessages: List<String>, payload: String): String {
+        val cleanedInfo = infoMessages.mapNotNull { line ->
+            val stripped = line
+                .replaceFirst(Regex("^token:\\s*", RegexOption.IGNORE_CASE), "")
+                .trim()
+            stripped.takeIf { it.isNotEmpty() }
+        }.joinToString("")
+
+        val cleanedPayload = payload
+            .replaceFirst(Regex("^token:\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        return (cleanedInfo + cleanedPayload).trim()
+    }
+
+    fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim().replace(" ", "").replace("\n", "").replace("\r", "")
+        require(clean.isNotEmpty() && clean.length % 2 == 0) {
+            "Invalid signed unlock hex payload"
+        }
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
     }
 
     fun updateCachedMiUnlockToken(token: String) {

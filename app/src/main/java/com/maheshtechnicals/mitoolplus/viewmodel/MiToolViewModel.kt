@@ -50,7 +50,6 @@ import com.maheshtechnicals.mitoolplus.data.repository.ApplyHistoryRepository
 import com.maheshtechnicals.mitoolplus.data.repository.SettingsRepository
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
 import com.maheshtechnicals.mitoolplus.universal.service.FlashForegroundService
-import com.maheshtechnicals.mitoolplus.usb.SparseImageHelper
 import com.maheshtechnicals.mitoolplus.usb.UsbDeviceManager
 import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import kotlinx.coroutines.CancellationException
@@ -110,6 +109,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private var cachedRomInspection: UnifiedRomInspection? = null
     private var selectedRomIsTree: Boolean = false
     private var flashJob: Job? = null
+    @Volatile
+    private var flashPaused: Boolean = false
     private var sideloadJob: Job? = null
     private var communityArmJob: Job? = null
     private var revealTokenJob: Job? = null
@@ -891,6 +892,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         val resolver = app.contentResolver
         val stageDir = java.io.File(app.cacheDir, "miflash_stage")
 
+        flashPaused = false
         flashJob?.cancel()
         flashJob = viewModelScope.launch {
             FlashForegroundService.start(app, "Mi Flash (${state.flashMode.title})", "Preparing ROM stream...", 0)
@@ -898,6 +900,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 _flashState.update {
                     it.copy(
                         isRunning = true,
+                        isPaused = false,
                         errorMessage = null,
                         isComplete = false,
                         completedPartitions = 0,
@@ -997,11 +1000,21 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         val flashSpan = 1f - baseOffset
 
                         actions.forEachIndexed { idx, action ->
+                            while (flashPaused && isActive) {
+                                kotlinx.coroutines.delay(150L)
+                            }
                             if (!isActive) error("Flashing cancelled by user")
 
                             fun updateStepProgress(stepFraction: Float) {
                                 val overall = baseOffset + flashSpan * ((idx + stepFraction) / actions.size.coerceAtLeast(1).toFloat())
-                                _flashState.update { it.copy(progress = overall.coerceIn(0f, 1f)) }
+                                val clamped = overall.coerceIn(0f, 1f)
+                                _flashState.update { it.copy(progress = clamped) }
+                                FlashForegroundService.update(
+                                    app,
+                                    "Mi Flash (${state.flashMode.title})",
+                                    "${_flashState.value.currentPartition} (${(clamped * 100f).toInt()}%)",
+                                    (clamped * 100f).toInt()
+                                )
                             }
 
                             when (action) {
@@ -1295,12 +1308,25 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         onProgress(1f)
     }
 
+    fun pauseFastbootFlash() {
+        if (!_flashState.value.isRunning) return
+        flashPaused = true
+        _flashState.update { it.copy(isPaused = true, statusMessage = "Flashing paused between steps.") }
+    }
+
+    fun resumeFastbootFlash() {
+        if (!_flashState.value.isRunning) return
+        flashPaused = false
+        _flashState.update { it.copy(isPaused = false, statusMessage = "Resuming flashing...") }
+    }
+
     fun cancelFastbootFlash() {
+        flashPaused = false
         flashJob?.cancel()
         flashJob = null
         java.io.File(getApplication<Application>().cacheDir, "miflash_stage").deleteRecursively()
         _flashState.update {
-            it.copy(isRunning = false, statusMessage = "Flashing cancelled.", errorMessage = null)
+            it.copy(isRunning = false, isPaused = false, statusMessage = "Flashing cancelled.", errorMessage = null)
         }
     }
 

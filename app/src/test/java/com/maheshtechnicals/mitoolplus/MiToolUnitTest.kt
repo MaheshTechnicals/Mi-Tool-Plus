@@ -12,8 +12,8 @@ import com.maheshtechnicals.mitoolplus.core.TgzRomParser
 import com.maheshtechnicals.mitoolplus.core.XiaomiCommunityClient
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
 import com.maheshtechnicals.mitoolplus.core.XiaomiUnlockClient
-import com.maheshtechnicals.mitoolplus.usb.FastbootProtocol
-import com.maheshtechnicals.mitoolplus.usb.SparseImageHelper
+import com.maheshtechnicals.mitoolplus.universal.fastboot.SparseChunkHelper
+import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import com.maheshtechnicals.mitoolplus.core.timing.ApplyExecutor
 import com.maheshtechnicals.mitoolplus.core.timing.BurstEngine
 import com.maheshtechnicals.mitoolplus.core.timing.ClockProvider
@@ -306,13 +306,13 @@ class MiToolUnitTest {
 
     @Test
     fun fastbootProtocol_normalizesMultiLineTokensAndHex() {
-        val token = FastbootProtocol.normalizeTokenLines(
+        val token = UsbHub.normalizeTokenLines(
             infoMessages = listOf("token: VQEBAAAA", "token: 1234ABCD"),
             payload = ""
         )
         assertEquals("VQEBAAAA1234ABCD", token)
 
-        val bytes = FastbootProtocol.hexToBytes("0a1bff")
+        val bytes = UsbHub.hexToBytes("0a1bff")
         assertEquals(3, bytes.size)
         assertEquals(0x0A.toByte(), bytes[0])
         assertEquals(0x1B.toByte(), bytes[1])
@@ -371,20 +371,18 @@ class MiToolUnitTest {
     }
 
     @Test
-    fun sparseImageHelper_parsesAndStreamsValidSparseImage() = runBlocking {
+    fun sparseChunkHelper_parsesAndResparsesValidSparseImage() = runBlocking {
         val blockSize = 4096L
         val chunkPayload = ByteArray(4096) { 0x5A }
         val totalChunks = 3
         val tmpIn = java.io.File.createTempFile("test_sparse_in", ".img")
-        val sliceDir = java.io.File(tmpIn.parentFile, "test_sparse_slices_${System.nanoTime()}")
         try {
             java.io.FileOutputStream(tmpIn).use { fos ->
-                fos.write(SparseImageHelper.buildSparseHeaderBytes(blockSize, totalChunks.toLong(), totalChunks))
+                fos.write(SparseChunkHelper.createSliceSparseHeader(totalChunks.toLong(), totalChunks, blockSize, 0L))
                 repeat(totalChunks) {
                     fos.write(
-                        SparseImageHelper.encodeChunkHeader(
-                            SparseImageHelper.CHUNK_TYPE_RAW,
-                            0,
+                        SparseChunkHelper.createChunkHeader(
+                            SparseChunkHelper.CHUNK_TYPE_RAW,
                             1L,
                             12L + chunkPayload.size
                         )
@@ -392,17 +390,16 @@ class MiToolUnitTest {
                     fos.write(chunkPayload)
                 }
             }
-            assertTrue(SparseImageHelper.isSparseFile(tmpIn))
-            val slicesSeen = mutableListOf<Long>()
-            SparseImageHelper.streamResparesedSlices(tmpIn, 32L * 1024L * 1024L, sliceDir) { slice ->
-                slicesSeen.add(slice.sizeBytes)
-                assertTrue(SparseImageHelper.isSparseFile(slice.file))
-            }
-            assertEquals(1, slicesSeen.size)
-            assertEquals(tmpIn.length(), slicesSeen.first())
+            val header = ByteArray(28)
+            java.io.FileInputStream(tmpIn).use { it.read(header) }
+            assertTrue(SparseChunkHelper.isSparse(header))
+            val plan = SparseChunkHelper.buildSparseResparsePlan(
+                openStream = { java.io.FileInputStream(tmpIn) },
+                maxSliceBytes = 32L * 1024L * 1024L
+            )
+            assertEquals(1, plan?.size)
         } finally {
             tmpIn.delete()
-            sliceDir.deleteRecursively()
         }
     }
 

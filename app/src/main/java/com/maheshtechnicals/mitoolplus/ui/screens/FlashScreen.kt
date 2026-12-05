@@ -51,6 +51,8 @@ fun FlashScreen(
     onOpenAssistantForRecoveryRom: () -> Unit,
     onOpenUniversalFlasher: () -> Unit = {},
     onStartFlash: () -> Unit,
+    onPauseFlash: () -> Unit = {},
+    onResumeFlash: () -> Unit = {},
     onCancelFlash: () -> Unit
 ) {
     val context = LocalContext.current
@@ -525,12 +527,24 @@ fun FlashScreen(
         }
 
         if (state.isRunning) {
-            OutlinedButton(
-                onClick = onCancelFlash,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Cancel Flashing")
+                OutlinedButton(
+                    onClick = { if (state.isPaused) onResumeFlash() else onPauseFlash() },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(if (state.isPaused) "Resume" else "Pause")
+                }
+                OutlinedButton(
+                    onClick = onCancelFlash,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Cancel")
+                }
             }
         }
     }

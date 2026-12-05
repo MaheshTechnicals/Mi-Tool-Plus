@@ -24,6 +24,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.maheshtechnicals.mitoolplus.universal.script.ExtractedPartitionItem
 import com.maheshtechnicals.mitoolplus.universal.script.FlashScriptParser
 import com.maheshtechnicals.mitoolplus.universal.script.FlashTask
+import com.maheshtechnicals.mitoolplus.universal.script.TaskStatus
 import com.maheshtechnicals.mitoolplus.universal.script.TaskType
 import com.maheshtechnicals.mitoolplus.universal.script.ZipPartitionEntry
 import com.maheshtechnicals.mitoolplus.universal.script.ZipPartitionOrigin
@@ -519,4 +520,107 @@ fun DestructiveConfirmDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+fun LiveTaskPipelineDialog(
+    tasks: List<FlashTask>,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.84f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Live Flash Pipeline", style = MaterialTheme.typography.titleLarge)
+                        val done = tasks.count { it.status == TaskStatus.COMPLETED }
+                        val failed = tasks.count { it.status == TaskStatus.FAILED }
+                        val skipped = tasks.count { it.status == TaskStatus.SKIPPED }
+                        Text(
+                            text = "${tasks.size} total • $done done • $skipped skipped • $failed failed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MiCyan
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close")
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(tasks.size) { idx ->
+                        val task = tasks[idx]
+                        val tint = when (task.status) {
+                            TaskStatus.COMPLETED -> StatusSuccess
+                            TaskStatus.FAILED -> StatusDanger
+                            TaskStatus.RUNNING -> MiOrange
+                            TaskStatus.SKIPPED -> StatusWarning
+                            TaskStatus.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${idx + 1}.",
+                                    fontFamily = FontFamily.Monospace,
+                                    color = tint,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = task.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sub = buildString {
+                                        append(task.status.name)
+                                        if (task.durationMs > 0L) append(" • ${task.durationMs}ms")
+                                        if (!task.errorMessage.isNullOrBlank()) append(" • ${task.errorMessage}")
+                                    }
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tint,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1,5 +1,7 @@
 package com.maheshtechnicals.mitoolplus.universal.fastboot
 
+import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
+import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,5 +81,14 @@ class UniversalProtocolTest {
 
         val legacy = FastbootSimulatedDevice(hasDynamicPartitions = false)
         assertEquals(false, FastbootCapabilities.supportsDynamicPartitions(legacy))
+    }
+
+    @Test
+    fun usbHub_mapsFastbootModeToMiConnectionModeCleanly() {
+        assertEquals(ConnectionMode.FASTBOOT, UsbHub.mapModeToConnectionMode(FastbootMode.BOOTLOADER, isXiaomiVendor = true))
+        assertEquals(ConnectionMode.FASTBOOT, UsbHub.mapModeToConnectionMode(FastbootMode.FASTBOOTD, isXiaomiVendor = false))
+        assertEquals(ConnectionMode.MI_ASSISTANT, UsbHub.mapModeToConnectionMode(FastbootMode.ADB_SIDELOAD, isXiaomiVendor = true))
+        assertEquals(ConnectionMode.DISCONNECTED, UsbHub.mapModeToConnectionMode(FastbootMode.ADB_SIDELOAD, isXiaomiVendor = false))
+        assertEquals(ConnectionMode.DISCONNECTED, UsbHub.mapModeToConnectionMode(FastbootMode.DISCONNECTED, isXiaomiVendor = true))
     }
 }

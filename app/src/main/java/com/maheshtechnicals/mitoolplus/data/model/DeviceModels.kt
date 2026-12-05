@@ -162,6 +162,7 @@ sealed class FastbootAction {
 
 data class FlashTaskState(
     val isRunning: Boolean = false,
+    val isPaused: Boolean = false,
     val isInspecting: Boolean = false,
     val selectedFileName: String = "",
     val selectedFileUri: String = "",

@@ -136,6 +136,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     },
                     onOpenUniversalFlasher = { navigateToTab(Route.Universal.path) },
                     onStartFlash = viewModel::startFastbootFlash,
+                    onPauseFlash = viewModel::pauseFastbootFlash,
+                    onResumeFlash = viewModel::resumeFastbootFlash,
                     onCancelFlash = viewModel::cancelFastbootFlash
                 )
             }

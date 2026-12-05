@@ -30,6 +30,7 @@ import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
 import com.maheshtechnicals.mitoolplus.universal.script.FlashExecutionState
+import com.maheshtechnicals.mitoolplus.universal.script.FlashScriptParser
 import com.maheshtechnicals.mitoolplus.universal.script.TaskType
 import com.maheshtechnicals.mitoolplus.universal.vm.PartitionFileOverride
 import com.maheshtechnicals.mitoolplus.universal.vm.RomWizardStep
@@ -60,12 +61,14 @@ fun FlasherTab(
     val rebootAfterFlash by viewModel.rebootAfterFlash.collectAsState()
     val rebootTarget by viewModel.postFlashRebootTarget.collectAsState()
     val fastbootMode by viewModel.fastbootMode.collectAsState()
+    val deviceInfo by viewModel.deviceInfo.collectAsState()
     val overrides by viewModel.partitionOverrides.collectAsState()
 
     var showRomPicker by remember { mutableStateOf(false) }
     var showInspectedDialog by remember { mutableStateOf(false) }
+    var showLiveTasksDialog by remember { mutableStateOf(false) }
     var editingOverride by remember { mutableStateOf<PartitionFileOverride?>(null) }
-    var showWipeConfirm by remember { mutableStateOf(false) }
+    var confirmFlashReason by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val safZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { viewModel.extractAndFlashZip(it) }
@@ -170,8 +173,21 @@ fun FlasherTab(
         if (tasks.isNotEmpty() && !showExecutionPanel) {
             if (viewModel.isXiaomiTargetConnected()) {
                 StatusBanner(
-                    message = "Xiaomi device detected — Fastboot scripts and slot routing run cleanly here; stock .tgz firmware is also supported in the Mi Flash tab.",
-                    isSuccess = true
+                    message = "Xiaomi target detected — Anti-rollback risk if flashing older firmware. Universal Flasher does not verify Xiaomi ARB index; use Mi Flash for official Xiaomi packages.",
+                    isError = true
+                )
+            }
+
+            val devProduct = deviceInfo?.productName?.trim().orEmpty()
+            val packageNameLower = scriptName.lowercase()
+            val looksNamedForCodename = devProduct.isNotBlank() &&
+                !devProduct.equals("Unknown", ignoreCase = true) &&
+                !packageNameLower.contains(devProduct.lowercase()) &&
+                (packageNameLower.contains("_images_") || packageNameLower.contains("fastboot"))
+            if (looksNamedForCodename) {
+                StatusBanner(
+                    message = "Product check: connected device reports '$devProduct', which was not matched in '$scriptName'. Verify ROM compatibility before flashing.",
+                    isError = true
                 )
             }
 
@@ -432,9 +448,30 @@ fun FlasherTab(
                             }
                             Button(
                                 onClick = {
-                                    onStartServiceNotice("Flashing ROM (${tasks.size} steps)")
-                                    if (wipeDataEnabled) showWipeConfirm = true
-                                    else viewModel.startFlashingScript()
+                                    val criticalParts = setOf("xbl", "xbl_config", "abl", "sbl1", "preloader", "lk", "tz", "rpm", "tee", "hyp", "modem")
+                                    val hasWipeOrErase = wipeDataEnabled || tasks.any {
+                                        it.type == TaskType.WIPE || (it.type == TaskType.ERASE && it.partition.equals("userdata", true))
+                                    }
+                                    val hasWipeSuper = tasks.any { FlashScriptParser.isWipeSuperTask(it) }
+                                    val matchedCritical = tasks
+                                        .filter { it.type == TaskType.FLASH }
+                                        .map { FlashScriptParser.normalizePartitionStem(it.partition) }
+                                        .filter { it in criticalParts }
+                                        .distinct()
+
+                                    if (hasWipeOrErase || hasWipeSuper || matchedCritical.isNotEmpty()) {
+                                        val reasons = buildList {
+                                            if (hasWipeOrErase) add("formats userdata (erases all photos, apps & files)")
+                                            if (hasWipeSuper) add("wipes super dynamic partitions")
+                                            if (matchedCritical.isNotEmpty()) add("flashes critical firmware (${matchedCritical.take(5).joinToString(", ")})")
+                                        }
+                                        val title = if (hasWipeOrErase) "Confirm Wipe & Flash ROM" else "Confirm Critical Firmware Flash"
+                                        val msg = "This flash plan ${reasons.joinToString(" and ")}. Only proceed for unlocked bootloaders with verified firmware."
+                                        confirmFlashReason = title to msg
+                                    } else {
+                                        onStartServiceNotice("Flashing ROM (${tasks.size} steps)")
+                                        viewModel.startFlashingScript()
+                                    }
                                 },
                                 enabled = fastbootMode.isBootloaderOrFastbootd,
                                 modifier = Modifier
@@ -464,6 +501,15 @@ fun FlasherTab(
                 onResume = viewModel::resumeExecution,
                 onCancel = viewModel::cancelExecution
             )
+            OutlinedButton(
+                onClick = { showLiveTasksDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("View Task Progress (${tasks.size})")
+            }
             if (!isFlashingActive) {
                 OutlinedButton(
                     onClick = viewModel::resetFlashStateToWizard,
@@ -520,14 +566,24 @@ fun FlasherTab(
         )
     }
 
-    if (showWipeConfirm) {
+    if (showLiveTasksDialog) {
+        LiveTaskPipelineDialog(
+            tasks = tasks,
+            onDismiss = { showLiveTasksDialog = false }
+        )
+    }
+
+    confirmFlashReason?.let { (title, message) ->
         DestructiveConfirmDialog(
-            title = "Confirm Clean Flash & Wipe Data",
-            message = "You selected Wipe Data. Flashing will format userdata/metadata and permanently erase all photos, apps, and internal files.",
-            confirmLabel = "Wipe & Start Flash",
+            title = title,
+            message = message,
+            confirmLabel = "Confirm & Flash",
             requireAcknowledgeCheck = true,
-            onDismiss = { showWipeConfirm = false },
-            onConfirm = viewModel::startFlashingScript
+            onDismiss = { confirmFlashReason = null },
+            onConfirm = {
+                onStartServiceNotice("Flashing ROM (${tasks.size} steps)")
+                viewModel.startFlashingScript()
+            }
         )
     }
 }
