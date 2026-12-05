@@ -32,10 +32,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,8 +70,9 @@ import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun CommunityApplyScreen(
     state: CommunityApplyState,
@@ -94,7 +97,6 @@ fun CommunityApplyScreen(
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onSubmitNow: () -> Unit,
     onArmBurst: (Boolean) -> Unit,
-    onStartPracticeRun: () -> Unit,
     onCancelRun: () -> Unit,
     onDismissResult: () -> Unit,
     onStartUnlockWait: (Int) -> Unit,
@@ -121,6 +123,13 @@ fun CommunityApplyScreen(
     val showMillis = settings.showMilliseconds
     val use12Hour = settings.use12HourClock
     val isArmedOrRunning = state.runState is ApplyRunState.Armed || state.runState is ApplyRunState.Running
+
+    // Auto-sync Beijing NTP clock once when entering screen if not synced yet
+    LaunchedEffect(Unit) {
+        if (state.ntpSync == null && !state.isSyncingNtp) {
+            onSyncNtp()
+        }
+    }
 
     // Tick clock smoothly in milliseconds or 1s cadence
     LaunchedEffect(showMillis) {
@@ -174,9 +183,9 @@ fun CommunityApplyScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header with Back + History button
+        // Header with Back + History badge
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -195,9 +204,42 @@ fun CommunityApplyScreen(
                     subtitle = "HyperOS Community Bootloader Permission"
                 )
             }
-            FilledTonalIconButton(onClick = { showHistorySheet = true }) {
-                Icon(Icons.Rounded.History, contentDescription = "Run History")
+            BadgedBox(
+                badge = {
+                    if (state.historyRuns.isNotEmpty()) {
+                        Badge { Text("${state.historyRuns.size}") }
+                    }
+                }
+            ) {
+                FilledTonalIconButton(onClick = { showHistorySheet = true }) {
+                    Icon(Icons.Rounded.History, contentDescription = "Run History")
+                }
             }
+        }
+
+        // Pre-Flight Readiness Bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ApplyReadinessPill(
+                label = if (state.cookieToken.isNotBlank()) "✓ Token" else "1. Sign In",
+                ready = state.cookieToken.isNotBlank(),
+                onClick = onOpenWebLogin,
+                modifier = Modifier.weight(1f)
+            )
+            ApplyReadinessPill(
+                label = if (state.ntpSync != null) "✓ NTP Synced" else "2. Sync NTP",
+                ready = state.ntpSync != null,
+                onClick = onSyncNtp,
+                modifier = Modifier.weight(1f)
+            )
+            ApplyReadinessPill(
+                label = if (state.latency != null) "✓ ${state.latency.avgLatencyMs}ms" else "3. Latency",
+                ready = state.latency != null,
+                onClick = onMeasureLatency,
+                modifier = Modifier.weight(1f)
+            )
         }
 
         // NTP Failed Fallback Banner
@@ -208,13 +250,18 @@ fun CommunityApplyScreen(
                 border = BorderStroke(1.dp, StatusWarning),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
-                        "All NTP servers failed. Confirm using your device clock (0 ms offset) or check network.",
-                        style = MaterialTheme.typography.bodyMedium
+                        "NTP servers unreachable. Use device clock fallback?",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = onConfirmDeviceClockFallback) {
-                        Text("Use Device Clock")
+                        Text("Use Clock")
                     }
                 }
             }
@@ -228,23 +275,34 @@ fun CommunityApplyScreen(
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = MiOrange)
                         Text(
                             text = if (account.isSignedIn) account.displayName else "Xiaomi Community Session",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (state.cookieToken.isNotBlank()) {
-                        IconButton(onClick = onClearToken, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear Token", tint = StatusDanger, modifier = Modifier.size(18.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showPasteDialog = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste Cookie", tint = MiCyan, modifier = Modifier.size(17.dp))
+                        }
+                        if (state.cookieToken.isNotBlank()) {
+                            IconButton(onClick = onClearToken, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear Token", tint = StatusDanger, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -270,7 +328,11 @@ fun CommunityApplyScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Hold to Reveal Token", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "Hold to Reveal Token",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 Text(
                                     text = state.revealedToken ?: XiaomiCookieParser.maskTokenPreview(state.cookieToken),
                                     fontFamily = FontFamily.Monospace,
@@ -283,13 +345,17 @@ fun CommunityApplyScreen(
                     }
                 } else {
                     Text(
-                        "No community token linked yet. Sign in via Xiaomi WebView or paste your new_bbs_serviceToken cookie.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Sign in once via Xiaomi WebView to link your account, or tap Paste to import new_bbs_serviceToken.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Button(
                         onClick = onOpenWebLogin,
                         modifier = Modifier.weight(1f),
@@ -298,40 +364,25 @@ fun CommunityApplyScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (state.cookieToken.isNotBlank()) "Re-Sign In" else "WebView Sign In", maxLines = 1)
+                        Text(if (state.cookieToken.isNotBlank()) "Re-Sign In" else "Sign In", maxLines = 1)
                     }
-                    OutlinedButton(
-                        onClick = { showPasteDialog = true },
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Paste", maxLines = 1)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AccountApplyStatusChip(state = state.accountState, modifier = Modifier.weight(1f, fill = false))
-                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onCheckStatus,
                         enabled = state.cookieToken.isNotBlank() && state.accountState !is AccountApplyState.Checking,
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Check Status", style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Status", maxLines = 1)
                     }
                 }
+
+                AccountApplyStatusChip(state = state.accountState)
             }
         }
 
-        // 2. Beijing Time & Network Telemetry Card
+        // 2. Beijing Time & Network Telemetry Card (with merged Wi-Fi vs Mobile Latency comparison)
         val planMidnight = state.triggerPlan?.midnightBeijingMs ?: (beijingNowMs + 60_000L)
         val effectiveMidnight = if (beijingNowMs > planMidnight) {
             planMidnight + ((beijingNowMs - planMidnight) / 86_400_000L + 1L) * 86_400_000L
@@ -503,6 +554,25 @@ fun CommunityApplyScreen(
                             }
                         }
 
+                        if (state.latencyByTransport.isNotEmpty()) {
+                            val wifi = state.latencyByTransport["wifi"]
+                            val mobile = state.latencyByTransport["mobile"]
+                            val summary = buildString {
+                                wifi?.let { append("Wi-Fi: ${it.avgLatencyMs}ms") }
+                                if (wifi != null && mobile != null) append("  •  ")
+                                mobile?.let { append("Mobile: ${it.avgLatencyMs}ms") }
+                                if (wifi != null && mobile != null) {
+                                    val faster = if (wifi.avgLatencyMs <= mobile.avgLatencyMs) "Wi-Fi" else "Mobile"
+                                    append(" ($faster faster by ${abs(wifi.avgLatencyMs - mobile.avgLatencyMs)}ms)")
+                                }
+                            }
+                            Text(
+                                text = summary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusSuccess
+                            )
+                        }
+
                         val plan = state.triggerPlan
                         if (plan != null) {
                             HorizontalDivider(thickness = 0.5.dp)
@@ -606,21 +676,49 @@ fun CommunityApplyScreen(
                         }
                     }
 
+                    val countSliderState = remember {
+                        SliderState(
+                            value = settings.burstCount.toFloat(),
+                            steps = 0,
+                            trackRange = BurstEngine.MIN_BURST_COUNT.toFloat()..BurstEngine.MAX_BURST_COUNT.toFloat()
+                        )
+                    }
+                    LaunchedEffect(settings.burstCount) {
+                        if (countSliderState.value.roundToInt() != settings.burstCount) {
+                            countSliderState.value = settings.burstCount.toFloat()
+                        }
+                    }
                     Column {
                         Text("Burst Shot Count: ${settings.burstCount}", style = MaterialTheme.typography.labelLarge)
                         Slider(
-                            value = settings.burstCount.toFloat(),
-                            onValueChange = { onBurstCountChange(it.toInt()) },
-                            valueRange = BurstEngine.MIN_BURST_COUNT.toFloat()..BurstEngine.MAX_BURST_COUNT.toFloat()
+                            state = countSliderState,
+                            onValueChange = { v ->
+                                countSliderState.value = v
+                                onBurstCountChange(v.roundToInt())
+                            }
                         )
                     }
 
+                    val intervalSliderState = remember {
+                        SliderState(
+                            value = settings.burstIntervalMs.toFloat(),
+                            steps = 0,
+                            trackRange = BurstEngine.MIN_BURST_INTERVAL_MS.toFloat()..BurstEngine.MAX_BURST_INTERVAL_MS.toFloat()
+                        )
+                    }
+                    LaunchedEffect(settings.burstIntervalMs) {
+                        if (intervalSliderState.value.roundToInt() != settings.burstIntervalMs) {
+                            intervalSliderState.value = settings.burstIntervalMs.toFloat()
+                        }
+                    }
                     Column {
                         Text("Burst Interval: ${settings.burstIntervalMs} ms", style = MaterialTheme.typography.labelLarge)
                         Slider(
-                            value = settings.burstIntervalMs.toFloat(),
-                            onValueChange = { onBurstIntervalChange(it.toInt()) },
-                            valueRange = BurstEngine.MIN_BURST_INTERVAL_MS.toFloat()..BurstEngine.MAX_BURST_INTERVAL_MS.toFloat()
+                            state = intervalSliderState,
+                            onValueChange = { v ->
+                                intervalSliderState.value = v
+                                onBurstIntervalChange(v.roundToInt())
+                            }
                         )
                     }
 
@@ -644,17 +742,16 @@ fun CommunityApplyScreen(
         }
 
         // 4. Primary Burst / Apply Controls
-        val runState = state.runState
-        val armDisabledReason: String? = when {
-            state.cookieToken.isBlank() -> "Link Xiaomi token first (WebView or Paste)"
-            state.accountState is AccountApplyState.TokenExpired -> "Token expired (100004) — sign in again"
-            state.accountState is AccountApplyState.Approved -> "Account already approved"
-            state.accountState is AccountApplyState.Blocked -> "Account blocked until ${(state.accountState as AccountApplyState.Blocked).until}"
-            state.accountState is AccountApplyState.AccountTooNew -> "Account must be at least 30 days old"
-            else -> null
+        val accState = state.accountState
+        val armDisabledReason: String? = when (accState) {
+            is AccountApplyState.TokenExpired -> "Token expired (100004) — sign in again"
+            is AccountApplyState.Approved -> "Account already approved"
+            is AccountApplyState.Blocked -> "Account blocked until ${accState.until}"
+            AccountApplyState.AccountTooNew -> "Account must be at least 30 days old"
+            else -> if (state.cookieToken.isBlank()) "Sign in via WebView or Paste token first" else null
         }
 
-        when (runState) {
+        when (val runState = state.runState) {
             is ApplyRunState.Armed -> {
                 val fireLabel = FormatUtils.formatBeijingDisplay(runState.triggerAtBeijingMs, use12Hour, showMillis)
                 Button(
@@ -707,7 +804,8 @@ fun CommunityApplyScreen(
                     },
                     enabled = armDisabledReason == null && !state.isSubmitting,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ScheduleSend, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
@@ -729,67 +827,14 @@ fun CommunityApplyScreen(
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (state.isSubmitting) "Checking & Applying..." else "Check Status & Apply Now")
+                    Text(if (state.isSubmitting) "Applying..." else "Apply Now", maxLines = 1)
                 }
             }
         }
 
-        // 5. Practice Run + Latency Compare + Post-Approval Checklist
-        if (!isArmedOrRunning && state.cookieToken.isNotBlank()) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MiCyan.copy(alpha = 0.4f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Science, contentDescription = null, tint = MiCyan)
-                        Text("Practice / Dry Run (2 min)", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text(
-                        "Tests NTP sync, countdown, burst drift, and logs in 2 minutes using read-only status checks (never consumes quota).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = onStartPracticeRun,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("Start Practice Run")
-                    }
-                }
-            }
-        }
-
-        if (state.latencyByTransport.isNotEmpty()) {
-            val wifi = state.latencyByTransport["wifi"]
-            val mobile = state.latencyByTransport["mobile"]
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, StatusSuccess.copy(alpha = 0.4f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Wifi, contentDescription = null, tint = StatusSuccess)
-                        Text("Wi-Fi vs Mobile Latency", style = MaterialTheme.typography.titleMedium)
-                    }
-                    wifi?.let { Text("Wi-Fi avg: ${it.avgLatencyMs} ms", style = MaterialTheme.typography.bodyMedium) }
-                    mobile?.let { Text("Mobile data avg: ${it.avgLatencyMs} ms", style = MaterialTheme.typography.bodyMedium) }
-                    if (wifi != null && mobile != null) {
-                        val faster = if (wifi.avgLatencyMs <= mobile.avgLatencyMs) "Wi-Fi" else "Mobile data"
-                        val diff = abs(wifi.avgLatencyMs - mobile.avgLatencyMs)
-                        Text("$faster is faster by $diff ms", style = MaterialTheme.typography.labelLarge, color = StatusSuccess)
-                    } else {
-                        Text("Measure once on Wi-Fi and once on Mobile data to compare.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-
+        // 5. Post-Approval Checklist (only when approved or unlock wait countdown active)
         if (state.accountState is AccountApplyState.Approved || settings.unlockWaitEndMs > 0L) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -801,7 +846,12 @@ fun CommunityApplyScreen(
                         Icon(Icons.Rounded.Verified, contentDescription = null, tint = StatusSuccess)
                         Text("Post-Approval Checklist", style = MaterialTheme.typography.titleMedium)
                     }
-                    Text("1. Turn off Wi-Fi and use Mobile Data on your Xiaomi phone.\n2. Open Developer Options -> Mi Unlock Status -> Add account.\n3. Wait 72h / 168h if prompted by Fastboot.", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "1. Turn off Wi-Fi and use Mobile Data on your Xiaomi phone.\n" +
+                            "2. Open Developer Options -> Mi Unlock Status -> Add account and device.\n" +
+                            "3. Wait 72h / 168h if prompted by Fastboot.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     if (bindWaitEndMs == 0L) {
                         OutlinedButton(onClick = { bindWaitEndMs = System.currentTimeMillis() + 120_000L }, modifier = Modifier.fillMaxWidth()) {
                             Text("Start 2-min Pre-Bind Timer")
@@ -947,5 +997,37 @@ fun CommunityApplyScreen(
             },
             onArmTomorrow = { onArmBurst(true) }
         )
+    }
+}
+
+@Composable
+private fun ApplyReadinessPill(
+    label: String,
+    ready: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fg: Color = if (ready) StatusSuccess else MiOrange
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = fg.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.35f))
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

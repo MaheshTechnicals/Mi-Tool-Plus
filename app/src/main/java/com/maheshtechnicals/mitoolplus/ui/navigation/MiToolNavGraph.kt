@@ -177,7 +177,6 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onToggleKeepScreenOn = viewModel::setKeepScreenOn,
                     onSubmitNow = viewModel::submitCommunityRequest,
                     onArmBurst = viewModel::armApplyBurst,
-                    onStartPracticeRun = viewModel::startPracticeRun,
                     onCancelRun = viewModel::cancelArmedAutoSubmit,
                     onDismissResult = viewModel::dismissApplyResult,
                     onStartUnlockWait = viewModel::startUnlockWait,

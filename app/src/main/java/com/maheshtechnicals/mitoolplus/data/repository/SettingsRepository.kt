@@ -27,8 +27,6 @@ data class PersistedSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val account: MiAccountSession = MiAccountSession(),
     val communityToken: String = "",
-    val communityAutoSubmit: Boolean = true,
-    val communityOffsetMillis: Int = -150,
     val deviceId: String = "",
     val applySettings: MiApplySettings = MiApplySettings()
 )
@@ -53,8 +51,6 @@ class SettingsRepository(private val context: Context) {
         val UNLOCK_SERVICE_TOKEN = stringPreferencesKey("unlock_service_token")
         val UNLOCK_SSECURITY = stringPreferencesKey("unlock_ssecurity")
         val UNLOCK_COOKIES_JSON = stringPreferencesKey("unlock_cookies_json")
-        val COMMUNITY_AUTO_SUBMIT = booleanPreferencesKey("community_auto_submit")
-        val COMMUNITY_OFFSET_MS = intPreferencesKey("community_offset_ms")
         val DEVICE_ID = stringPreferencesKey("device_id")
 
         val APPLY_PROFILE = stringPreferencesKey("apply_profile")
@@ -131,8 +127,6 @@ class SettingsRepository(private val context: Context) {
                 deviceId = deviceId
             ),
             communityToken = token,
-            communityAutoSubmit = prefs[Keys.COMMUNITY_AUTO_SUBMIT] ?: true,
-            communityOffsetMillis = prefs[Keys.COMMUNITY_OFFSET_MS] ?: -150,
             deviceId = deviceId,
             applySettings = MiApplySettings(
                 timingProfile = profile,
@@ -226,11 +220,9 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveCommunityConfig(token: String, autoSubmit: Boolean, offsetMillis: Int) {
+    suspend fun saveCommunityToken(token: String) {
         context.mitoolDataStore.edit { prefs ->
             prefs[Keys.COMMUNITY_TOKEN] = token
-            prefs[Keys.COMMUNITY_AUTO_SUBMIT] = autoSubmit
-            prefs[Keys.COMMUNITY_OFFSET_MS] = offsetMillis
         }
     }
 

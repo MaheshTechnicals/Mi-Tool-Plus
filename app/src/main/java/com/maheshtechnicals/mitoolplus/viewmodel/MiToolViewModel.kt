@@ -146,8 +146,6 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             _communityState.update {
                 it.copy(
                     cookieToken = saved.communityToken,
-                    autoSubmitAtMidnightCst = saved.communityAutoSubmit,
-                    offsetMillis = saved.communityOffsetMillis,
                     applySettings = saved.applySettings,
                     triggerPlan = plan,
                     historyRuns = historyRepo.runs.value,
@@ -1624,9 +1622,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 errorMessage = null
             )
         }
-        val state = _communityState.value
         viewModelScope.launch {
-            settingsRepo.saveCommunityConfig(normalized, state.autoSubmitAtMidnightCst, state.offsetMillis)
+            settingsRepo.saveCommunityToken(normalized)
             if (normalized.isNotBlank()) {
                 appendApplyLog(ApplyLogLevel.INFO, "Community token updated (${XiaomiCookieParser.maskTokenPreview(normalized)}).")
             }
@@ -1647,23 +1644,6 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     fun hideRevealedToken() {
         revealTokenJob?.cancel()
         _communityState.update { it.copy(revealedToken = null) }
-    }
-
-    fun setCommunityAutoSubmit(enabled: Boolean) {
-        _communityState.update { it.copy(autoSubmitAtMidnightCst = enabled) }
-        if (!enabled) cancelArmedAutoSubmit()
-        val state = _communityState.value
-        viewModelScope.launch {
-            settingsRepo.saveCommunityConfig(state.cookieToken, enabled, state.offsetMillis)
-        }
-    }
-
-    fun setCommunityOffset(offsetMs: Int) {
-        _communityState.update { it.copy(offsetMillis = offsetMs) }
-        val state = _communityState.value
-        viewModelScope.launch {
-            settingsRepo.saveCommunityConfig(state.cookieToken, state.autoSubmitAtMidnightCst, offsetMs)
-        }
     }
 
     fun updateApplySettings(transform: (MiApplySettings) -> MiApplySettings) {
@@ -1863,14 +1843,6 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun armApplyBurst(forceTomorrow: Boolean = false) {
-        launchBurstSchedule(dryRun = false, forceTomorrow = forceTomorrow)
-    }
-
-    fun startPracticeRun() {
-        launchBurstSchedule(dryRun = true, forceTomorrow = false)
-    }
-
-    private fun launchBurstSchedule(dryRun: Boolean, forceTomorrow: Boolean) {
         val token = _communityState.value.cookieToken.trim()
         if (token.isBlank()) {
             _snackbarMessage.value = "Sign in via Xiaomi WebView or paste token first"
@@ -1895,7 +1867,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            if (!dryRun && st.latency == null) {
+            if (st.latency == null) {
                 appendApplyLog(ApplyLogLevel.INFO, "Measuring API latency before computing trigger...")
                 latencyProbe.measure(token, devId).onSuccess { lat ->
                     _communityState.update { it.copy(latency = lat) }
@@ -1904,33 +1876,22 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val nowBeijing = ntpClock.beijingNowMs()
-            val plan = if (dryRun) {
-                val trigger = nowBeijing + 120_000L
-                com.maheshtechnicals.mitoolplus.data.model.TriggerPlan(
-                    profile = TimingProfile.CUSTOM,
-                    midnightBeijingMs = trigger,
-                    triggerMomentsBeijingMs = listOf(trigger),
-                    isTomorrow = false
-                )
-            } else {
-                var basePlan = TriggerPlanner.plan(
-                    nowBeijingMs = nowBeijing,
+            var plan = TriggerPlanner.plan(
+                nowBeijingMs = nowBeijing,
+                profile = settings.timingProfile,
+                avgLatencyMs = _communityState.value.latency?.avgLatencyMs ?: 0L,
+                customTimingsMs = settings.customTimingsMs
+            )
+            if (forceTomorrow && !plan.isTomorrow) {
+                plan = TriggerPlanner.plan(
+                    nowBeijingMs = plan.midnightBeijingMs + 60_000L,
                     profile = settings.timingProfile,
                     avgLatencyMs = _communityState.value.latency?.avgLatencyMs ?: 0L,
                     customTimingsMs = settings.customTimingsMs
-                )
-                if (forceTomorrow && !basePlan.isTomorrow) {
-                    basePlan = TriggerPlanner.plan(
-                        nowBeijingMs = basePlan.midnightBeijingMs + 60_000L,
-                        profile = settings.timingProfile,
-                        avgLatencyMs = _communityState.value.latency?.avgLatencyMs ?: 0L,
-                        customTimingsMs = settings.customTimingsMs
-                    ).copy(isTomorrow = true)
-                }
-                basePlan
+                ).copy(isTomorrow = true)
             }
 
-            val burstCount = if (dryRun) 3 else settings.burstCount
+            val burstCount = settings.burstCount
             val primaryTrigger = plan.primaryTriggerBeijingMs
             val primaryDisplay = FormatUtils.formatBeijingDisplay(
                 beijingEpochMs = primaryTrigger,
@@ -1941,31 +1902,47 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             _communityState.update {
                 it.copy(
                     isArmed = true,
-                    triggerPlan = if (dryRun) it.triggerPlan else plan,
+                    triggerPlan = plan,
                     runState = ApplyRunState.Armed(
                         triggerAtBeijingMs = primaryTrigger,
                         triggerMomentsBeijingMs = plan.triggerMomentsBeijingMs,
-                        isTomorrow = plan.isTomorrow,
-                        isDryRun = dryRun
+                        isTomorrow = plan.isTomorrow
                     ),
-                    lastResultTitle = if (dryRun) "Practice Run Armed (2 min)" else "Burst Armed (${settings.timingProfile.displayName})",
+                    lastResultTitle = "Burst Armed (${settings.timingProfile.displayName})",
                     lastResultDetail = "First shot at $primaryDisplay UTC+8 ($burstCount shots @ ${settings.burstIntervalMs} ms)."
                 )
             }
             appendApplyLog(
                 ApplyLogLevel.INFO,
-                if (dryRun) "Practice run armed for $primaryDisplay UTC+8 (3 read-only shots, zero quota used)."
-                else "Armed ${settings.timingProfile.displayName} profile for $primaryDisplay UTC+8 (${plan.triggerMomentsBeijingMs.size} triggers × $burstCount shots)."
+                "Armed ${settings.timingProfile.displayName} profile for $primaryDisplay UTC+8 (${plan.triggerMomentsBeijingMs.size} triggers × $burstCount shots)."
             )
 
-            // Wait until T-10s to pre-warm TLS connection, then wait until T-2s to launch burst engine
-            var preWarmed = false
+            // T-60s NTP clock re-sync, T-30s DNS pre-resolve, T-10s TLS pre-warm, then T-2s precision window
+            var resyncedAt60 = false
+            var dnsWarmedAt30 = false
+            var preWarmedAt10 = false
             while (isActive) {
                 val remainingMs = primaryTrigger - ntpClock.beijingNowMs()
                 if (remainingMs <= 2_000L) break
-                if (!preWarmed && remainingMs <= 10_000L) {
-                    preWarmed = true
-                    appendApplyLog(ApplyLogLevel.INFO, "Pre-warming TLS connection to ${XiaomiCommunityClient.API_HOST}...")
+                if (!resyncedAt60 && remainingMs <= 60_000L) {
+                    resyncedAt60 = true
+                    launch {
+                        ntpClock.sync(primary = settings.ntpServer).onSuccess { sync ->
+                            _communityState.update { it.copy(ntpSync = sync) }
+                            appendApplyLog(ApplyLogLevel.INFO, "T-60s NTP re-sync: ${sync.offsetMs} ms (${sync.serverUsed}).")
+                        }
+                    }
+                }
+                if (!dnsWarmedAt30 && remainingMs <= 30_000L) {
+                    dnsWarmedAt30 = true
+                    launch(Dispatchers.IO) {
+                        runCatching { java.net.InetAddress.getAllByName(XiaomiCommunityClient.API_HOST) }
+                        appendApplyLog(ApplyLogLevel.INFO, "T-30s DNS pre-resolved for ${XiaomiCommunityClient.API_HOST}.")
+                    }
+                }
+                if (!preWarmedAt10 && remainingMs <= 10_000L) {
+                    preWarmedAt10 = true
+                    appendApplyLog(ApplyLogLevel.INFO, "T-10s Pre-warming TLS connection to ${XiaomiCommunityClient.API_HOST}...")
                     launch { communityClient.preWarmConnection(token, devId) }
                 }
                 _communityState.update { it.copy(armedCountdown = FormatUtils.formatCountdown(remainingMs, settings.showMilliseconds)) }
@@ -1993,8 +1970,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 onProgress = { sent, total ->
                     _communityState.update { it.copy(runState = ApplyRunState.Running(sent, total)) }
                 },
-                onLog = { level, msg -> appendApplyLog(level, msg) },
-                dryRun = dryRun
+                onLog = { level, msg -> appendApplyLog(level, msg) }
             )
 
             val finished = ApplyRunState.Finished(
@@ -2017,7 +1993,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 ApplyHistoryRun(
                     id = startedAtMs,
                     startedAtMs = startedAtMs,
-                    profile = if (dryRun) "PRACTICE_DRY_RUN" else settings.timingProfile.name,
+                    profile = settings.timingProfile.name,
                     outcome = summary.outcome,
                     requestsSent = summary.requestsSent,
                     avgDriftMs = summary.avgDriftMs,

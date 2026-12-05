@@ -243,8 +243,6 @@ data class AssistantTaskState(
 
 data class CommunityApplyState(
     val cookieToken: String = "",
-    val autoSubmitAtMidnightCst: Boolean = true,
-    val offsetMillis: Int = -150,
     val isSubmitting: Boolean = false,
     val isArmed: Boolean = false,
     val armedCountdown: String = "",

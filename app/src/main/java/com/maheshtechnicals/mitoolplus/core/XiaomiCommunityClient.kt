@@ -98,13 +98,20 @@ class XiaomiCommunityClient {
         rawToken: String,
         deviceId: String
     ): Pair<AccountApplyState, RawApiCallResult> = withContext(Dispatchers.IO) {
+        checkStatusBlocking(rawToken, deviceId)
+    }
+
+    fun checkStatusBlocking(
+        rawToken: String,
+        deviceId: String
+    ): Pair<AccountApplyState, RawApiCallResult> {
         val cleanToken = XiaomiCookieParser.extractTokenFromInput(rawToken)
         if (cleanToken.isBlank()) {
-            return@withContext AccountApplyState.TokenExpired to RawApiCallResult(null, "", 0L, "Invalid token")
+            return AccountApplyState.TokenExpired to RawApiCallResult(null, "", 0L, "Invalid token")
         }
         val cookieHeader = buildCookieHeader(cleanToken, deviceId)
         val start = System.nanoTime()
-        try {
+        return try {
             val (code, body) = executeRaw("GET", STATE_ENDPOINT, cookieHeader, null)
             val elapsedMs = (System.nanoTime() - start) / 1_000_000L
             val parsed = if (body.isNotBlank()) parseStatusBody(body) else AccountApplyState.Unknown("HTTP $code")

@@ -17,8 +17,7 @@ enum class ApplyOutcome {
     BLOCKED,
     TOKEN_EXPIRED,
     NO_RESPONSE,
-    CANCELLED,
-    DRY_RUN
+    CANCELLED
 }
 
 sealed interface ApplyRunState {
@@ -26,8 +25,7 @@ sealed interface ApplyRunState {
     data class Armed(
         val triggerAtBeijingMs: Long,
         val triggerMomentsBeijingMs: List<Long>,
-        val isTomorrow: Boolean,
-        val isDryRun: Boolean = false
+        val isTomorrow: Boolean
     ) : ApplyRunState
 
     data class Running(val sent: Int, val total: Int) : ApplyRunState

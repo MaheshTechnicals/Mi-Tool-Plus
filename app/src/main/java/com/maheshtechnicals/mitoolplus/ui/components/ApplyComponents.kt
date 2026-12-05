@@ -407,11 +407,6 @@ fun ApplyResultBottomSheet(
             "No quota consumed.",
             MaterialTheme.colorScheme.onSurfaceVariant
         )
-        ApplyOutcome.DRY_RUN -> Triple(
-            "Practice Run Complete",
-            "Verified timing pipeline without using daily quota.",
-            MiCyan
-        )
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -548,7 +543,7 @@ fun ApplyHistoryBottomSheet(
                 )
             } else if (runs.isEmpty()) {
                 Text(
-                    text = "No burst runs recorded yet. Run a Practice Run or arm a midnight burst to see telemetry history here.",
+                    text = "No burst runs recorded yet. Arm a midnight burst or submit an application to see telemetry history here.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 24.dp)

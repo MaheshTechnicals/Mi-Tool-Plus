@@ -64,7 +64,6 @@ class BurstEngine(
         burstIntervalMs: Int,
         onProgress: (sent: Int, total: Int) -> Unit,
         onLog: (ApplyLogLevel, String) -> Unit,
-        dryRun: Boolean = false,
         executorOverride: ApplyExecutor? = null,
         dispatcherOverride: CoroutineDispatcher? = null,
         beijingNowProvider: () -> Long = { ntpClock.beijingNowMs() }
@@ -76,10 +75,6 @@ class BurstEngine(
 
         val executor = executorOverride ?: object : ApplyExecutor {
             override fun sendApply(): Pair<ApplyParseResult, RawApiCallResult> {
-                if (dryRun) {
-                    val (_, raw) = kotlinx.coroutines.runBlocking { apiClient.checkStatusTyped(token, deviceId) }
-                    return ApplyParseResult.Rejected to raw
-                }
                 return apiClient.sendApplyBlocking(token, deviceId)
             }
 
@@ -216,7 +211,7 @@ class BurstEngine(
             var finalValidUntil = terminalValidUntil.get()
             val finalRetryAfter = terminalRetryAfter.get()
 
-            if (!dryRun && (finalOutcome == ApplyOutcome.NO_RESPONSE || finalOutcome == ApplyOutcome.APPROVED)) {
+            if (finalOutcome == ApplyOutcome.NO_RESPONSE || finalOutcome == ApplyOutcome.APPROVED) {
                 val status = executor.checkStatus()
                 when (status) {
                     is AccountApplyState.Approved -> {
@@ -229,7 +224,6 @@ class BurstEngine(
                 }
             }
 
-            if (dryRun) finalOutcome = ApplyOutcome.DRY_RUN
             val snapshot = records.toList()
             val avgDrift = if (snapshot.isEmpty()) 0.0 else snapshot.map { it.driftMs }.average()
             return BurstRunSummary(

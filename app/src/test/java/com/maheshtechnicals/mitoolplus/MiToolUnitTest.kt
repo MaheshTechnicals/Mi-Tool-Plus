@@ -459,6 +459,41 @@ class MiToolUnitTest {
         assertTrue(inspected.metadataSummary.contains("fuxi"))
     }
 
+    @Test
+    fun burstEngine_rechecksStatusOn100003AndConfirmsApproval() = runBlocking {
+        val jvmClock = object : ClockProvider {
+            override fun currentTimeMillis(): Long = System.currentTimeMillis()
+            override fun elapsedRealtimeNanos(): Long = System.nanoTime()
+        }
+        val engine = BurstEngine(NtpClock(clock = jvmClock), XiaomiCommunityClient())
+        val logs = mutableListOf<Pair<ApplyLogLevel, String>>()
+        val fakeExecutor = object : ApplyExecutor {
+            override fun sendApply(): Pair<ApplyParseResult, RawApiCallResult> {
+                return ApplyParseResult.MaybeApprovedRecheck to RawApiCallResult(200, """{"code":100003}""", 25L)
+            }
+
+            override suspend fun checkStatus(): AccountApplyState = AccountApplyState.Approved("2027-02-01")
+        }
+        val now = System.currentTimeMillis()
+        val summary = engine.executeBurst(
+            token = "dummy_token",
+            deviceId = "dev123",
+            triggerMomentsBeijingMs = listOf(now),
+            burstCount = 2,
+            burstIntervalMs = 5,
+            onProgress = { _, _ -> },
+            onLog = { lvl, msg -> logs.add(lvl to msg) },
+            executorOverride = fakeExecutor,
+            dispatcherOverride = Dispatchers.Default,
+            beijingNowProvider = { System.currentTimeMillis() }
+        )
+        assertEquals(ApplyOutcome.APPROVED, summary.outcome)
+        assertEquals("2027-02-01", summary.validUntil)
+        assertEquals(0, summary.badResponseCount)
+        assertTrue(logs.any { it.second.contains("100003") })
+        assertTrue(logs.any { it.first == ApplyLogLevel.SUCCESS && it.second.contains("APPROVED") })
+    }
+
     private fun buildZip(files: Map<String, ByteArray>): ByteArray {
         val out = ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(out).use { zos ->
