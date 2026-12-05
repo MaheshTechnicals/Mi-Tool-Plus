@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import com.miforge.mitool.core.FormatUtils
 import com.miforge.mitool.data.model.ExtractorState
@@ -29,11 +30,13 @@ fun ExtractorScreen(
     onUrlChange: (String) -> Unit,
     onSearchChange: (String) -> Unit,
     onInspect: () -> Unit,
-    onToggleEntry: (String) -> Unit,
+    onSelectEntry: (String) -> Unit,
     onExtractToUri: (Uri) -> Unit,
     onBack: () -> Unit
 ) {
     val selectedEntry = state.entries.firstOrNull { it.isSelected }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
     val saveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
@@ -71,12 +74,22 @@ fun ExtractorScreen(
             label = { Text("Remote Firmware ZIP URL") },
             placeholder = { Text("https://bigota.d.miui.com/.../rom.zip") },
             singleLine = true,
+            trailingIcon = {
+                if (state.romUrl.isNotEmpty()) {
+                    IconButton(onClick = { onUrlChange("") }) {
+                        Icon(Icons.Rounded.Clear, contentDescription = "Clear URL")
+                    }
+                }
+            },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp)
         )
 
         Button(
-            onClick = onInspect,
+            onClick = {
+                keyboardController?.hide()
+                onInspect()
+            },
             enabled = !state.isInspecting && !state.isExtracting,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp)
@@ -107,6 +120,13 @@ fun ExtractorScreen(
                 leadingIcon = { Icon(Icons.Rounded.FilterList, contentDescription = null) },
                 placeholder = { Text("Filter files (e.g. boot.img, vbmeta)") },
                 singleLine = true,
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(Icons.Rounded.Clear, contentDescription = "Clear filter")
+                        }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
             )
@@ -120,7 +140,10 @@ fun ExtractorScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onToggleEntry(entry.fileName) },
+                            .clickable(enabled = !state.isExtracting) {
+                                keyboardController?.hide()
+                                onSelectEntry(entry.fileName)
+                            },
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
@@ -134,14 +157,19 @@ fun ExtractorScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Checkbox(
-                                checked = entry.isSelected,
-                                onCheckedChange = { onToggleEntry(entry.fileName) }
+                            RadioButton(
+                                selected = entry.isSelected,
+                                onClick = {
+                                    if (!state.isExtracting) {
+                                        keyboardController?.hide()
+                                        onSelectEntry(entry.fileName)
+                                    }
+                                }
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(entry.fileName, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = "Size: ${FormatUtils.formatBytes(entry.uncompressedSize)}",
+                                    text = "Size: ${FormatUtils.formatBytes(entry.uncompressedSize)} (Compressed: ${FormatUtils.formatBytes(entry.compressedSize)})",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -153,6 +181,7 @@ fun ExtractorScreen(
 
             Button(
                 onClick = {
+                    keyboardController?.hide()
                     val defaultName = selectedEntry?.fileName?.substringAfterLast("/") ?: "extracted.bin"
                     saveLauncher.launch(defaultName)
                 },

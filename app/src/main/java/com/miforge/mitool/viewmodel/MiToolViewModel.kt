@@ -2,9 +2,15 @@ package com.miforge.mitool.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.miforge.mitool.core.FormatUtils
+import com.miforge.mitool.core.RecoveryRomInspector
 import com.miforge.mitool.core.RemoteZipExtractor
+import com.miforge.mitool.core.TgzInspectionResult
+import com.miforge.mitool.core.TgzRomParser
+import com.miforge.mitool.core.XiaomiCommunityClient
 import com.miforge.mitool.data.model.AssistantTaskState
 import com.miforge.mitool.data.model.CommunityApplyState
 import com.miforge.mitool.data.model.ConnectedDevice
@@ -15,19 +21,27 @@ import com.miforge.mitool.data.model.FlashMode
 import com.miforge.mitool.data.model.FlashTaskState
 import com.miforge.mitool.data.model.MiAccountSession
 import com.miforge.mitool.data.model.UnlockStepState
+import com.miforge.mitool.data.repository.SettingsRepository
 import com.miforge.mitool.ui.theme.AppThemeMode
 import com.miforge.mitool.usb.UsbDeviceManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MiToolViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val settingsRepo = SettingsRepository(application.applicationContext)
     private val usbManager = UsbDeviceManager(application.applicationContext)
     private val remoteZipExtractor = RemoteZipExtractor()
+    private val communityClient = XiaomiCommunityClient()
 
     val deviceState: StateFlow<ConnectedDevice> = usbManager.deviceState
 
@@ -55,11 +69,39 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private var cachedTgzInspection: TgzInspectionResult? = null
+    private var flashJob: Job? = null
+    private var sideloadJob: Job? = null
+    private var communityArmJob: Job? = null
+
     init {
         usbManager.register()
+        viewModelScope.launch {
+            val saved = settingsRepo.settingsFlow.first()
+            _themeMode.value = saved.themeMode
+            _account.value = saved.account
+            if (saved.account.isSignedIn) {
+                _unlockState.update {
+                    it.copy(
+                        currentStep = 1,
+                        statusMessage = "Restored session for ${saved.account.displayName} (${saved.account.region.displayName})."
+                    )
+                }
+            }
+            _communityState.update {
+                it.copy(
+                    cookieToken = saved.communityToken,
+                    autoSubmitAtMidnightCst = saved.communityAutoSubmit,
+                    offsetMillis = saved.communityOffsetMillis
+                )
+            }
+        }
     }
 
     override fun onCleared() {
+        flashJob?.cancel()
+        sideloadJob?.cancel()
+        communityArmJob?.cancel()
         usbManager.unregister()
         super.onCleared()
     }
@@ -68,18 +110,24 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         _snackbarMessage.value = null
     }
 
+    fun showMessage(message: String) {
+        _snackbarMessage.value = message
+    }
+
     fun setThemeMode(mode: AppThemeMode) {
         _themeMode.value = mode
+        viewModelScope.launch { settingsRepo.setThemeMode(mode) }
     }
 
     fun scanUsbDevices() {
-        usbManager.scanDevices()
-        val dev = deviceState.value
-        _snackbarMessage.value = when (dev.mode) {
-            ConnectionMode.FASTBOOT -> "Fastboot device detected: ${dev.codename}"
-            ConnectionMode.MI_ASSISTANT -> "Mi-Assistant device detected"
-            ConnectionMode.PERMISSION_REQUIRED -> "Approve the USB permission dialog"
-            ConnectionMode.DISCONNECTED -> "No Xiaomi device detected over USB OTG"
+        viewModelScope.launch {
+            val dev = usbManager.scanDevicesAndInspect()
+            _snackbarMessage.value = when (dev.mode) {
+                ConnectionMode.FASTBOOT -> "Fastboot device detected: ${dev.codename}"
+                ConnectionMode.MI_ASSISTANT -> "Mi-Assistant device detected"
+                ConnectionMode.PERMISSION_REQUIRED -> "Approve the USB permission dialog"
+                ConnectionMode.DISCONNECTED -> "No Xiaomi device detected over USB OTG"
+            }
         }
     }
 
@@ -96,14 +144,15 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Account & Mi Unlock ----
 
     fun signInMiAccount(userId: String, region: DataCenterRegion) {
-        if (userId.isBlank()) {
+        val trimmed = userId.trim()
+        if (trimmed.isBlank()) {
             _snackbarMessage.value = "Enter your Mi Account ID, Email, or Phone"
             return
         }
         _account.value = MiAccountSession(
             isSignedIn = true,
-            userId = userId.trim(),
-            displayName = userId.trim(),
+            userId = trimmed,
+            displayName = trimmed,
             region = region
         )
         _unlockState.update {
@@ -113,20 +162,29 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 errorMessage = null
             )
         }
+        viewModelScope.launch { settingsRepo.saveAccountSession(trimmed, region) }
         _snackbarMessage.value = "Mi Account session saved for ${region.displayName}"
     }
 
     fun signOutMiAccount() {
         _account.value = MiAccountSession()
         _unlockState.value = UnlockStepState()
+        viewModelScope.launch { settingsRepo.clearAccountSession() }
         _snackbarMessage.value = "Signed out of Mi Account"
     }
 
     fun updateRegion(region: DataCenterRegion) {
         _account.update { it.copy(region = region) }
+        viewModelScope.launch { settingsRepo.updateRegion(region) }
     }
 
     fun fetchUnlockTokenAndVerify() {
+        if (!_account.value.isSignedIn) {
+            _unlockState.update {
+                it.copy(errorMessage = "Complete Step 1: Sign in with your Mi Account first.")
+            }
+            return
+        }
         viewModelScope.launch {
             _unlockState.update {
                 it.copy(isWorking = true, statusMessage = "Reading device token over USB OTG...", errorMessage = null)
@@ -138,7 +196,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             currentStep = 3,
                             isWorking = false,
-                            statusMessage = "Device token retrieved. Ready to request unlock signature from ${_account.value.region.host}."
+                            statusMessage = "Device token retrieved from Fastboot. Ready for signature verification at ${_account.value.region.host}."
                         )
                     }
                 },
@@ -161,21 +219,85 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 selectedFileUri = uri.toString(),
                 selectedFileName = displayName,
-                statusMessage = "ROM selected. Choose a flash mode and connect your device in Fastboot.",
+                isInspecting = true,
+                romValid = false,
+                detectedScripts = emptyList(),
+                detectedSteps = emptyList(),
+                statusMessage = "Inspecting Fastboot ROM archive...",
                 errorMessage = null,
                 isComplete = false
+            )
+        }
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            val inspectionResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    resolver.openInputStream(uri)?.use { stream ->
+                        TgzRomParser.inspectTgz(stream)
+                    } ?: error("Unable to open selected ROM file")
+                }
+            }
+            inspectionResult.fold(
+                onSuccess = { inspection ->
+                    cachedTgzInspection = inspection
+                    val steps = TgzRomParser.resolveFlashSteps(inspection, _flashState.value.flashMode)
+                    if (steps.isEmpty()) {
+                        _flashState.update {
+                            it.copy(
+                                isInspecting = false,
+                                romValid = false,
+                                errorMessage = "No Fastboot images or flash scripts found inside $displayName."
+                            )
+                        }
+                    } else {
+                        _flashState.update {
+                            it.copy(
+                                isInspecting = false,
+                                romValid = true,
+                                detectedScripts = inspection.scripts.keys.sorted(),
+                                detectedSteps = steps,
+                                totalPartitions = steps.size,
+                                statusMessage = "Verified $displayName (${steps.size} partition steps ready)."
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    cachedTgzInspection = null
+                    _flashState.update {
+                        it.copy(
+                            isInspecting = false,
+                            romValid = false,
+                            errorMessage = "Invalid Fastboot archive: ${err.message ?: "unreadable .tgz"}"
+                        )
+                    }
+                }
             )
         }
     }
 
     fun setFlashMode(mode: FlashMode) {
-        _flashState.update { it.copy(flashMode = mode) }
+        val updatedSteps = cachedTgzInspection?.let { TgzRomParser.resolveFlashSteps(it, mode) }
+            ?: _flashState.value.detectedSteps
+        _flashState.update {
+            it.copy(
+                flashMode = mode,
+                detectedSteps = updatedSteps,
+                totalPartitions = updatedSteps.size
+            )
+        }
     }
 
     fun startFastbootFlash() {
         val state = _flashState.value
-        if (state.selectedFileName.isBlank()) {
+        if (state.selectedFileUri.isBlank()) {
             _snackbarMessage.value = "Please select a Fastboot ROM (.tgz) file first"
+            return
+        }
+        if (!state.romValid || state.detectedSteps.isEmpty()) {
+            _flashState.update {
+                it.copy(errorMessage = state.errorMessage ?: "Select a valid Xiaomi Fastboot ROM (.tgz) containing partition images.")
+            }
             return
         }
         if (deviceState.value.mode != ConnectionMode.FASTBOOT) {
@@ -184,40 +306,90 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        viewModelScope.launch {
-            val partitions = listOf("preloader", "vbmeta", "boot", "vendor_boot", "dtbo", "super", "userdata")
+
+        val steps = state.detectedSteps
+        val uri = Uri.parse(state.selectedFileUri)
+        val neededImages = steps.map { it.imageFileName }.toSet()
+
+        flashJob?.cancel()
+        flashJob = viewModelScope.launch {
             _flashState.update {
                 it.copy(
                     isRunning = true,
                     errorMessage = null,
                     isComplete = false,
-                    totalPartitions = partitions.size,
+                    totalPartitions = steps.size,
                     completedPartitions = 0,
-                    activityEvents = listOf("Verified Fastboot connection (${deviceState.value.codename})")
+                    progress = 0f,
+                    statusMessage = "Streaming partition images from ${state.selectedFileName}...",
+                    activityEvents = listOf("Verified Fastboot connection (${deviceState.value.codename}) • Mode: ${state.flashMode.scriptName}")
                 )
             }
-            partitions.forEachIndexed { idx, part ->
-                _flashState.update {
-                    it.copy(
-                        currentPartition = part,
-                        statusMessage = "Flashing $part partition...",
-                        progress = idx.toFloat() / partitions.size.toFloat(),
-                        activityEvents = it.activityEvents + "Flashing partition: $part"
-                    )
+
+            val resolver = getApplication<Application>().contentResolver
+            val flashResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val imagesByName = mutableMapOf<String, ByteArray>()
+                    resolver.openInputStream(uri)?.use { stream ->
+                        TgzRomParser.streamSelectedImages(stream, neededImages) { imageName, bytes ->
+                            if (!isActive) error("Flashing cancelled")
+                            imagesByName[imageName] = bytes
+                        }
+                    } ?: error("Could not reopen Fastboot ROM archive")
+
+                    steps.forEachIndexed { idx, step ->
+                        if (!isActive) error("Flashing cancelled by user")
+                        val imgBytes = imagesByName[step.imageFileName]
+                            ?: error("Missing image ${step.imageFileName} in archive")
+
+                        _flashState.update {
+                            it.copy(
+                                currentPartition = step.partition,
+                                completedPartitions = idx,
+                                statusMessage = "Flashing ${step.partition} (${FormatUtils.formatBytes(imgBytes.size.toLong())})...",
+                                activityEvents = it.activityEvents + "Flashing ${step.partition} <- ${step.imageFileName}"
+                            )
+                        }
+
+                        usbManager.flashPartitionBytes(step.partition, imgBytes) { partProg ->
+                            val overall = (idx + partProg) / steps.size.toFloat()
+                            _flashState.update { it.copy(progress = overall.coerceIn(0f, 1f)) }
+                        }.getOrThrow()
+                    }
                 }
-                delay(450)
             }
-            _flashState.update {
-                it.copy(
-                    isRunning = false,
-                    isComplete = true,
-                    completedPartitions = partitions.size,
-                    progress = 1f,
-                    currentPartition = "Complete",
-                    statusMessage = "ROM flashing completed successfully (${state.flashMode.title}).",
-                    activityEvents = it.activityEvents + "All partitions verified. Ready to reboot."
-                )
-            }
+
+            flashResult.fold(
+                onSuccess = {
+                    _flashState.update {
+                        it.copy(
+                            isRunning = false,
+                            isComplete = true,
+                            completedPartitions = steps.size,
+                            progress = 1f,
+                            currentPartition = "Complete",
+                            statusMessage = "ROM flashing completed successfully (${state.flashMode.title}).",
+                            activityEvents = it.activityEvents + "All ${steps.size} partitions flashed successfully."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _flashState.update {
+                        it.copy(
+                            isRunning = false,
+                            errorMessage = err.message ?: "Fastboot flashing failed"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelFastbootFlash() {
+        flashJob?.cancel()
+        flashJob = null
+        _flashState.update {
+            it.copy(isRunning = false, statusMessage = "Flashing cancelled.", errorMessage = null)
         }
     }
 
@@ -228,17 +400,67 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 selectedRomUri = uri.toString(),
                 selectedRomName = displayName,
-                statusMessage = "Recovery ROM ready for Mi-Assistant sideload.",
+                isInspecting = true,
+                romValid = false,
+                romPackageInfo = "",
+                statusMessage = "Validating Recovery ROM package...",
                 errorMessage = null,
                 isComplete = false
+            )
+        }
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    resolver.openInputStream(uri)?.use { stream ->
+                        RecoveryRomInspector.inspect(stream)
+                    } ?: error("Unable to open selected ZIP")
+                }
+            }
+            result.fold(
+                onSuccess = { info ->
+                    if (info.isValidZip) {
+                        _assistantState.update {
+                            it.copy(
+                                isInspecting = false,
+                                romValid = true,
+                                romPackageInfo = info.summary,
+                                statusMessage = "${info.summary}. Ready for Mi-Assistant sideload."
+                            )
+                        }
+                    } else {
+                        _assistantState.update {
+                            it.copy(
+                                isInspecting = false,
+                                romValid = false,
+                                errorMessage = info.summary
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _assistantState.update {
+                        it.copy(
+                            isInspecting = false,
+                            romValid = false,
+                            errorMessage = "Invalid ZIP file: ${err.message ?: "cannot inspect archive"}"
+                        )
+                    }
+                }
             )
         }
     }
 
     fun startAssistantSideload() {
         val state = _assistantState.value
-        if (state.selectedRomName.isBlank()) {
+        if (state.selectedRomUri.isBlank()) {
             _snackbarMessage.value = "Select an official Xiaomi Recovery ROM (.zip) first"
+            return
+        }
+        if (!state.romValid) {
+            _assistantState.update {
+                it.copy(errorMessage = state.errorMessage ?: "Selected file is not a valid Recovery ROM (.zip).")
+            }
             return
         }
         if (deviceState.value.mode != ConnectionMode.MI_ASSISTANT) {
@@ -247,46 +469,104 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        viewModelScope.launch {
+
+        val uri = Uri.parse(state.selectedRomUri)
+        sideloadJob?.cancel()
+        sideloadJob = viewModelScope.launch {
             _assistantState.update {
-                it.copy(isRunning = true, errorMessage = null, progress = 0f, statusMessage = "Validating ROM signature with Xiaomi servers...")
+                it.copy(isRunning = true, errorMessage = null, progress = 0f, statusMessage = "Starting ADB Sideload stream over USB OTG...")
             }
-            for (step in 1..20) {
-                delay(180)
+
+            val resolver = getApplication<Application>().contentResolver
+            val totalSize = withContext(Dispatchers.IO) {
+                resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (c.moveToFirst() && idx >= 0) c.getLong(idx) else -1L
+                } ?: resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }
+
+            if (totalSize <= 0L) {
                 _assistantState.update {
-                    it.copy(
-                        progress = step / 20f,
-                        statusMessage = if (step < 5) "Verifying official recovery package..." else "Sideloading ROM package (${step * 5}%)..."
-                    )
+                    it.copy(isRunning = false, errorMessage = "Unable to determine ROM file size for sideloading.")
                 }
+                return@launch
             }
-            _assistantState.update {
-                it.copy(
-                    isRunning = false,
-                    isComplete = true,
-                    progress = 1f,
-                    statusMessage = "Recovery ROM sideloaded successfully."
-                )
-            }
+
+            val result = usbManager.sideloadZipStream(
+                totalBytes = totalSize,
+                streamProvider = { resolver.openInputStream(uri) ?: error("Cannot open ROM stream") },
+                onProgress = { progress ->
+                    _assistantState.update {
+                        it.copy(
+                            progress = progress,
+                            statusMessage = "Sideloading ROM package (${(progress * 100).toInt()}%)..."
+                        )
+                    }
+                },
+                isCancelled = { !isActive }
+            )
+
+            result.fold(
+                onSuccess = {
+                    _assistantState.update {
+                        it.copy(
+                            isRunning = false,
+                            isComplete = true,
+                            progress = 1f,
+                            statusMessage = "Recovery ROM sideloaded successfully."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _assistantState.update {
+                        it.copy(
+                            isRunning = false,
+                            errorMessage = err.message ?: "Mi-Assistant sideload failed"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelAssistantSideload() {
+        sideloadJob?.cancel()
+        sideloadJob = null
+        _assistantState.update {
+            it.copy(isRunning = false, statusMessage = "Sideload cancelled.", errorMessage = null)
         }
     }
 
     // ---- Mi Community Apply ----
 
     fun updateCommunityCookie(token: String) {
-        _communityState.update { it.copy(cookieToken = token) }
+        _communityState.update { it.copy(cookieToken = token, errorMessage = null) }
+        val state = _communityState.value
+        viewModelScope.launch {
+            settingsRepo.saveCommunityConfig(token, state.autoSubmitAtMidnightCst, state.offsetMillis)
+        }
     }
 
     fun setCommunityAutoSubmit(enabled: Boolean) {
         _communityState.update { it.copy(autoSubmitAtMidnightCst = enabled) }
+        if (!enabled) cancelArmedAutoSubmit()
+        val state = _communityState.value
+        viewModelScope.launch {
+            settingsRepo.saveCommunityConfig(state.cookieToken, enabled, state.offsetMillis)
+        }
     }
 
     fun setCommunityOffset(offsetMs: Int) {
         _communityState.update { it.copy(offsetMillis = offsetMs) }
+        val state = _communityState.value
+        viewModelScope.launch {
+            settingsRepo.saveCommunityConfig(state.cookieToken, state.autoSubmitAtMidnightCst, offsetMs)
+        }
     }
 
     fun submitCommunityRequest() {
-        if (_communityState.value.cookieToken.isBlank()) {
+        val token = _communityState.value.cookieToken.trim()
+        if (token.isBlank()) {
             _snackbarMessage.value = "Paste your Mi Community token first"
             return
         }
@@ -294,18 +574,79 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             _communityState.update {
                 it.copy(
                     isSubmitting = true,
-                    lastResultTitle = "Submitting unlock permission request...",
-                    lastResultDetail = "Contacting Xiaomi Community API..."
+                    errorMessage = null,
+                    lastResultTitle = "Contacting Xiaomi Community...",
+                    lastResultDetail = "Checking bootloader switch status & applying at sgp-api.buy.mi.com..."
                 )
             }
-            delay(800)
+            val resp = communityClient.checkAndApply(token)
             _communityState.update {
                 it.copy(
                     isSubmitting = false,
-                    lastResultTitle = "Request Armed & Checked",
-                    lastResultDetail = "Account token validated. Auto-submit triggers at 00:00 Beijing Time (${it.offsetMillis} ms offset)."
+                    isApproved = resp.approved,
+                    lastResultTitle = resp.title,
+                    lastResultDetail = resp.detail
                 )
             }
+        }
+    }
+
+    fun toggleArmedAutoSubmit() {
+        if (_communityState.value.isArmed) {
+            cancelArmedAutoSubmit()
+            return
+        }
+        val token = _communityState.value.cookieToken.trim()
+        if (token.isBlank()) {
+            _snackbarMessage.value = "Paste your Mi Community token first"
+            return
+        }
+        communityArmJob?.cancel()
+        communityArmJob = viewModelScope.launch {
+            _communityState.update {
+                it.copy(
+                    isArmed = true,
+                    lastResultTitle = "Auto-Submit Armed for 00:00 CST",
+                    lastResultDetail = "Waiting for Beijing midnight (${it.offsetMillis} ms offset)..."
+                )
+            }
+            val targetWaitMs = FormatUtils.millisUntilBeijingMidnight(_communityState.value.offsetMillis)
+            val deadline = System.currentTimeMillis() + targetWaitMs
+            while (isActive) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                _communityState.update {
+                    it.copy(armedCountdown = FormatUtils.formatDuration(remaining))
+                }
+                delay(minOf(250L, remaining))
+            }
+            if (isActive) {
+                _communityState.update {
+                    it.copy(isArmed = false, armedCountdown = "", isSubmitting = true)
+                }
+                val resp = communityClient.checkAndApply(token)
+                _communityState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        isApproved = resp.approved,
+                        lastResultTitle = resp.title,
+                        lastResultDetail = resp.detail
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelArmedAutoSubmit() {
+        communityArmJob?.cancel()
+        communityArmJob = null
+        _communityState.update {
+            it.copy(
+                isArmed = false,
+                armedCountdown = "",
+                lastResultTitle = "Auto-Submit Disarmed",
+                lastResultDetail = "Quota resets daily at 00:00 Beijing Time (UTC+8)"
+            )
         }
     }
 
@@ -319,11 +660,11 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         _extractorState.update { it.copy(searchQuery = query) }
     }
 
-    fun toggleRemoteEntrySelection(fileName: String) {
+    fun selectRemoteEntry(fileName: String) {
         _extractorState.update { state ->
             state.copy(
                 entries = state.entries.map { entry ->
-                    if (entry.fileName == fileName) entry.copy(isSelected = !entry.isSelected) else entry
+                    entry.copy(isSelected = entry.fileName == fileName && !entry.isSelected)
                 }
             )
         }
@@ -350,7 +691,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isInspecting = false,
                             entries = list,
-                            statusMessage = "Found ${list.size} files inside remote archive. Select files to extract."
+                            statusMessage = "Found ${list.size} files inside remote archive. Select a file to extract."
                         )
                     }
                 },
@@ -399,7 +740,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             isExtracting = false,
                             extractProgress = 1f,
-                            statusMessage = "Extracted ${selected.fileName} ($bytes bytes) successfully!"
+                            statusMessage = "Extracted ${selected.fileName} (${FormatUtils.formatBytes(bytes)}) successfully!"
                         )
                     }
                     _snackbarMessage.value = "Saved ${selected.fileName}"

@@ -66,10 +66,11 @@ fun DeviceStatusHeroCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -107,7 +108,9 @@ fun DeviceStatusHeroCard(
                         Text(
                             text = if (isConnected) device.codename.uppercase() else "Connect Xiaomi via USB OTG",
                             style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -273,7 +276,7 @@ fun ToolFeatureCard(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -284,9 +287,9 @@ fun ToolFeatureCard(
 @Composable
 fun StatusBanner(
     message: String,
+    modifier: Modifier = Modifier,
     isError: Boolean = false,
-    isSuccess: Boolean = false,
-    modifier: Modifier = Modifier
+    isSuccess: Boolean = false
 ) {
     val bgColor = when {
         isError -> StatusDanger.copy(alpha = 0.14f)

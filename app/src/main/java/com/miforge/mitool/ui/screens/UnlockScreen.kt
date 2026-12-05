@@ -6,11 +6,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.miforge.mitool.data.model.ConnectedDevice
 import com.miforge.mitool.data.model.ConnectionMode
@@ -32,12 +36,23 @@ fun UnlockScreen(
     onSignIn: (String, DataCenterRegion) -> Unit,
     onSignOut: () -> Unit,
     onScanUsb: () -> Unit,
-    onFetchToken: () -> Unit
+    onFetchToken: () -> Unit,
+    onTokenCopied: () -> Unit
 ) {
     var accountInput by remember { mutableStateOf(account.userId) }
     var selectedRegion by remember { mutableStateOf(account.region) }
     var regionDropdownExpanded by remember { mutableStateOf(false) }
     var showConfirmUnlockDialog by remember { mutableStateOf(false) }
+
+    val clipboardManager = LocalClipboardManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(account.region, account.isSignedIn, account.userId) {
+        selectedRegion = account.region
+        if (!account.isSignedIn) {
+            accountInput = account.userId
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -139,11 +154,14 @@ fun UnlockScreen(
                     }
 
                     Button(
-                        onClick = { onSignIn(accountInput, selectedRegion) },
+                        onClick = {
+                            keyboardController?.hide()
+                            onSignIn(accountInput, selectedRegion)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Save Account Session")
                     }
@@ -219,11 +237,27 @@ fun UnlockScreen(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant
                     ) {
-                        Text(
-                            text = "Token: ${device.rawToken.take(28)}...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Token: ${device.rawToken.take(28)}...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(device.rawToken))
+                                    onTokenCopied()
+                                }
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Token")
+                            }
+                        }
                     }
                 }
 

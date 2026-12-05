@@ -21,7 +21,14 @@ class FastbootProtocol(
 
     fun getVar(variable: String): String {
         val response = sendCommand("getvar:$variable")
-        return if (response.isSuccess) response.payload.trim() else ""
+        if (!response.isSuccess) return ""
+        val combined = buildString {
+            if (response.infoMessages.isNotEmpty()) {
+                append(response.infoMessages.joinToString(""))
+            }
+            append(response.payload)
+        }
+        return combined.trim()
     }
 
     fun sendCommand(command: String, timeoutMs: Int = 10_000): FastbootResponse {
@@ -44,13 +51,12 @@ class FastbootProtocol(
         var offset = 0
         while (offset < data.size) {
             val len = minOf(chunkSize, data.size - offset)
-            val chunk = data.copyOfRange(offset, offset + len)
-            val sent = connection.bulkTransfer(outEndpoint, chunk, len, 15_000)
+            val sent = connection.bulkTransfer(outEndpoint, data, offset, len, 15_000)
             if (sent < 0) {
                 return FastbootResponse(false, "USB transfer interrupted at byte $offset")
             }
             offset += sent
-            onProgress(offset.toFloat() / data.size.toFloat())
+            onProgress(offset.toFloat() / data.size.coerceAtLeast(1).toFloat())
         }
         return readResponse(30_000)
     }
@@ -69,7 +75,7 @@ class FastbootProtocol(
     }
 
     private fun readResponse(timeoutMs: Int): FastbootResponse {
-        val buffer = ByteArray(256)
+        val buffer = ByteArray(4096)
         val infoList = mutableListOf<String>()
 
         while (true) {

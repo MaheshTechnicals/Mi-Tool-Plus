@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.miforge.mitool.data.model.ConnectedDevice
+import com.miforge.mitool.data.model.ConnectionMode
 import com.miforge.mitool.data.model.FlashMode
 import com.miforge.mitool.data.model.FlashTaskState
 import com.miforge.mitool.ui.components.SectionHeader
@@ -34,10 +35,12 @@ fun FlashScreen(
     state: FlashTaskState,
     onRomSelected: (Uri, String) -> Unit,
     onModeChanged: (FlashMode) -> Unit,
-    onStartFlash: () -> Unit
+    onStartFlash: () -> Unit,
+    onCancelFlash: () -> Unit
 ) {
     val context = LocalContext.current
     var showActivityDetails by remember { mutableStateOf(false) }
+    var showDestructiveConfirm by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -74,7 +77,9 @@ fun FlashScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .clickable { filePicker.launch(arrayOf("*/*")) },
+                .clickable(enabled = !state.isRunning && !state.isInspecting) {
+                    filePicker.launch(arrayOf("*/*"))
+                },
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MiCyan.copy(alpha = 0.45f))
@@ -84,20 +89,28 @@ fun FlashScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderZip,
-                    contentDescription = null,
-                    tint = MiCyan,
-                    modifier = Modifier.size(34.dp)
-                )
+                if (state.isInspecting) {
+                    CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp, color = MiCyan)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = MiCyan,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state.selectedFileName.ifBlank { "Choose Fastboot ROM (.tgz)" },
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = if (state.selectedFileName.isBlank()) "Tap to browse internal storage"
-                        else "Tap to change ROM package",
+                        text = when {
+                            state.isInspecting -> "Scanning TAR/GZIP archive..."
+                            state.romValid -> "${state.detectedSteps.size} partitions ready • Tap to change"
+                            state.selectedFileName.isBlank() -> "Tap to browse internal storage"
+                            else -> "Tap to change ROM package"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -116,7 +129,7 @@ fun FlashScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable { onModeChanged(mode) },
+                        .clickable(enabled = !state.isRunning) { onModeChanged(mode) },
                     shape = RoundedCornerShape(18.dp),
                     color = if (selected) MiOrange.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
@@ -129,7 +142,10 @@ fun FlashScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        RadioButton(selected = selected, onClick = { onModeChanged(mode) })
+                        RadioButton(
+                            selected = selected,
+                            onClick = { if (!state.isRunning) onModeChanged(mode) }
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(mode.title, style = MaterialTheme.typography.titleMedium)
                             Text(
@@ -193,8 +209,14 @@ fun FlashScreen(
         }
 
         Button(
-            onClick = onStartFlash,
-            enabled = !state.isRunning,
+            onClick = {
+                if (state.flashMode.isDestructive && state.romValid && device.mode == ConnectionMode.FASTBOOT) {
+                    showDestructiveConfirm = true
+                } else {
+                    onStartFlash()
+                }
+            },
+            enabled = !state.isRunning && !state.isInspecting,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp),
@@ -204,5 +226,42 @@ fun FlashScreen(
             Spacer(Modifier.width(8.dp))
             Text(if (state.isRunning) "Flashing ${device.codename}..." else "Start Flashing ROM")
         }
+
+        if (state.isRunning) {
+            OutlinedButton(
+                onClick = onCancelFlash,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Cancel Flashing")
+            }
+        }
+    }
+
+    if (showDestructiveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDestructiveConfirm = false },
+            icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
+            title = { Text("Confirm ${state.flashMode.title}") },
+            text = {
+                Text("${state.flashMode.subtitle}. Proceed flashing ${state.selectedFileName}?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDestructiveConfirm = false
+                        onStartFlash()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusDanger)
+                ) {
+                    Text("Flash ROM")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDestructiveConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

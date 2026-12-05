@@ -7,16 +7,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ScheduleSend
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.miforge.mitool.core.FormatUtils
 import com.miforge.mitool.data.model.CommunityApplyState
 import com.miforge.mitool.ui.components.SectionHeader
 import com.miforge.mitool.ui.theme.MiOrange
+import com.miforge.mitool.ui.theme.StatusSuccess
 import com.miforge.mitool.ui.theme.StatusWarning
 import kotlinx.coroutines.delay
 
@@ -26,11 +32,14 @@ fun CommunityApplyScreen(
     onCookieChange: (String) -> Unit,
     onAutoSubmitChange: (Boolean) -> Unit,
     onOffsetChange: (Int) -> Unit,
-    onSubmit: () -> Unit,
+    onSubmitNow: () -> Unit,
+    onToggleArm: () -> Unit,
     onBack: () -> Unit
 ) {
     var beijingClock by remember { mutableStateOf(FormatUtils.currentBeijingTime()) }
     var countdown by remember { mutableStateOf(FormatUtils.countdownToBeijingMidnight()) }
+    var showToken by remember { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -104,6 +113,15 @@ fun CommunityApplyScreen(
                     onValueChange = onCookieChange,
                     label = { Text("Mi Community Token / new_bbs_serviceToken") },
                     singleLine = true,
+                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showToken = !showToken }) {
+                            Icon(
+                                imageVector = if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showToken) "Hide token" else "Show token"
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
                 )
@@ -116,7 +134,7 @@ fun CommunityApplyScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Auto-Submit at 00:00 CST", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Automatically sends unlock request right as daily quota opens",
+                            "Arms a countdown timer to fire right as daily quota opens",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -137,16 +155,52 @@ fun CommunityApplyScreen(
                 }
 
                 Button(
-                    onClick = onSubmit,
+                    onClick = {
+                        keyboardController?.hide()
+                        onSubmitNow()
+                    },
                     enabled = !state.isSubmitting,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    if (state.isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
                     Spacer(Modifier.width(8.dp))
-                    Text(if (state.isSubmitting) "Submitting..." else "Submit / Arm Unlock Request")
+                    Text(if (state.isSubmitting) "Checking & Applying..." else "Check Status & Submit Now")
+                }
+
+                if (state.autoSubmitAtMidnightCst) {
+                    OutlinedButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            onToggleArm()
+                        },
+                        enabled = !state.isSubmitting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (state.isArmed) Icons.Rounded.TimerOff else Icons.AutoMirrored.Rounded.ScheduleSend,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (state.isArmed) "Disarm Timer (${state.armedCountdown})"
+                            else "Arm Auto-Submit for 00:00 CST"
+                        )
+                    }
                 }
             }
         }
@@ -154,7 +208,7 @@ fun CommunityApplyScreen(
         // Result Card
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant
+            color = if (state.isApproved) StatusSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant
         ) {
             Column(
                 modifier = Modifier
@@ -162,7 +216,11 @@ fun CommunityApplyScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(state.lastResultTitle, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = state.lastResultTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (state.isApproved) StatusSuccess else MaterialTheme.colorScheme.onSurface
+                )
                 Text(
                     state.lastResultDetail,
                     style = MaterialTheme.typography.bodyMedium,

@@ -32,6 +32,7 @@ fun AssistantScreen(
     state: AssistantTaskState,
     onRomSelected: (Uri, String) -> Unit,
     onStartSideload: () -> Unit,
+    onCancelSideload: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -97,7 +98,9 @@ fun AssistantScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
-                .clickable { zipPicker.launch(arrayOf("application/zip", "*/*")) },
+                .clickable(enabled = !state.isRunning && !state.isInspecting) {
+                    zipPicker.launch(arrayOf("application/zip", "*/*"))
+                },
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, StatusSuccess.copy(alpha = 0.45f))
@@ -107,14 +110,18 @@ fun AssistantScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = StatusSuccess, modifier = Modifier.size(32.dp))
+                if (state.isInspecting) {
+                    CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 3.dp, color = StatusSuccess)
+                } else {
+                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = StatusSuccess, modifier = Modifier.size(32.dp))
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state.selectedRomName.ifBlank { "Select Official Recovery ROM (.zip)" },
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Device: ${device.codename}",
+                        text = if (state.romPackageInfo.isNotBlank()) state.romPackageInfo else "Device: ${device.codename}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -135,7 +142,7 @@ fun AssistantScreen(
 
         Button(
             onClick = onStartSideload,
-            enabled = !state.isRunning,
+            enabled = !state.isRunning && !state.isInspecting,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp),
@@ -144,6 +151,16 @@ fun AssistantScreen(
             Icon(Icons.Rounded.UploadFile, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text(if (state.isRunning) "Sideloading ROM..." else "Flash Recovery ROM")
+        }
+
+        if (state.isRunning) {
+            OutlinedButton(
+                onClick = onCancelSideload,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Cancel Sideload")
+            }
         }
     }
 }

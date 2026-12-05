@@ -63,10 +63,19 @@ enum class FlashMode(
     )
 }
 
+data class FastbootFlashStep(
+    val partition: String,
+    val imageFileName: String
+)
+
 data class FlashTaskState(
     val isRunning: Boolean = false,
+    val isInspecting: Boolean = false,
     val selectedFileName: String = "",
     val selectedFileUri: String = "",
+    val romValid: Boolean = false,
+    val detectedScripts: List<String> = emptyList(),
+    val detectedSteps: List<FastbootFlashStep> = emptyList(),
     val flashMode: FlashMode = FlashMode.CLEAN_ALL,
     val currentPartition: String = "",
     val completedPartitions: Int = 0,
@@ -89,8 +98,11 @@ data class UnlockStepState(
 
 data class AssistantTaskState(
     val isRunning: Boolean = false,
+    val isInspecting: Boolean = false,
     val selectedRomName: String = "",
     val selectedRomUri: String = "",
+    val romValid: Boolean = false,
+    val romPackageInfo: String = "",
     val progress: Float = 0f,
     val statusMessage: String = "Connect phone in Mi-Assistant mode (Volume Up + Power)",
     val deviceMiuiVersion: String = "—",
@@ -104,9 +116,12 @@ data class CommunityApplyState(
     val autoSubmitAtMidnightCst: Boolean = true,
     val offsetMillis: Int = -150,
     val isSubmitting: Boolean = false,
+    val isArmed: Boolean = false,
+    val armedCountdown: String = "",
     val lastResultTitle: String = "No request submitted yet",
     val lastResultDetail: String = "Quota resets daily at 00:00 Beijing Time (UTC+8)",
-    val isApproved: Boolean = false
+    val isApproved: Boolean = false,
+    val errorMessage: String? = null
 )
 
 data class RemoteZipEntry(

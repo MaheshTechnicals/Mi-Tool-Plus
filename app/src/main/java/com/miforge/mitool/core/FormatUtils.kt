@@ -23,6 +23,22 @@ object FormatUtils {
         return ZonedDateTime.now(beijingZone).format(timeFormatter)
     }
 
+    fun millisUntilBeijingMidnight(offsetMillis: Int = 0): Long {
+        val now = ZonedDateTime.now(beijingZone)
+        val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay(beijingZone)
+        val target = nextMidnight.plusNanos(offsetMillis.toLong() * 1_000_000L)
+        val diff = Duration.between(now, target).toMillis()
+        return if (diff > 0L) diff else Duration.between(now, nextMidnight).toMillis().coerceAtLeast(1L)
+    }
+
+    fun formatDuration(millis: Long): String {
+        val totalSeconds = (millis.coerceAtLeast(0L) + 500L) / 1000L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return String.format(Locale.US, "%02dh %02dm %02ds", hours, minutes, seconds)
+    }
+
     fun countdownToBeijingMidnight(): String {
         val now = ZonedDateTime.now(beijingZone)
         val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay(beijingZone)

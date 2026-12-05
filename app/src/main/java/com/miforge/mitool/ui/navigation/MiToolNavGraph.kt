@@ -9,8 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.*
-import com.miforge.mitool.viewmodel.MiToolViewModel
 import com.miforge.mitool.ui.screens.*
+import com.miforge.mitool.viewmodel.MiToolViewModel
 
 sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object Dashboard : Route("dashboard", "Home", Icons.Rounded.SpaceDashboard)
@@ -48,6 +48,16 @@ fun MiToolApp(viewModel: MiToolViewModel) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
+    val navigateToTab: (String) -> Unit = { routePath ->
+        navController.navigate(routePath) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -56,15 +66,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     topLevelTabs.forEach { tab ->
                         NavigationBarItem(
                             selected = currentRoute == tab.path,
-                            onClick = {
-                                navController.navigate(tab.path) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTab(tab.path) },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
                             label = { Text(tab.label) }
                         )
@@ -85,8 +87,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onScanUsb = viewModel::scanUsbDevices,
                     onRebootSystem = { viewModel.rebootDevice("") },
                     onRebootFastboot = { viewModel.rebootDevice("bootloader") },
-                    onOpenUnlock = { navController.navigate(Route.Unlock.path) },
-                    onOpenFlash = { navController.navigate(Route.Flash.path) },
+                    onOpenUnlock = { navigateToTab(Route.Unlock.path) },
+                    onOpenFlash = { navigateToTab(Route.Flash.path) },
                     onOpenAssistant = { navController.navigate(Route.Assistant.path) },
                     onOpenCommunity = { navController.navigate(Route.Community.path) },
                     onOpenExtractor = { navController.navigate(Route.Extractor.path) }
@@ -101,7 +103,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onSignIn = viewModel::signInMiAccount,
                     onSignOut = viewModel::signOutMiAccount,
                     onScanUsb = viewModel::scanUsbDevices,
-                    onFetchToken = viewModel::fetchUnlockTokenAndVerify
+                    onFetchToken = viewModel::fetchUnlockTokenAndVerify,
+                    onTokenCopied = { viewModel.showMessage("Unlock token copied to clipboard") }
                 )
             }
 
@@ -111,7 +114,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     state = flashState,
                     onRomSelected = viewModel::selectFastbootRom,
                     onModeChanged = viewModel::setFlashMode,
-                    onStartFlash = viewModel::startFastbootFlash
+                    onStartFlash = viewModel::startFastbootFlash,
+                    onCancelFlash = viewModel::cancelFastbootFlash
                 )
             }
 
@@ -121,6 +125,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     state = assistantState,
                     onRomSelected = viewModel::selectRecoveryRom,
                     onStartSideload = viewModel::startAssistantSideload,
+                    onCancelSideload = viewModel::cancelAssistantSideload,
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -131,7 +136,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onCookieChange = viewModel::updateCommunityCookie,
                     onAutoSubmitChange = viewModel::setCommunityAutoSubmit,
                     onOffsetChange = viewModel::setCommunityOffset,
-                    onSubmit = viewModel::submitCommunityRequest,
+                    onSubmitNow = viewModel::submitCommunityRequest,
+                    onToggleArm = viewModel::toggleArmedAutoSubmit,
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -142,7 +148,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onUrlChange = viewModel::updateExtractorUrl,
                     onSearchChange = viewModel::updateExtractorSearch,
                     onInspect = viewModel::inspectRemoteZip,
-                    onToggleEntry = viewModel::toggleRemoteEntrySelection,
+                    onSelectEntry = viewModel::selectRemoteEntry,
                     onExtractToUri = viewModel::extractSelectedToUri,
                     onBack = { navController.popBackStack() }
                 )

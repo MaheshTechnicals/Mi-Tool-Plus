@@ -15,14 +15,20 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.miforge.mitool.data.model.ConnectedDevice
 import com.miforge.mitool.data.model.ConnectionMode
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Manages USB OTG Host discovery, permissions, and Fastboot / Mi-Assistant sessions.
+ * Manages USB OTG Host discovery, permissions, and Fastboot / Mi-Assistant sessions off the main thread.
  */
 class UsbDeviceManager(private val context: Context) {
 
@@ -32,6 +38,8 @@ class UsbDeviceManager(private val context: Context) {
     }
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val usbMutex = Mutex()
 
     private val _deviceState = MutableStateFlow(ConnectedDevice())
     val deviceState: StateFlow<ConnectedDevice> = _deviceState.asStateFlow()
@@ -39,6 +47,7 @@ class UsbDeviceManager(private val context: Context) {
     private var activeConnection: UsbDeviceConnection? = null
     private var activeInterface: UsbInterface? = null
     private var activeFastboot: FastbootProtocol? = null
+    private var activeAdbSideload: AdbSideloadProtocol? = null
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -47,13 +56,17 @@ class UsbDeviceManager(private val context: Context) {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     val device = getParcelableDevice(intent)
                     if (granted && device != null) {
-                        inspectDevice(device)
+                        ioScope.launch { inspectDevice(device) }
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> scanDevices()
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    closeConnection()
-                    _deviceState.value = ConnectedDevice()
+                    ioScope.launch {
+                        usbMutex.withLock {
+                            closeConnectionLocked()
+                            _deviceState.value = ConnectedDevice()
+                        }
+                    }
                 }
             }
         }
@@ -76,16 +89,25 @@ class UsbDeviceManager(private val context: Context) {
 
     fun unregister() {
         runCatching { context.unregisterReceiver(usbReceiver) }
-        closeConnection()
+        ioScope.launch {
+            usbMutex.withLock { closeConnectionLocked() }
+            ioScope.cancel()
+        }
     }
 
     fun scanDevices() {
+        ioScope.launch { scanDevicesAndInspect() }
+    }
+
+    suspend fun scanDevicesAndInspect(): ConnectedDevice = withContext(Dispatchers.IO) {
         val devices = usbManager.deviceList.values
         val target = devices.firstOrNull { isTargetXiaomiOrFastboot(it) }
         if (target == null) {
-            closeConnection()
-            _deviceState.value = ConnectedDevice()
-            return
+            usbMutex.withLock {
+                closeConnectionLocked()
+                _deviceState.value = ConnectedDevice()
+            }
+            return@withContext _deviceState.value
         }
 
         if (!usbManager.hasPermission(target)) {
@@ -96,9 +118,11 @@ class UsbDeviceManager(private val context: Context) {
                 productId = target.productId
             )
             requestPermission(target)
-        } else {
-            inspectDevice(target)
+            return@withContext _deviceState.value
         }
+
+        inspectDevice(target)
+        _deviceState.value
     }
 
     private fun requestPermission(device: UsbDevice) {
@@ -127,8 +151,8 @@ class UsbDeviceManager(private val context: Context) {
         return false
     }
 
-    private fun inspectDevice(device: UsbDevice) {
-        closeConnection()
+    private suspend fun inspectDevice(device: UsbDevice) = usbMutex.withLock {
+        closeConnectionLocked()
         val fastbootIntf = findInterface(device, protocol = 0x03)
         val adbIntf = findInterface(device, protocol = 0x01)
 
@@ -150,31 +174,32 @@ class UsbDeviceManager(private val context: Context) {
         activeConnection = conn
         activeInterface = chosenIntf
 
-        if (fastbootIntf != null) {
-            val (inEp, outEp) = findBulkEndpoints(fastbootIntf)
-            if (inEp != null && outEp != null) {
-                val fb = FastbootProtocol(conn, inEp, outEp)
-                activeFastboot = fb
-                val product = fb.getVar("product").ifBlank { device.productName ?: "Xiaomi" }
-                val serial = fb.getVar("serialno").ifBlank { device.serialNumber ?: "—" }
-                val unlockedStr = fb.getVar("unlocked")
-                val anti = fb.getVar("anti").ifBlank { "1" }
-                val token = fb.getVar("token")
+        val (inEp, outEp) = findBulkEndpoints(chosenIntf)
+        if (fastbootIntf != null && inEp != null && outEp != null) {
+            val fb = FastbootProtocol(conn, inEp, outEp)
+            activeFastboot = fb
+            val product = fb.getVar("product").ifBlank { device.productName ?: "Xiaomi" }
+            val serial = fb.getVar("serialno").ifBlank { device.serialNumber ?: "—" }
+            val unlockedStr = fb.getVar("unlocked")
+            val anti = fb.getVar("anti").ifBlank { "1" }
+            val token = fb.getVar("token")
 
-                _deviceState.value = ConnectedDevice(
-                    mode = ConnectionMode.FASTBOOT,
-                    usbDeviceName = device.productName ?: "Xiaomi Fastboot",
-                    vendorId = device.vendorId,
-                    productId = device.productId,
-                    codename = product,
-                    serialNumber = serial,
-                    bootloaderUnlocked = unlockedStr.equals("yes", ignoreCase = true),
-                    antiRollbackVersion = anti,
-                    tokenAvailable = token.isNotBlank(),
-                    rawToken = token
-                )
-            }
+            _deviceState.value = ConnectedDevice(
+                mode = ConnectionMode.FASTBOOT,
+                usbDeviceName = device.productName ?: "Xiaomi Fastboot",
+                vendorId = device.vendorId,
+                productId = device.productId,
+                codename = product,
+                serialNumber = serial,
+                bootloaderUnlocked = unlockedStr.equals("yes", ignoreCase = true),
+                antiRollbackVersion = anti,
+                tokenAvailable = token.isNotBlank(),
+                rawToken = token
+            )
         } else {
+            if (inEp != null && outEp != null) {
+                activeAdbSideload = AdbSideloadProtocol(conn, inEp, outEp)
+            }
             _deviceState.value = ConnectedDevice(
                 mode = ConnectionMode.MI_ASSISTANT,
                 usbDeviceName = device.productName ?: "Xiaomi Mi-Assistant",
@@ -187,24 +212,64 @@ class UsbDeviceManager(private val context: Context) {
     }
 
     suspend fun rebootDevice(target: String = ""): Result<String> = withContext(Dispatchers.IO) {
-        val fb = activeFastboot ?: return@withContext Result.failure(
-            IllegalStateException("No Fastboot device connected over USB OTG")
-        )
-        val resp = fb.reboot(target)
-        if (resp.isSuccess) Result.success("Reboot command accepted")
-        else Result.failure(RuntimeException(resp.payload))
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("No Fastboot device connected over USB OTG")
+            )
+            val resp = fb.reboot(target)
+            if (resp.isSuccess) Result.success("Reboot command accepted")
+            else Result.failure(RuntimeException(resp.payload))
+        }
     }
 
     suspend fun fetchUnlockToken(): Result<String> = withContext(Dispatchers.IO) {
-        val fb = activeFastboot ?: return@withContext Result.failure(
-            IllegalStateException("Connect your Xiaomi phone in Fastboot mode first")
-        )
-        val token = fb.getVar("token")
-        if (token.isNotBlank()) {
-            _deviceState.value = _deviceState.value.copy(tokenAvailable = true, rawToken = token)
-            Result.success(token)
-        } else {
-            Result.failure(RuntimeException("Device did not return a bootloader token"))
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("Connect your Xiaomi phone in Fastboot mode first")
+            )
+            val token = fb.getVar("token")
+            if (token.isNotBlank()) {
+                _deviceState.value = _deviceState.value.copy(tokenAvailable = true, rawToken = token)
+                Result.success(token)
+            } else {
+                Result.failure(RuntimeException("Device did not return a bootloader token"))
+            }
+        }
+    }
+
+    suspend fun flashPartitionBytes(
+        partition: String,
+        imageBytes: ByteArray,
+        onProgress: (Float) -> Unit = {}
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val fb = activeFastboot ?: return@withContext Result.failure(
+                IllegalStateException("Fastboot device disconnected")
+            )
+            val resp = fb.flashPartition(partition, imageBytes, onProgress)
+            if (resp.isSuccess) Result.success(Unit)
+            else Result.failure(RuntimeException("Fastboot failed flashing $partition: ${resp.payload}"))
+        }
+    }
+
+    suspend fun sideloadZipStream(
+        totalBytes: Long,
+        streamProvider: () -> java.io.InputStream,
+        onProgress: (Float) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        usbMutex.withLock {
+            val adb = activeAdbSideload ?: return@withContext Result.failure(
+                IllegalStateException("Mi-Assistant / ADB Sideload device not connected")
+            )
+            streamProvider().use { stream ->
+                adb.sideloadStream(
+                    totalBytes = totalBytes,
+                    inputStream = stream,
+                    onProgress = onProgress,
+                    isCancelled = isCancelled
+                )
+            }
         }
     }
 
@@ -236,8 +301,9 @@ class UsbDeviceManager(private val context: Context) {
         return inEp to outEp
     }
 
-    private fun closeConnection() {
+    private fun closeConnectionLocked() {
         activeFastboot = null
+        activeAdbSideload = null
         activeInterface?.let { intf -> runCatching { activeConnection?.releaseInterface(intf) } }
         runCatching { activeConnection?.close() }
         activeInterface = null
