@@ -85,8 +85,12 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.tukaani.xz)
+    implementation(libs.apache.commons.compress)
+    implementation("com.github.luben:zstd-jni:${libs.versions.zstdJni.get()}@aar")
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
+    testImplementation(libs.zstd.jni.jvm)
     debugImplementation(libs.androidx.ui.tooling)
 }

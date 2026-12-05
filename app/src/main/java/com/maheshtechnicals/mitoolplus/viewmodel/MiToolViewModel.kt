@@ -32,6 +32,8 @@ import com.maheshtechnicals.mitoolplus.data.model.CommunityApplyState
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
 import com.maheshtechnicals.mitoolplus.data.model.DataCenterRegion
+import com.maheshtechnicals.mitoolplus.data.model.ExtractorFilter
+import com.maheshtechnicals.mitoolplus.data.model.ExtractorSourceTab
 import com.maheshtechnicals.mitoolplus.data.model.ExtractorState
 import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
 import com.maheshtechnicals.mitoolplus.data.model.FastbootFlashStep
@@ -49,6 +51,7 @@ import com.maheshtechnicals.mitoolplus.data.repository.SettingsRepository
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
 import com.maheshtechnicals.mitoolplus.usb.SparseImageHelper
 import com.maheshtechnicals.mitoolplus.usb.UsbDeviceManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -108,6 +111,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private var sideloadJob: Job? = null
     private var communityArmJob: Job? = null
     private var revealTokenJob: Job? = null
+    private var extractorJob: Job? = null
 
     private var currentDeviceId: String = ""
 
@@ -2066,7 +2070,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { historyRepo.restoreRun(run) }
     }
 
-    // ---- Remote Firmware Extractor (fcetool) ----
+    // ---- Remote Firmware Extractor (fcetool + payload.bin) ----
 
     fun updateExtractorUrl(url: String) {
         _extractorState.update { it.copy(romUrl = url, errorMessage = null) }
@@ -2074,6 +2078,14 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateExtractorSearch(query: String) {
         _extractorState.update { it.copy(searchQuery = query) }
+    }
+
+    fun updateExtractorFilter(filter: ExtractorFilter) {
+        _extractorState.update { it.copy(quickFilter = filter) }
+    }
+
+    fun selectExtractorTab(tab: ExtractorSourceTab) {
+        _extractorState.update { it.copy(activeTab = tab) }
     }
 
     fun selectRemoteEntry(fileName: String) {
@@ -2086,36 +2098,78 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectPayloadPartition(partitionName: String) {
+        _extractorState.update { state ->
+            state.copy(
+                partitions = state.partitions.map { part ->
+                    part.copy(isSelected = part.partitionName == partitionName && !part.isSelected)
+                }
+            )
+        }
+    }
+
+    fun cancelExtractorOperation() {
+        extractorJob?.cancel()
+        extractorJob = null
+        _extractorState.update {
+            it.copy(
+                isInspecting = false,
+                isExtracting = false,
+                extractProgress = 0f,
+                statusMessage = "Operation cancelled"
+            )
+        }
+    }
+
     fun inspectRemoteZip() {
         val url = _extractorState.value.romUrl.trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            _extractorState.update { it.copy(errorMessage = "Enter a valid http:// or https:// firmware .zip URL") }
+            _extractorState.update { it.copy(errorMessage = "Enter a valid http:// or https:// firmware .zip or payload.bin URL") }
             return
         }
-        viewModelScope.launch {
+        extractorJob?.cancel()
+        extractorJob = viewModelScope.launch {
             _extractorState.update {
                 it.copy(
                     isInspecting = true,
                     errorMessage = null,
-                    statusMessage = "Reading remote ZIP directory via HTTP Range requests..."
+                    lastExtractedSummary = null,
+                    archiveInfo = null,
+                    entries = emptyList(),
+                    partitions = emptyList(),
+                    statusMessage = "Reading remote ZIP64 / payload.bin directory via HTTP Range requests..."
                 )
             }
-            val result = remoteZipExtractor.listRemoteZipEntries(url)
+            val result = remoteZipExtractor.inspectRemoteArchive(url)
             result.fold(
-                onSuccess = { list ->
+                onSuccess = { inspection ->
+                    val hasPartitions = inspection.partitions.isNotEmpty()
+                    val defaultTab = if (hasPartitions) ExtractorSourceTab.PAYLOAD_PARTITIONS else ExtractorSourceTab.ZIP_ENTRIES
+                    val summaryMsg = when {
+                        hasPartitions && inspection.entries.isNotEmpty() ->
+                            "Found ${inspection.partitions.size} OTA partitions inside payload.bin & ${inspection.entries.size} ZIP entries."
+                        hasPartitions ->
+                            "Found ${inspection.partitions.size} OTA partitions inside remote payload.bin."
+                        else ->
+                            "Found ${inspection.entries.size} files inside remote archive. Select a file to extract."
+                    }
                     _extractorState.update {
                         it.copy(
                             isInspecting = false,
-                            entries = list,
-                            statusMessage = "Found ${list.size} files inside remote archive. Select a file to extract."
+                            archiveInfo = inspection.archiveInfo,
+                            entries = inspection.entries,
+                            partitions = inspection.partitions,
+                            activeTab = defaultTab,
+                            statusMessage = summaryMsg
                         )
                     }
                 },
                 onFailure = { err ->
+                    if (err is CancellationException) return@fold
                     _extractorState.update {
                         it.copy(
                             isInspecting = false,
-                            errorMessage = err.message ?: "Failed to read remote ZIP archive"
+                            errorMessage = err.message ?: "Failed to read remote archive"
                         )
                     }
                 }
@@ -2124,44 +2178,74 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun extractSelectedToUri(targetUri: Uri) {
-        val selected = _extractorState.value.entries.firstOrNull { it.isSelected }
-        if (selected == null) {
-            _snackbarMessage.value = "Select a file from the list first"
+        val st = _extractorState.value
+        val activeTab = st.activeTab
+        val selectedPartition = if (activeTab == ExtractorSourceTab.PAYLOAD_PARTITIONS) {
+            st.partitions.firstOrNull { it.isSelected }
+        } else null
+        val selectedEntry = if (activeTab == ExtractorSourceTab.ZIP_ENTRIES) {
+            st.entries.firstOrNull { it.isSelected }
+        } else null
+
+        if (selectedPartition == null && selectedEntry == null) {
+            _snackbarMessage.value = "Select a partition or file from the list first"
             return
         }
-        viewModelScope.launch {
+
+        extractorJob?.cancel()
+        extractorJob = viewModelScope.launch {
+            val label = selectedPartition?.let { "${it.partitionName}.img" } ?: selectedEntry!!.fileName.substringAfterLast("/")
             _extractorState.update {
                 it.copy(
                     isExtracting = true,
                     extractProgress = 0f,
                     errorMessage = null,
-                    statusMessage = "Extracting ${selected.fileName}..."
+                    lastExtractedSummary = null,
+                    statusMessage = "Streaming & extracting $label via HTTP Range..."
                 )
             }
             val resolver = getApplication<Application>().contentResolver
             val result = runCatching {
                 resolver.openOutputStream(targetUri)?.use { out ->
-                    remoteZipExtractor.extractEntryToStream(
-                        zipUrl = _extractorState.value.romUrl.trim(),
-                        entry = selected,
-                        output = out
-                    ) { progress ->
-                        _extractorState.update { it.copy(extractProgress = progress) }
-                    }.getOrThrow()
+                    if (selectedPartition != null) {
+                        val info = st.archiveInfo ?: error("Inspect the remote archive first.")
+                        val extractRes = remoteZipExtractor.extractPayloadPartitionToStream(
+                            zipUrl = st.romUrl.trim(),
+                            partition = selectedPartition,
+                            archiveInfo = info,
+                            output = out
+                        ) { progress ->
+                            _extractorState.update { it.copy(extractProgress = progress) }
+                        }.getOrThrow()
+                        val shaTag = if (extractRes.sha256Verified) " • SHA-256 verified ✓" else ""
+                        "$label (${FormatUtils.formatBytes(extractRes.bytesWritten)})$shaTag"
+                    } else {
+                        val entry = selectedEntry!!
+                        val bytes = remoteZipExtractor.extractEntryToStream(
+                            zipUrl = st.archiveInfo?.resolvedUrl?.ifBlank { st.romUrl.trim() } ?: st.romUrl.trim(),
+                            entry = entry,
+                            output = out
+                        ) { progress ->
+                            _extractorState.update { it.copy(extractProgress = progress) }
+                        }.getOrThrow()
+                        "$label (${FormatUtils.formatBytes(bytes)})"
+                    }
                 } ?: error("Could not open destination file for writing")
             }
             result.fold(
-                onSuccess = { bytes ->
+                onSuccess = { summaryText ->
                     _extractorState.update {
                         it.copy(
                             isExtracting = false,
                             extractProgress = 1f,
-                            statusMessage = "Extracted ${selected.fileName} (${FormatUtils.formatBytes(bytes)}) successfully!"
+                            lastExtractedSummary = summaryText,
+                            statusMessage = "Extracted $summaryText successfully!"
                         )
                     }
-                    _snackbarMessage.value = "Saved ${selected.fileName}"
+                    _snackbarMessage.value = "Saved $label"
                 },
                 onFailure = { err ->
+                    if (err is CancellationException) return@fold
                     _extractorState.update {
                         it.copy(
                             isExtracting = false,

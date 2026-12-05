@@ -194,9 +194,14 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     state = extractorState,
                     onUrlChange = viewModel::updateExtractorUrl,
                     onSearchChange = viewModel::updateExtractorSearch,
+                    onFilterChange = viewModel::updateExtractorFilter,
+                    onTabSelect = viewModel::selectExtractorTab,
                     onInspect = viewModel::inspectRemoteZip,
+                    onCancel = viewModel::cancelExtractorOperation,
                     onSelectEntry = viewModel::selectRemoteEntry,
+                    onSelectPartition = viewModel::selectPayloadPartition,
                     onExtractToUri = viewModel::extractSelectedToUri,
+                    onShowMessage = viewModel::showMessage,
                     onBack = { navController.popBackStack() }
                 )
             }

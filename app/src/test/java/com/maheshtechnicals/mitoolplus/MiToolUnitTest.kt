@@ -6,6 +6,7 @@ import com.maheshtechnicals.mitoolplus.core.MiAssistantClient
 import com.maheshtechnicals.mitoolplus.core.MiFlashRomManager
 import com.maheshtechnicals.mitoolplus.core.RawApiCallResult
 import com.maheshtechnicals.mitoolplus.core.RecoveryRomInspector
+import com.maheshtechnicals.mitoolplus.core.RemotePayloadParser
 import com.maheshtechnicals.mitoolplus.core.RemoteZipExtractor
 import com.maheshtechnicals.mitoolplus.core.TgzRomParser
 import com.maheshtechnicals.mitoolplus.core.XiaomiCommunityClient
@@ -492,6 +493,217 @@ class MiToolUnitTest {
         assertEquals(0, summary.badResponseCount)
         assertTrue(logs.any { it.second.contains("100003") })
         assertTrue(logs.any { it.first == ApplyLogLevel.SUCCESS && it.second.contains("APPROVED") })
+    }
+
+    @Test
+    fun remoteZipExtractor_parsesZip64ExtraFieldOffsetsAndSizes() {
+        val fileName = "payload.bin".toByteArray(Charsets.UTF_8)
+        val zip64Extra = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x0001.toShort()) // ZIP64 extra field tag
+            putShort(24.toShort())     // data size (3 * 8 bytes)
+            putLong(5_500_000_000L)    // uncompressed size (>4 GB)
+            putLong(5_500_000_000L)    // compressed size (>4 GB)
+            putLong(4_300_000_000L)    // local header offset (>4 GB)
+        }.array()
+
+        val cdEntry = ByteBuffer.allocate(46 + fileName.size + zip64Extra.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x02014b50)
+            putShort(45.toShort())     // version made by
+            putShort(45.toShort())     // version needed
+            putShort(0)                // flags
+            putShort(0)                // method STORED
+            putShort(0); putShort(0)   // mod time / date
+            putInt(0)                  // crc
+            putInt(0xFFFFFFFF.toInt()) // 32-bit comp size overflow sentinel
+            putInt(0xFFFFFFFF.toInt()) // 32-bit uncomp size overflow sentinel
+            putShort(fileName.size.toShort())
+            putShort(zip64Extra.size.toShort())
+            putShort(0)                // comment len
+            putShort(0); putShort(0)   // disk / internal attrs
+            putInt(0)                  // external attrs
+            putInt(0xFFFFFFFF.toInt()) // 32-bit local offset overflow sentinel
+            put(fileName)
+            put(zip64Extra)
+        }.array()
+
+        val entries = RemoteZipExtractor.parseCentralDirectoryBytes(cdEntry)
+        assertEquals(1, entries.size)
+        assertEquals("payload.bin", entries[0].fileName)
+        assertEquals(5_500_000_000L, entries[0].uncompressedSize)
+        assertEquals(5_500_000_000L, entries[0].compressedSize)
+        assertEquals(4_300_000_000L, entries[0].localHeaderOffset)
+    }
+
+    @Test
+    fun remoteZipExtractor_inspectsAndExtractsPayloadPartitionsViaHttpRangeWithRedirectAndSha256() = runBlocking {
+        // Build an original 13,000-byte fake boot.img spanning RAW + XZ + ZSTD + BZ2 blocks
+        val blockSize = 4096
+        val bootRaw = ByteArray(13_000) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val bootDigest = java.security.MessageDigest.getInstance("SHA-256").digest(bootRaw)
+
+        val blk0 = bootRaw.copyOfRange(0, 4096)
+        val blk1 = bootRaw.copyOfRange(4096, 8192)
+        val blk2 = bootRaw.copyOfRange(8192, 12288)
+        val blk3Padded = ByteArray(4096).also { dst ->
+            System.arraycopy(bootRaw, 12288, dst, 0, bootRaw.size - 12288)
+        }
+
+        val xzBlob = ByteArrayOutputStream().also { out ->
+            org.tukaani.xz.XZOutputStream(out, org.tukaani.xz.LZMA2Options(1)).use { it.write(blk1) }
+        }.toByteArray()
+        val zstdBlob = com.github.luben.zstd.Zstd.compress(blk2)
+        val bzBlob = ByteArrayOutputStream().also { out ->
+            org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream(out).use { it.write(blk3Padded) }
+        }.toByteArray()
+
+        val blobsConcat = ByteArrayOutputStream().apply {
+            write(blk0)
+            write(xzBlob)
+            write(zstdBlob)
+            write(bzBlob)
+        }.toByteArray()
+
+        val off0 = 0L
+        val off1 = blk0.size.toLong()
+        val off2 = off1 + xzBlob.size
+        val off3 = off2 + zstdBlob.size
+
+        fun encodeExtent(start: Long, count: Long): ByteArray = ByteArrayOutputStream().also { o ->
+            writeProtoVarintField(o, 1, start)
+            writeProtoVarintField(o, 2, count)
+        }.toByteArray()
+
+        fun encodeOp(type: Int, dataOffset: Long, dataLen: Long, startBlk: Long): ByteArray = ByteArrayOutputStream().also { o ->
+            writeProtoVarintField(o, 1, type.toLong())
+            writeProtoVarintField(o, 2, dataOffset)
+            writeProtoVarintField(o, 3, dataLen)
+            writeProtoBytesField(o, 6, encodeExtent(startBlk, 1L))
+        }.toByteArray()
+
+        val partInfoBytes = ByteArrayOutputStream().also { o ->
+            writeProtoVarintField(o, 1, bootRaw.size.toLong())
+            writeProtoBytesField(o, 2, bootDigest)
+        }.toByteArray()
+
+        val bootUpdateBytes = ByteArrayOutputStream().also { o ->
+            writeProtoBytesField(o, 1, "boot".toByteArray(Charsets.UTF_8))
+            writeProtoBytesField(o, 7, partInfoBytes)
+            writeProtoBytesField(o, 8, encodeOp(RemotePayloadParser.OP_REPLACE, off0, blk0.size.toLong(), 0L))
+            writeProtoBytesField(o, 8, encodeOp(RemotePayloadParser.OP_REPLACE_XZ, off1, xzBlob.size.toLong(), 1L))
+            writeProtoBytesField(o, 8, encodeOp(RemotePayloadParser.OP_REPLACE_ZSTD, off2, zstdBlob.size.toLong(), 2L))
+            writeProtoBytesField(o, 8, encodeOp(RemotePayloadParser.OP_REPLACE_BZ, off3, bzBlob.size.toLong(), 3L))
+        }.toByteArray()
+
+        val manifestBytes = ByteArrayOutputStream().also { o ->
+            writeProtoVarintField(o, 3, blockSize.toLong())
+            writeProtoVarintField(o, 12, 0L)
+            writeProtoBytesField(o, 13, bootUpdateBytes)
+            writeProtoBytesField(o, 18, "2026-12-01".toByteArray(Charsets.UTF_8))
+        }.toByteArray()
+
+        val payloadBytes = ByteArrayOutputStream().also { o ->
+            o.write("CrAU".toByteArray(Charsets.US_ASCII))
+            o.write(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(2L).array())
+            o.write(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(manifestBytes.size.toLong()).array())
+            o.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(0).array())
+            o.write(manifestBytes)
+            o.write(blobsConcat)
+        }.toByteArray()
+
+        // Package payload.bin STORED inside a ZIP archive (standard Xiaomi A/B OTA format)
+        val zipBytes = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { zos ->
+                val crc = java.util.zip.CRC32().apply { update(payloadBytes) }.value
+                val storedEntry = ZipEntry("payload.bin").apply {
+                    method = ZipEntry.STORED
+                    size = payloadBytes.size.toLong()
+                    compressedSize = payloadBytes.size.toLong()
+                    this.crc = crc
+                }
+                zos.putNextEntry(storedEntry)
+                zos.write(payloadBytes)
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("META-INF/com/android/metadata"))
+                zos.write("post-build=Xiaomi/fuxi/2.0\n".toByteArray())
+                zos.closeEntry()
+            }
+        }.toByteArray()
+
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/redirect") { exchange ->
+            exchange.responseHeaders.add("Location", "/rom.zip")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/rom.zip") { exchange ->
+            val rangeHdr = exchange.requestHeaders.getFirst("Range")
+            if (exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
+                exchange.responseHeaders.add("Content-Length", zipBytes.size.toString())
+                exchange.sendResponseHeaders(200, -1)
+            } else if (rangeHdr != null && rangeHdr.startsWith("bytes=")) {
+                val (s, e) = rangeHdr.removePrefix("bytes=").split("-")
+                val start = s.toInt()
+                val end = minOf(e.toIntOrNull() ?: (zipBytes.size - 1), zipBytes.size - 1)
+                val len = end - start + 1
+                exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${zipBytes.size}")
+                exchange.sendResponseHeaders(206, len.toLong())
+                exchange.responseBody.use { it.write(zipBytes, start, len) }
+            } else {
+                exchange.sendResponseHeaders(200, zipBytes.size.toLong())
+                exchange.responseBody.use { it.write(zipBytes) }
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}/redirect"
+            val extractor = RemoteZipExtractor()
+            val inspection = extractor.inspectRemoteArchive(baseUrl).getOrThrow()
+
+            assertTrue(inspection.archiveInfo.hasPayloadBin)
+            assertEquals("2026-12-01", inspection.archiveInfo.securityPatchLevel)
+            assertEquals(1, inspection.partitions.size)
+            assertEquals("boot", inspection.partitions[0].partitionName)
+            assertEquals(bootRaw.size.toLong(), inspection.partitions[0].sizeBytes)
+
+            val extractedOut = ByteArrayOutputStream()
+            val extractRes = extractor.extractPayloadPartitionToStream(
+                zipUrl = baseUrl,
+                partition = inspection.partitions[0],
+                archiveInfo = inspection.archiveInfo,
+                output = extractedOut
+            ).getOrThrow()
+
+            assertTrue(extractRes.sha256Verified)
+            assertEquals(bootRaw.size.toLong(), extractRes.bytesWritten)
+            assertTrue(bootRaw.contentEquals(extractedOut.toByteArray()))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    private fun writeProtoVarint(out: ByteArrayOutputStream, value: Long) {
+        var v = value
+        while (true) {
+            if ((v and 0x7FL.inv()) == 0L) {
+                out.write(v.toInt())
+                return
+            }
+            out.write(((v.toInt() and 0x7F) or 0x80))
+            v = v ushr 7
+        }
+    }
+
+    private fun writeProtoVarintField(out: ByteArrayOutputStream, fieldNumber: Int, value: Long) {
+        writeProtoVarint(out, ((fieldNumber shl 3) or 0).toLong())
+        writeProtoVarint(out, value)
+    }
+
+    private fun writeProtoBytesField(out: ByteArrayOutputStream, fieldNumber: Int, data: ByteArray) {
+        writeProtoVarint(out, ((fieldNumber shl 3) or 2).toLong())
+        writeProtoVarint(out, data.size.toLong())
+        out.write(data)
     }
 
     private fun buildZip(files: Map<String, ByteArray>): ByteArray {

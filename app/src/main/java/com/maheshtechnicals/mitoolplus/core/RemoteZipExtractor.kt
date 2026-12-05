@@ -1,8 +1,13 @@
 package com.maheshtechnicals.mitoolplus.core
 
+import com.maheshtechnicals.mitoolplus.data.model.RemoteArchiveInfo
+import com.maheshtechnicals.mitoolplus.data.model.RemotePayloadPartition
 import com.maheshtechnicals.mitoolplus.data.model.RemoteZipEntry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -13,18 +18,31 @@ import java.nio.ByteOrder
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 
+data class RemoteInspectionResult(
+    val archiveInfo: RemoteArchiveInfo,
+    val entries: List<RemoteZipEntry>,
+    val partitions: List<RemotePayloadPartition>
+)
+
 /**
- * Native Kotlin port of fcetool: inspects and extracts individual files (e.g. boot.img,
- * init_boot.img, vbmeta.img) from remote Xiaomi firmware ZIP archives using HTTP Range
- * requests without downloading the entire multi-GB archive.
+ * Remote firmware archive & OTA payload inspector/extractor:
+ * - Full ZIP32 & ZIP64 (>4 GB HyperOS ROMs) support over HTTP Range requests
+ * - Automatic detection & parsing of Android OTA `payload.bin` (inside ZIP or direct URL)
+ * - Cross-protocol HTTP redirect handling (`http -> https`) with `Range` preservation
  */
 class RemoteZipExtractor {
 
     companion object {
         private const val EOCD_SIGNATURE = 0x06054b50
+        private const val ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50
+        private const val ZIP64_EOCD_SIGNATURE = 0x06064b50
         private const val CENTRAL_DIR_SIGNATURE = 0x02014b50
         private const val LOCAL_HEADER_SIGNATURE = 0x04034b50
+        private const val ZIP64_EXTRA_HEADER_ID = 0x0001
+        private const val ZIP32_MAX_UINT = 0xFFFFFFFFL
+        private const val ZIP32_MAX_USHORT = 0xFFFF
         private const val TAIL_FETCH_SIZE = 65_557L
+        private const val MAX_REDIRECTS = 6
         private val CONTENT_RANGE_TOTAL_REGEX = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
 
         internal fun parseCentralDirectoryBytes(cd: ByteArray): List<RemoteZipEntry> {
@@ -34,15 +52,36 @@ class RemoteZipExtractor {
             while (pos + 46 <= cd.size) {
                 if (buf.getInt(pos) != CENTRAL_DIR_SIGNATURE) break
                 val method = buf.getShort(pos + 10).toInt() and 0xFFFF
-                val compSize = buf.getInt(pos + 20).toLong() and 0xFFFFFFFFL
-                val uncompSize = buf.getInt(pos + 24).toLong() and 0xFFFFFFFFL
+                var compSize = buf.getInt(pos + 20).toLong() and 0xFFFFFFFFL
+                var uncompSize = buf.getInt(pos + 24).toLong() and 0xFFFFFFFFL
                 val nameLen = buf.getShort(pos + 28).toInt() and 0xFFFF
                 val extraLen = buf.getShort(pos + 30).toInt() and 0xFFFF
                 val commentLen = buf.getShort(pos + 32).toInt() and 0xFFFF
-                val localOffset = buf.getInt(pos + 42).toLong() and 0xFFFFFFFFL
+                var localOffset = buf.getInt(pos + 42).toLong() and 0xFFFFFFFFL
 
                 if (pos + 46 + nameLen > cd.size) break
                 val name = String(cd, pos + 46, nameLen, Charsets.UTF_8)
+
+                // Decode ZIP64 extended information extra field (0x0001) when 32-bit fields overflow
+                val extraStart = pos + 46 + nameLen
+                if (extraLen > 0 && extraStart + extraLen <= cd.size &&
+                    (uncompSize == ZIP32_MAX_UINT || compSize == ZIP32_MAX_UINT || localOffset == ZIP32_MAX_UINT)
+                ) {
+                    val zip64 = readZip64ExtraField(
+                        cd = cd,
+                        extraStart = extraStart,
+                        extraLen = extraLen,
+                        needUncomp = uncompSize == ZIP32_MAX_UINT,
+                        needComp = compSize == ZIP32_MAX_UINT,
+                        needOffset = localOffset == ZIP32_MAX_UINT
+                    )
+                    if (zip64 != null) {
+                        uncompSize = zip64.first ?: uncompSize
+                        compSize = zip64.second ?: compSize
+                        localOffset = zip64.third ?: localOffset
+                    }
+                }
+
                 if (!name.endsWith("/")) {
                     entries.add(
                         RemoteZipEntry(
@@ -59,6 +98,43 @@ class RemoteZipExtractor {
             return entries
         }
 
+        private fun readZip64ExtraField(
+            cd: ByteArray,
+            extraStart: Int,
+            extraLen: Int,
+            needUncomp: Boolean,
+            needComp: Boolean,
+            needOffset: Boolean
+        ): Triple<Long?, Long?, Long?>? {
+            val buf = ByteBuffer.wrap(cd).order(ByteOrder.LITTLE_ENDIAN)
+            var cursor = extraStart
+            val extraEnd = extraStart + extraLen
+            while (cursor + 4 <= extraEnd) {
+                val headerId = buf.getShort(cursor).toInt() and 0xFFFF
+                val dataSize = buf.getShort(cursor + 2).toInt() and 0xFFFF
+                val fieldDataStart = cursor + 4
+                val fieldDataEnd = (fieldDataStart + dataSize).coerceAtMost(extraEnd)
+                if (headerId == ZIP64_EXTRA_HEADER_ID) {
+                    var p = fieldDataStart
+                    var uncomp: Long? = null
+                    var comp: Long? = null
+                    var offset: Long? = null
+                    if (needUncomp && p + 8 <= fieldDataEnd) {
+                        uncomp = buf.getLong(p); p += 8
+                    }
+                    if (needComp && p + 8 <= fieldDataEnd) {
+                        comp = buf.getLong(p); p += 8
+                    }
+                    if (needOffset && p + 8 <= fieldDataEnd) {
+                        offset = buf.getLong(p)
+                    }
+                    return Triple(uncomp, comp, offset)
+                }
+                cursor = fieldDataStart + dataSize
+            }
+            return null
+        }
+
         internal fun findEocdOffsetInTail(data: ByteArray): Int {
             for (i in data.size - 22 downTo 0) {
                 val sig = ByteBuffer.wrap(data, i, 4).order(ByteOrder.LITTLE_ENDIAN).int
@@ -68,35 +144,184 @@ class RemoteZipExtractor {
         }
     }
 
-    suspend fun listRemoteZipEntries(zipUrl: String): Result<List<RemoteZipEntry>> =
+    suspend fun inspectRemoteArchive(zipUrl: String): Result<RemoteInspectionResult> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val contentLength = fetchContentLength(zipUrl)
-                require(contentLength > 22) { "Remote server did not return a valid ZIP size." }
+                val (resolvedUrl, contentLength) = resolveAndFetchLength(zipUrl)
+                require(contentLength > 24) { "Remote server did not return a valid archive size." }
 
+                // Check if URL points directly to an uncompressed Android OTA payload.bin
+                val headProbe = fetchRange(resolvedUrl, 0L, minOf(23L, contentLength - 1L))
+                if (RemotePayloadParser.isCrAuHeader(headProbe)) {
+                    val header = RemotePayloadParser.parseHeader(headProbe)
+                    val manifestBytes = fetchRange(
+                        resolvedUrl,
+                        RemotePayloadParser.HEADER_BYTES.toLong(),
+                        RemotePayloadParser.HEADER_BYTES.toLong() + header.manifestSize - 1L
+                    )
+                    val manifest = RemotePayloadParser.parseManifest(manifestBytes)
+                    val info = RemoteArchiveInfo(
+                        resolvedUrl = resolvedUrl,
+                        archiveSizeBytes = contentLength,
+                        isZip64 = contentLength > ZIP32_MAX_UINT,
+                        zipEntryCount = 0,
+                        hasPayloadBin = true,
+                        payloadDataStartOffset = 0L,
+                        payloadBlobsOffset = header.blobsOffsetInPayload,
+                        payloadBlockSize = manifest.blockSize,
+                        payloadMinorVersion = manifest.minorVersion,
+                        securityPatchLevel = manifest.securityPatchLevel,
+                        partitionCount = manifest.partitions.size
+                    )
+                    return@runCatching RemoteInspectionResult(
+                        archiveInfo = info,
+                        entries = emptyList(),
+                        partitions = manifest.partitions
+                    )
+                }
+
+                // Standard / ZIP64 central directory inspection via tail Range fetch
                 val tailStart = maxOf(0L, contentLength - TAIL_FETCH_SIZE)
-                val tailBytes = fetchRange(zipUrl, tailStart, contentLength - 1)
+                val tailBytes = fetchRange(resolvedUrl, tailStart, contentLength - 1L)
 
                 val eocdOffset = findEocdOffsetInTail(tailBytes)
-                require(eocdOffset >= 0) { "ZIP End-of-Central-Directory record not found." }
+                require(eocdOffset >= 0) { "ZIP End-of-Central-Directory record not found (not a valid ZIP or payload.bin)." }
 
                 val eocdBuf = ByteBuffer.wrap(tailBytes, eocdOffset, tailBytes.size - eocdOffset)
                     .slice()
                     .order(ByteOrder.LITTLE_ENDIAN)
 
-                val cdSize = eocdBuf.getInt(12).toLong() and 0xFFFFFFFFL
-                val cdOffset = eocdBuf.getInt(16).toLong() and 0xFFFFFFFFL
-                require(cdSize > 0 && cdOffset + cdSize <= contentLength) {
-                    "Invalid ZIP central directory bounds (ZIP64 archives >4 GB require 64-bit EOCD)."
+                val totalEntries32 = eocdBuf.getShort(10).toInt() and 0xFFFF
+                var cdSize = eocdBuf.getInt(12).toLong() and 0xFFFFFFFFL
+                var cdOffset = eocdBuf.getInt(16).toLong() and 0xFFFFFFFFL
+                var isZip64 = false
+
+                val needsZip64 = cdSize == ZIP32_MAX_UINT ||
+                    cdOffset == ZIP32_MAX_UINT ||
+                    totalEntries32 == ZIP32_MAX_USHORT
+
+                if (needsZip64 || eocdOffset >= 20) {
+                    val locatorPos = eocdOffset - 20
+                    if (locatorPos >= 0) {
+                        val locBuf = ByteBuffer.wrap(tailBytes, locatorPos, 20).slice().order(ByteOrder.LITTLE_ENDIAN)
+                        if (locBuf.getInt(0) == ZIP64_EOCD_LOCATOR_SIGNATURE) {
+                            isZip64 = true
+                            val zip64EocdOffset = locBuf.getLong(8)
+                            require(zip64EocdOffset in 0L until contentLength - 55L) {
+                                "Invalid ZIP64 EOCD offset: $zip64EocdOffset"
+                            }
+                            val zip64Record = if (zip64EocdOffset >= tailStart && (zip64EocdOffset - tailStart + 56L) <= tailBytes.size) {
+                                val rel = (zip64EocdOffset - tailStart).toInt()
+                                tailBytes.copyOfRange(rel, rel + 56)
+                            } else {
+                                fetchRange(resolvedUrl, zip64EocdOffset, zip64EocdOffset + 55L)
+                            }
+                            require(zip64Record.size == 56) { "Failed to read ZIP64 EOCD record." }
+                            val z64Buf = ByteBuffer.wrap(zip64Record).order(ByteOrder.LITTLE_ENDIAN)
+                            require(z64Buf.getInt(0) == ZIP64_EOCD_SIGNATURE) { "Invalid ZIP64 EOCD signature." }
+                            cdSize = z64Buf.getLong(40)
+                            cdOffset = z64Buf.getLong(48)
+                        }
+                    }
                 }
 
-                val cdBytes = fetchRange(zipUrl, cdOffset, cdOffset + cdSize - 1)
+                require(cdSize > 0L && cdOffset >= 0L && cdOffset + cdSize <= contentLength) {
+                    "Invalid ZIP central directory bounds (cdOffset=$cdOffset, cdSize=$cdSize)."
+                }
+
+                val cdBytes = fetchRange(resolvedUrl, cdOffset, cdOffset + cdSize - 1L)
                 require(cdBytes.size >= 4 && ByteBuffer.wrap(cdBytes, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int == CENTRAL_DIR_SIGNATURE) {
                     "Server did not return a valid ZIP Central Directory (HTTP Range may not be supported)."
                 }
-                parseCentralDirectoryBytes(cdBytes)
+                val entries = parseCentralDirectoryBytes(cdBytes)
+
+                // Check for Android A/B OTA payload.bin inside the ZIP archive
+                val payloadEntry = entries.firstOrNull {
+                    it.fileName.equals("payload.bin", ignoreCase = true) ||
+                        it.fileName.endsWith("/payload.bin", ignoreCase = true)
+                }
+
+                var partitions = emptyList<RemotePayloadPartition>()
+                var payloadDataStart = 0L
+                var payloadBlobsOffset = 0L
+                var payloadBlockSize = 4096
+                var payloadMinorVersion = 0
+                var securityPatch = ""
+
+                if (payloadEntry != null && payloadEntry.compressionMethod == 0 && payloadEntry.uncompressedSize > RemotePayloadParser.HEADER_BYTES) {
+                    runCatching {
+                        val lh = fetchRange(resolvedUrl, payloadEntry.localHeaderOffset, payloadEntry.localHeaderOffset + 29L)
+                        if (lh.size == 30) {
+                            val lhBuf = ByteBuffer.wrap(lh).order(ByteOrder.LITTLE_ENDIAN)
+                            if (lhBuf.getInt(0) == LOCAL_HEADER_SIGNATURE) {
+                                val nameLen = lhBuf.getShort(26).toInt() and 0xFFFF
+                                val extraLen = lhBuf.getShort(28).toInt() and 0xFFFF
+                                val dataStart = payloadEntry.localHeaderOffset + 30L + nameLen + extraLen
+                                val crAuBytes = fetchRange(resolvedUrl, dataStart, dataStart + RemotePayloadParser.HEADER_BYTES - 1L)
+                                if (RemotePayloadParser.isCrAuHeader(crAuBytes)) {
+                                    val header = RemotePayloadParser.parseHeader(crAuBytes)
+                                    val manifestBytes = fetchRange(
+                                        resolvedUrl,
+                                        dataStart + RemotePayloadParser.HEADER_BYTES,
+                                        dataStart + RemotePayloadParser.HEADER_BYTES + header.manifestSize - 1L
+                                    )
+                                    val manifest = RemotePayloadParser.parseManifest(manifestBytes)
+                                    payloadDataStart = dataStart
+                                    payloadBlobsOffset = header.blobsOffsetInPayload
+                                    payloadBlockSize = manifest.blockSize
+                                    payloadMinorVersion = manifest.minorVersion
+                                    securityPatch = manifest.securityPatchLevel
+                                    partitions = manifest.partitions
+                                }
+                            }
+                        }
+                    }
+                }
+
+                RemoteInspectionResult(
+                    archiveInfo = RemoteArchiveInfo(
+                        resolvedUrl = resolvedUrl,
+                        archiveSizeBytes = contentLength,
+                        isZip64 = isZip64 || contentLength > ZIP32_MAX_UINT,
+                        zipEntryCount = entries.size,
+                        hasPayloadBin = payloadEntry != null,
+                        payloadDataStartOffset = payloadDataStart,
+                        payloadBlobsOffset = payloadBlobsOffset,
+                        payloadBlockSize = payloadBlockSize,
+                        payloadMinorVersion = payloadMinorVersion,
+                        securityPatchLevel = securityPatch,
+                        partitionCount = partitions.size
+                    ),
+                    entries = entries,
+                    partitions = partitions
+                )
             }
         }
+
+    suspend fun listRemoteZipEntries(zipUrl: String): Result<List<RemoteZipEntry>> =
+        inspectRemoteArchive(zipUrl).map { it.entries }
+
+    suspend fun extractPayloadPartitionToStream(
+        zipUrl: String,
+        partition: RemotePayloadPartition,
+        archiveInfo: RemoteArchiveInfo,
+        output: OutputStream,
+        onProgress: (Float) -> Unit = {}
+    ): Result<PayloadExtractResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val activeUrl = archiveInfo.resolvedUrl.ifBlank { zipUrl }
+            val blobsFileOffset = archiveInfo.payloadDataStartOffset + archiveInfo.payloadBlobsOffset
+            RemotePayloadParser.extractPartition(
+                partition = partition,
+                blockSize = archiveInfo.payloadBlockSize,
+                payloadBlobsFileOffset = blobsFileOffset,
+                output = output,
+                onProgress = onProgress
+            ) { start, end, block ->
+                streamRangeSuspend(activeUrl, start, end, block)
+            }
+        }
+    }
 
     suspend fun extractEntryToStream(
         zipUrl: String,
@@ -119,9 +344,9 @@ class RemoteZipExtractor {
             val nameLen = lhBuf.getShort(26).toInt() and 0xFFFF
             val extraLen = lhBuf.getShort(28).toInt() and 0xFFFF
             val dataStart = entry.localHeaderOffset + 30L + nameLen + extraLen
-            val dataEnd = dataStart + entry.compressedSize - 1
+            val dataEnd = dataStart + entry.compressedSize - 1L
 
-            streamRange(zipUrl, dataStart, dataEnd) { rawStream ->
+            streamRangeSuspend(zipUrl, dataStart, dataEnd) { rawStream ->
                 val expected = entry.compressedSize.coerceAtLeast(1L)
                 val countingStream = object : FilterInputStream(rawStream) {
                     var downloaded = 0L
@@ -149,6 +374,7 @@ class RemoteZipExtractor {
                         val buf = ByteArray(16 * 1024)
                         var total = 0L
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = countingStream.read(buf)
                             if (read == -1) break
                             output.write(buf, 0, read)
@@ -165,6 +391,7 @@ class RemoteZipExtractor {
                         var total = 0L
                         try {
                             while (true) {
+                                currentCoroutineContext().ensureActive()
                                 val read = inflaterStream.read(buf)
                                 if (read == -1) break
                                 output.write(buf, 0, read)
@@ -184,31 +411,32 @@ class RemoteZipExtractor {
         }
     }
 
-    private fun fetchContentLength(urlStr: String): Long {
-        val headConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "HEAD"
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            instanceFollowRedirects = true
-        }
-        val headLength = try {
-            val code = headConn.responseCode
-            if (code in 200..299) headConn.contentLengthLong else -1L
-        } catch (_: Exception) {
-            -1L
-        } finally {
-            headConn.disconnect()
-        }
-        if (headLength > 0L) return headLength
+    private fun resolveAndFetchLength(urlStr: String): Pair<String, Long> {
+        var currentUrl = urlStr
+        val headResult = runCatching {
+            val (finalUrl, headConn) = openFollowingRedirects(currentUrl, method = "HEAD", rangeHeader = null)
+            try {
+                currentUrl = finalUrl
+                val code = headConn.responseCode
+                val enc = headConn.getHeaderField("Content-Encoding").orEmpty()
+                if (code in 200..299 && !enc.equals("gzip", ignoreCase = true)) {
+                    finalUrl to headConn.contentLengthLong
+                } else {
+                    finalUrl to -1L
+                }
+            } finally {
+                headConn.disconnect()
+            }
+        }.getOrDefault(currentUrl to -1L)
 
-        // Fallback: probe 1 byte via Range GET (works on CDNs that disallow HEAD)
-        val probeConn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            setRequestProperty("Range", "bytes=0-0")
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            instanceFollowRedirects = true
-        }
+        if (headResult.second > 0L) return headResult
+
+        // Fallback: probe byte 0 via Range GET (works on CDNs that block HEAD or follow http->https)
+        val (finalUrl, probeConn) = openFollowingRedirects(
+            urlStr = headResult.first,
+            method = "GET",
+            rangeHeader = "bytes=0-0"
+        )
         return try {
             val code = probeConn.responseCode
             require(code == HttpURLConnection.HTTP_PARTIAL || code == HttpURLConnection.HTTP_OK) {
@@ -218,7 +446,8 @@ class RemoteZipExtractor {
             val totalFromRange = contentRange?.let {
                 CONTENT_RANGE_TOTAL_REGEX.find(it)?.groupValues?.getOrNull(1)?.toLongOrNull()
             }
-            totalFromRange ?: probeConn.contentLengthLong
+            val len = totalFromRange ?: probeConn.contentLengthLong
+            finalUrl to len
         } finally {
             probeConn.disconnect()
         }
@@ -226,8 +455,8 @@ class RemoteZipExtractor {
 
     private fun fetchRange(urlStr: String, start: Long, end: Long): ByteArray {
         if (end < start) return ByteArray(0)
-        return streamRange(urlStr, start, end) { stream ->
-            val out = java.io.ByteArrayOutputStream()
+        return streamRangeBlocking(urlStr, start, end) { stream ->
+            val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             while (true) {
                 val read = stream.read(buf)
@@ -238,31 +467,87 @@ class RemoteZipExtractor {
         }
     }
 
-    private fun <T> streamRange(
+    private suspend fun <T> streamRangeSuspend(
+        urlStr: String,
+        start: Long,
+        end: Long,
+        block: suspend (InputStream) -> T
+    ): T {
+        val conn = openValidatedRangeConnection(urlStr, start, end)
+        return try {
+            conn.inputStream.use { input -> block(input) }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun <T> streamRangeBlocking(
         urlStr: String,
         start: Long,
         end: Long,
         block: (InputStream) -> T
     ): T {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            setRequestProperty("Range", "bytes=$start-$end")
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-        }
+        val conn = openValidatedRangeConnection(urlStr, start, end)
         return try {
-            val code = conn.responseCode
-            require(code == HttpURLConnection.HTTP_PARTIAL || (code == HttpURLConnection.HTTP_OK && start == 0L)) {
-                if (code == HttpURLConnection.HTTP_OK) {
-                    "Server ignored Range request (HTTP 200)."
-                } else {
-                    "HTTP $code while fetching bytes $start-$end."
-                }
-            }
             conn.inputStream.use(block)
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun openValidatedRangeConnection(urlStr: String, start: Long, end: Long): HttpURLConnection {
+        val (_, conn) = openFollowingRedirects(urlStr, method = "GET", rangeHeader = "bytes=$start-$end")
+        val code = conn.responseCode
+        if (code != HttpURLConnection.HTTP_PARTIAL && !(code == HttpURLConnection.HTTP_OK && start == 0L)) {
+            conn.disconnect()
+            if (code == HttpURLConnection.HTTP_OK) {
+                error("Server ignored Range request (HTTP 200).")
+            } else {
+                error("HTTP $code while fetching bytes $start-$end.")
+            }
+        }
+        return conn
+    }
+
+    /**
+     * Manually follows HTTP 301/302/303/307/308 redirects (including cross-protocol `http -> https`
+     * used by Xiaomi CDNs) while preserving `Range` and `Accept-Encoding: identity`.
+     */
+    private fun openFollowingRedirects(
+        urlStr: String,
+        method: String,
+        rangeHeader: String?
+    ): Pair<String, HttpURLConnection> {
+        var current = urlStr
+        for (hop in 0 until MAX_REDIRECTS) {
+            val parsedUrl = URL(current)
+            val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 45_000
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("User-Agent", "MiToolPlus/2.0 (Android)")
+                if (rangeHeader != null) {
+                    setRequestProperty("Range", rangeHeader)
+                }
+            }
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 || code == 308
+            ) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    error("Redirect HTTP $code without Location header.")
+                }
+                current = URL(parsedUrl, location).toString()
+                continue
+            }
+            return current to conn
+        }
+        error("Too many HTTP redirects while reaching remote archive.")
     }
 }

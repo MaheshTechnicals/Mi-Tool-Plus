@@ -265,6 +265,55 @@ data class CommunityApplyState(
     val revealedToken: String? = null
 )
 
+enum class ExtractorFilter(val label: String) {
+    ALL("All"),
+    BOOT_ROOT("Boot & Root"),
+    IMAGES("Images (.img)")
+}
+
+enum class ExtractorSourceTab {
+    PAYLOAD_PARTITIONS,
+    ZIP_ENTRIES
+}
+
+data class PayloadExtent(
+    val startBlock: Long,
+    val numBlocks: Long
+)
+
+data class PayloadInstallOp(
+    val type: Int,
+    val dataOffset: Long,
+    val dataLength: Long,
+    val dstExtents: List<PayloadExtent>,
+    val dataSha256Hex: String = ""
+)
+
+data class RemotePayloadPartition(
+    val partitionName: String,
+    val sizeBytes: Long,
+    val compressedSizeBytes: Long,
+    val sha256Hex: String,
+    val operationSummary: String,
+    val isDeltaOnly: Boolean,
+    val operations: List<PayloadInstallOp>,
+    val isSelected: Boolean = false
+)
+
+data class RemoteArchiveInfo(
+    val resolvedUrl: String,
+    val archiveSizeBytes: Long,
+    val isZip64: Boolean,
+    val zipEntryCount: Int,
+    val hasPayloadBin: Boolean,
+    val payloadDataStartOffset: Long = 0L,
+    val payloadBlobsOffset: Long = 0L,
+    val payloadBlockSize: Int = 4096,
+    val payloadMinorVersion: Int = 0,
+    val securityPatchLevel: String = "",
+    val partitionCount: Int = 0
+)
+
 data class RemoteZipEntry(
     val fileName: String,
     val compressedSize: Long,
@@ -279,8 +328,13 @@ data class ExtractorState(
     val isInspecting: Boolean = false,
     val isExtracting: Boolean = false,
     val searchQuery: String = "",
+    val quickFilter: ExtractorFilter = ExtractorFilter.ALL,
+    val activeTab: ExtractorSourceTab = ExtractorSourceTab.ZIP_ENTRIES,
+    val archiveInfo: RemoteArchiveInfo? = null,
     val entries: List<RemoteZipEntry> = emptyList(),
+    val partitions: List<RemotePayloadPartition> = emptyList(),
+    val lastExtractedSummary: String? = null,
     val extractProgress: Float = 0f,
-    val statusMessage: String = "Paste a direct Xiaomi firmware .zip URL to browse contents without downloading the full file",
+    val statusMessage: String = "Paste a direct Xiaomi firmware .zip or payload.bin URL to extract boot.img & files via HTTP Range",
     val errorMessage: String? = null
 )
