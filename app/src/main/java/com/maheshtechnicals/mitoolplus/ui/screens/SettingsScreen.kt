@@ -1,0 +1,212 @@
+package com.maheshtechnicals.mitoolplus.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import com.maheshtechnicals.mitoolplus.BuildConfig
+import com.maheshtechnicals.mitoolplus.R
+import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
+import com.maheshtechnicals.mitoolplus.data.model.DataCenterRegion
+import com.maheshtechnicals.mitoolplus.data.model.MiAccountSession
+import com.maheshtechnicals.mitoolplus.ui.components.SectionHeader
+import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
+import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
+
+@Composable
+fun SettingsScreen(
+    themeMode: AppThemeMode,
+    account: MiAccountSession,
+    onThemeChange: (AppThemeMode) -> Unit,
+    onRegionChange: (DataCenterRegion) -> Unit,
+    onOpenWebLogin: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        SectionHeader(
+            title = "Settings",
+            subtitle = "Appearance, server region & Xiaomi account session"
+        )
+
+        // Xiaomi Account Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Xiaomi Account Session", style = MaterialTheme.typography.titleMedium)
+                if (account.isSignedIn) {
+                    Text(
+                        text = "${account.displayName} (${account.verificationMethod})",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = if (account.hasCommunityToken) {
+                            "Community Token: ${XiaomiCookieParser.maskTokenPreview(account.communityToken)}"
+                        } else {
+                            "Community Token: Not linked yet"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (account.hasCommunityToken) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenWebLogin,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Re-Sign In")
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sign Out")
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Sign in once via Xiaomi WebView to link your account and unlock permission token across all tools.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenWebLogin,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign in with Xiaomi Account (WebView)")
+                    }
+                }
+            }
+        }
+
+        // Theme Picker Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("App Appearance", style = MaterialTheme.typography.titleMedium)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    AppThemeMode.entries.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = themeMode == mode,
+                            onClick = { onThemeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index, AppThemeMode.entries.size)
+                        ) {
+                            Text(mode.name.lowercase().replaceFirstChar { it.uppercase() })
+                        }
+                    }
+                }
+            }
+        }
+
+        // Default Region Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Default Unlock Data Center", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(DataCenterRegion.AUTO, DataCenterRegion.GLOBAL, DataCenterRegion.INDIA).forEach { reg ->
+                        FilterChip(
+                            selected = account.region == reg,
+                            onClick = { onRegionChange(reg) },
+                            label = { Text(reg.displayName) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(DataCenterRegion.EUROPE, DataCenterRegion.RUSSIA, DataCenterRegion.CHINA).forEach { reg ->
+                        FilterChip(
+                            selected = account.region == reg,
+                            onClick = { onRegionChange(reg) },
+                            label = { Text(reg.displayName) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // About Card
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.app_logo_mark),
+                    contentDescription = "Mi Tool Plus Logo",
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                )
+                Column {
+                    Text("Mi Tool Plus v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Native Material 3 Xiaomi Suite by Mahesh Technicals (Apache-2.0)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}

@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MiTool"
+rootProject.name = "MiToolPlus"
 include(":app")

@@ -1,26 +1,28 @@
-# MiTool Android (Native Material 3 UI)
+<p align="center">
+  <img src="logo/Readme%20Banner.png" alt="Mi Tool Plus" width="220" />
+</p>
 
-Modern, full-GUI Android Studio project (Kotlin + Jetpack Compose + Material 3) converting all 5 CLI modules of [MiForge/MiTool](https://github.com/MiForge/MiTool) into a zero-terminal Android app.
+# Mi Tool Plus
+
+Modern, native Material 3 Android utility suite (`com.maheshtechnicals.mitoolplus`) combining USB OTG Fastboot / Mi-Assistant tools with precision HyperOS Community Bootloader Application automation.
 
 ## Modules Included
 
-| MiForge/MiTool CLI Module | Android GUI Screen | Key Capabilities |
+| Module | Screen | Key Capabilities |
 | :--- | :--- | :--- |
-| `miunlock` | **Mi Unlock** | 3-step visual wizard, Mi Account session & Data Center region selector, native USB OTG Fastboot token reader |
-| `miflash` | **Mi Flash** | Android Storage Access Framework `.tgz` picker, Clean All / Save Data / Clean & Lock cards, per-partition visual progress |
-| `miasst` | **Mi Assistant** | Sideload official Xiaomi Recovery `.zip` ROMs without unlocking the bootloader |
-| `miapply` | **Mi Apply** | Live Beijing Time (UTC+8) countdown clock to 00:00 CST quota reset, latency offset slider, auto-submit toggle |
-| `fcetool` | **Firmware Extractor** | Native Kotlin HTTP Range-request ZIP directory parser & selective file extractor (`boot.img`, `init_boot.img`, `vbmeta.img`) |
+| `miunlock` | **Mi Unlock** | 3-step visual wizard, Xiaomi Account WebView login & Data Center region selector, native USB OTG Fastboot token reader |
+| `miflash` | **Mi Flash** | Android Storage Access Framework `.tgz` picker, Clean All / Save Data / Clean & Lock cards, per-partition progress |
+| `miasst` | **Mi Assistant** | Sideload official Xiaomi Recovery `.zip` ROMs over USB OTG without unlocking the bootloader |
+| `miapply` | **Mi Apply** | Live Beijing Time (UTC+8) `.ms` clock, UDP SNTP sync, TCP+HTTPS latency probe, regional/custom trigger planner, pre-warmed multi-shot burst engine, 2-min practice dry run, execution log, and run history |
+| `fcetool` | **Firmware Extractor** | Native Kotlin HTTP Range-request ZIP directory parser & selective image extractor (`boot.img`, `init_boot.img`, `vbmeta.img`) |
 
-## Build & Run in Android Studio
+## Build & Toolchain
 
-1. Extract `MiTool-Android-App.zip`.
-2. Open the extracted `MiToolAndroid` folder in **Android Studio (Ladybug / Meerkat or newer)** with JDK 17.
-3. Let Gradle sync download AndroidX & Compose dependencies.
-4. Connect your Android host phone and click **Run** (or build APK via **Build → Build Bundle(s) / APK(s) → Build APK(s)**).
-5. Use a **USB-C to USB-C** or **USB OTG** cable to connect a target Xiaomi/Redmi/POCO device in Fastboot or Mi-Assistant mode.
+- **Package / Application ID**: `com.maheshtechnicals.mitoolplus`
+- **Compile SDK**: Android 17 (`37.2`)
+- **Target SDK**: `37` | **Min SDK**: `26`
+- **Android Gradle Plugin**: `9.5.3` | **Gradle**: `9.9.3` | **JDK**: `17`
 
 ## License
 
-Apache-2.0 (aligned with MiForge/MiTool).
-# Mi-Tool
+Apache-2.0

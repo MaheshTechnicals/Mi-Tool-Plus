@@ -2,20 +2,23 @@ import java.io.File
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
-    namespace = "com.miforge.mitool"
-    compileSdk = 35
+    namespace = "com.maheshtechnicals.mitoolplus"
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
-        applicationId = "com.miforge.mitool"
+        applicationId = "com.maheshtechnicals.mitoolplus"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.6.1"
+        targetSdk = 37
+        versionCode = 2
+        versionName = "2.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -57,10 +60,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -88,6 +87,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
 
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20240303")
+    testImplementation(libs.org.json)
     debugImplementation(libs.androidx.ui.tooling)
 }
