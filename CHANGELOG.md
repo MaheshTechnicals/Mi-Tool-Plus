@@ -8,6 +8,9 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 ## [Unreleased]
 
 ### Added
+- **Download Hub**: new page (cloud icon at the top right of Home) with cards for Fastboot ROMs, Recovery ROMs, Custom Recovery and Root Managers, a live summary of running downloads and a "My Downloads" list.
+- Custom Recovery downloads (TWRP, OrangeFox, PitchBlack) searchable by device name or codename, filtered to Xiaomi / Redmi / POCO by default. Data comes from the daily-updated Mi Tool Plus recoveries API.
+- Root Manager downloads (Magisk, KernelSU, KernelSU Next, APatch, SukiSU Ultra, ReSukiSU) with stable / pre-release channels, automatic CPU-architecture build selection, release notes, SHA-256 verification and one-tap install.
 - ROM Download Manager: new **Download** button on the Flash screen (Fastboot filter) and on the Mi Assistant screen (Recovery filter) opens a searchable list of Fastboot and Recovery ROMs (device name or codename, from the miui-updates-tracker feed via jsDelivr). Downloads use a built-in 16-connection segmented downloader with pause/resume, background notification and MD5 verification, then hand the ROM straight to the flasher.
 - In-app updater: checks the latest GitHub release, downloads the APK for your device's architecture, verifies its SHA-256 checksum and opens the installer (Settings > App updates, plus an automatic prompt on launch).
 

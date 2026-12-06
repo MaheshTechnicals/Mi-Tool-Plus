@@ -12,6 +12,7 @@ import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,7 +43,8 @@ fun DashboardScreen(
     onOpenUniversal: () -> Unit,
     onOpenAssistant: () -> Unit,
     onOpenCommunity: () -> Unit,
-    onOpenExtractor: () -> Unit
+    onOpenExtractor: () -> Unit,
+    onOpenDownloadHub: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -82,6 +84,19 @@ fun DashboardScreen(
                 }
             }
 
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val activeDownloads = com.maheshtechnicals.mitoolplus.core.RomDownloader.tasks
+                .collectAsState().value.count { it.isActive }
+            Surface(
+                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(50)).clickable(onClick = onOpenDownloadHub),
+                shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    BadgedBox(badge = { if (activeDownloads > 0) Badge { Text("$activeDownloads") } }) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = "Download Hub", tint = MiOrange, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
             Surface(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
@@ -105,6 +120,7 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
+            }
             }
         }
 

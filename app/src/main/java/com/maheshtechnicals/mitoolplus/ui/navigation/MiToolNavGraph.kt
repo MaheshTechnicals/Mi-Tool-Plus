@@ -36,6 +36,10 @@ sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object Assistant : Route("assistant", "Mi Assistant", Icons.Rounded.SystemUpdate)
     data object Community : Route("community", "Mi Apply", Icons.Rounded.VerifiedUser)
     data object Extractor : Route("extractor", "Extractor", Icons.Rounded.CloudDownload)
+    data object DownloadHub : Route("download_hub", "Download Hub", Icons.Rounded.CloudDownload)
+    data object AllDownloads : Route("all_downloads", "My Downloads", Icons.Rounded.CloudDownload)
+    data object RecoveryDownload : Route("recovery_download", "Custom Recovery", Icons.Rounded.CloudDownload)
+    data object RootDownload : Route("root_download", "Root Managers", Icons.Rounded.CloudDownload)
     data object RomDownload : Route("rom_download/{method}", "Download ROM", Icons.Rounded.CloudDownload) {
         fun go(method: String) = "rom_download/$method"
     }
@@ -86,6 +90,18 @@ fun MiToolApp(viewModel: MiToolViewModel) {
             launchSingleTop = true
         }
     }
+
+    val romHandoff: (android.net.Uri, String, com.maheshtechnicals.mitoolplus.core.DlKind) -> Unit = { uri, name, kind ->
+                    if (kind == com.maheshtechnicals.mitoolplus.core.DlKind.RECOVERY_ROM) {
+                        viewModel.selectRecoveryRom(uri, name)
+                        navController.popBackStack()
+                        if (navController.currentDestination?.route != Route.Assistant.path) navController.navigate(Route.Assistant.path) { launchSingleTop = true }
+                    } else {
+                        viewModel.selectFastbootRom(uri, name, false)
+                        navController.popBackStack()
+                        if (navController.currentDestination?.route != Route.Flash.path) navigateToTab(Route.Flash.path)
+                    }
+                }
 
     val isWide = LocalConfiguration.current.screenWidthDp >= 720
     val activity = LocalContext.current as? android.app.Activity
@@ -206,7 +222,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onOpenUniversal = { navigateToTab(Route.Universal.path) },
                     onOpenAssistant = { navController.navigate(Route.Assistant.path) },
                     onOpenCommunity = { navController.navigate(Route.Community.path) },
-                    onOpenExtractor = { navController.navigate(Route.Extractor.path) }
+                    onOpenExtractor = { navController.navigate(Route.Extractor.path) },
+                    onOpenDownloadHub = { navController.navigate(Route.DownloadHub.path) { launchSingleTop = true } }
                 )
             }
 
@@ -254,18 +271,34 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     initialQuery = device.codename.takeIf { it.isNotBlank() && it != "—" }.orEmpty(),
                     initialMethod = entry.arguments?.getString("method").orEmpty(),
                     onBack = { navController.popBackStack() },
-                    onUseRom = { uri, name, method ->
-                        if (method.equals("Recovery", true)) {
-                            viewModel.selectRecoveryRom(uri, name)
-                            navController.popBackStack()
-                            if (navController.currentDestination?.route != Route.Assistant.path) navController.navigate(Route.Assistant.path) { launchSingleTop = true }
-                        } else {
-                            viewModel.selectFastbootRom(uri, name, false)
-                            navController.popBackStack()
-                            if (navController.currentDestination?.route != Route.Flash.path) navigateToTab(Route.Flash.path)
-                        }
-                    }
+                    onUseRom = romHandoff
                 )
+            }
+
+            composable(Route.DownloadHub.path) {
+                com.maheshtechnicals.mitoolplus.ui.screens.DownloadHubScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenFastboot = { navController.navigate(Route.RomDownload.go("Fastboot")) { launchSingleTop = true } },
+                    onOpenRecoveryRom = { navController.navigate(Route.RomDownload.go("Recovery")) { launchSingleTop = true } },
+                    onOpenCustomRecovery = { navController.navigate(Route.RecoveryDownload.path) { launchSingleTop = true } },
+                    onOpenRoot = { navController.navigate(Route.RootDownload.path) { launchSingleTop = true } },
+                    onOpenDownloads = { navController.navigate(Route.AllDownloads.path) { launchSingleTop = true } }
+                )
+            }
+            composable(Route.AllDownloads.path) {
+                com.maheshtechnicals.mitoolplus.ui.screens.AllDownloadsScreen(
+                    onBack = { navController.popBackStack() },
+                    onUseRom = romHandoff
+                )
+            }
+            composable(Route.RecoveryDownload.path) {
+                com.maheshtechnicals.mitoolplus.ui.screens.RecoveryDownloadScreen(
+                    initialQuery = device.codename.takeIf { it.isNotBlank() && it != "—" }.orEmpty(),
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Route.RootDownload.path) {
+                com.maheshtechnicals.mitoolplus.ui.screens.RootManagerScreen(onBack = { navController.popBackStack() })
             }
 
             composable(Route.Universal.path) {

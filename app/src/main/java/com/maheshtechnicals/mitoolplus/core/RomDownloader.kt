@@ -33,7 +33,7 @@ enum class DlStatus { QUEUED, CONNECTING, DOWNLOADING, VERIFYING, PAUSED, DONE, 
 
 data class DownloadTask(
     val id: String,
-    val rom: MiRom,
+    val item: DlItem,
     val file: File,
     val status: DlStatus = DlStatus.QUEUED,
     val downloaded: Long = 0,
@@ -82,13 +82,13 @@ object RomDownloader {
     private fun update(id: String, block: (DownloadTask) -> DownloadTask) =
         _tasks.update { list -> list.map { if (it.id == id) block(it) else it } }
 
-    fun start(context: Context, rom: MiRom) {
+    fun start(context: Context, item: DlItem) {
         val app = context.applicationContext
-        val id = rom.id
+        val id = item.id
         val existing = _tasks.value.firstOrNull { it.id == id }
         if (existing != null && (existing.isActive || existing.status == DlStatus.DONE)) return
-        val file = File(downloadDir(app), rom.fileName)
-        val task = DownloadTask(id, rom, file)
+        val file = File(downloadDir(app), item.fileName)
+        val task = DownloadTask(id, item, file)
         _tasks.update { list -> list.filter { it.id != id } + task }
         run(app, task)
     }
@@ -144,12 +144,12 @@ object RomDownloader {
      * Brings back downloads from earlier sessions: complete files show as finished, interrupted ones
      * (with a .mtpart map) show as paused and can be resumed.
      */
-    fun restore(context: Context, roms: List<MiRom>) {
+    fun restore(context: Context, items: List<DlItem>) {
         val dir = downloadDir(context)
         val names = dir.list()?.toSet() ?: return
         val known = _tasks.value.map { it.id }.toSet()
         val found = ArrayList<DownloadTask>()
-        for (rom in roms) {
+        for (rom in items) {
             if (rom.id in known || rom.fileName !in names) continue
             val file = File(dir, rom.fileName)
             val part = stateFile(file)
@@ -189,7 +189,7 @@ object RomDownloader {
         }
     }
 
-    private fun open(url: String, range: String? = null): HttpURLConnection =
+    private fun open(url: String, range: String? = null, referer: String? = null): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
@@ -197,12 +197,13 @@ object RomDownloader {
             setRequestProperty("User-Agent", "MiToolPlus")
             setRequestProperty("Accept-Encoding", "identity")
             if (range != null) setRequestProperty("Range", range)
+            if (referer != null) setRequestProperty("Referer", referer)
         }
 
     private class Probe(val url: String, val total: Long, val ranges: Boolean)
 
-    private fun probe(url: String): Probe {
-        val conn = open(url, "bytes=0-0")
+    private fun probe(url: String, referer: String? = null): Probe {
+        val conn = open(url, "bytes=0-0", referer)
         try {
             val code = conn.responseCode
             val finalUrl = conn.url.toString()
@@ -220,7 +221,7 @@ object RomDownloader {
 
     private suspend fun download(app: Context, task: DownloadTask) {
         val id = task.id
-        val p = withContext(Dispatchers.IO) { probe(task.rom.link) }
+        val p = withContext(Dispatchers.IO) { probe(task.item.link, task.item.referer) }
         val total = p.total
         val file = task.file
         val stateFile = stateFile(file)
@@ -239,7 +240,7 @@ object RomDownloader {
         if (p.ranges && file.exists() && file.length() == total && stateFile.exists()) {
             runCatching {
                 val raw = stateFile.readText().lines()
-                if (raw.firstOrNull() == "$total:${task.rom.id}") {
+                if (raw.firstOrNull() == "$total:${task.item.id}") {
                     raw.getOrNull(1)?.split(',')?.filter { it.isNotBlank() }?.forEach { done.set(it.toInt()) }
                 }
             }
@@ -253,21 +254,21 @@ object RomDownloader {
         try {
             if (p.ranges && raf.length() != total) raf.setLength(total)
             coroutineScope {
-                val ticker = launch { reportLoop(id, progress, done, stateFile, total, task.rom.id) }
+                val ticker = launch { reportLoop(id, progress, done, stateFile, total, task.item.id) }
                 try {
-                    if (p.ranges) downloadChunks(p.url, raf, done, chunkCount, total, progress, id)
-                    else downloadSingle(p.url, raf, progress)
+                    if (p.ranges) downloadChunks(p.url, raf, done, chunkCount, total, progress, id, task.item.referer)
+                    else downloadSingle(p.url, raf, progress, task.item.referer)
                 } finally { ticker.cancel() }
             }
         } finally {
             runCatching { raf.close() }
         }
-        persist(stateFile, done, total, task.rom.id)
+        persist(stateFile, done, total, task.item.id)
 
         if (total > 0 && file.length() != total) throw IllegalStateException("Downloaded size does not match the server size")
-        verify(task, file)
+        val checked = verify(task, file) && hasChecksum(task.item)
         stateFile.delete()
-        update(id) { it.copy(status = DlStatus.DONE, downloaded = it.total, speedBps = 0) }
+        update(id) { it.copy(status = DlStatus.DONE, downloaded = it.total, speedBps = 0, verified = if (checked) true else null) }
     }
 
     private fun sizeOfDone(done: BitSet, total: Long, n: Int): Long {
@@ -310,7 +311,7 @@ object RomDownloader {
 
     private suspend fun downloadChunks(
         url: String, raf: RandomAccessFile, done: BitSet, chunkCount: Int,
-        total: Long, progress: AtomicLong, id: String
+        total: Long, progress: AtomicLong, id: String, referer: String?
     ) = coroutineScope {
         val queue = Channel<Int>(Channel.UNLIMITED)
         for (i in 0 until chunkCount) if (!synchronized(done) { done.get(i) }) queue.trySend(i)
@@ -327,7 +328,7 @@ object RomDownloader {
                         ensureActive()
                         var counted = 0L
                         try {
-                            val conn = open(url, "bytes=$start-$end")
+                            val conn = open(url, "bytes=$start-$end", referer)
                             try {
                                 if (conn.responseCode != 206) throw IllegalStateException("HTTP ${conn.responseCode}")
                                 var pos = start
@@ -359,9 +360,9 @@ object RomDownloader {
         jobs.forEach { it.join() }
     }
 
-    private suspend fun downloadSingle(url: String, raf: RandomAccessFile, progress: AtomicLong) = withContext(Dispatchers.IO) {
+    private suspend fun downloadSingle(url: String, raf: RandomAccessFile, progress: AtomicLong, referer: String?) = withContext(Dispatchers.IO) {
         raf.setLength(0); progress.set(0)
-        val conn = open(url)
+        val conn = open(url, null, referer)
         try {
             if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
             val buf = ByteArray(256 * 1024)
@@ -377,11 +378,24 @@ object RomDownloader {
         } finally { conn.disconnect() }
     }
 
+    /** Size of a remote file in bytes, or 0 if the server does not say. Used for catalogs without sizes (TWRP). */
+    suspend fun headSize(item: DlItem): Long = withContext(Dispatchers.IO) {
+        runCatching {
+            val c = open(item.link, null, item.referer).apply { requestMethod = "HEAD" }
+            try { if (c.responseCode in 200..299) c.contentLengthLong.coerceAtLeast(0) else 0L } finally { c.disconnect() }
+        }.getOrDefault(0L)
+    }
+
+    /** True when the file has a checksum (MD5 or SHA-256) we can verify against. */
+    fun hasChecksum(item: DlItem) = item.md5.length == 32 || item.sha256.length == 64
+
     private suspend fun verify(task: DownloadTask, file: File, deleteOnMismatch: Boolean = true): Boolean = withContext(Dispatchers.IO) {
-        val expected = task.rom.md5
-        if (expected.length != 32) return@withContext true
+        val useSha = task.item.sha256.length == 64
+        val expected = if (useSha) task.item.sha256.lowercase() else task.item.md5.lowercase()
+        if (!useSha && expected.length != 32) return@withContext true
+        val label = if (useSha) "SHA-256" else "MD5"
         update(task.id) { it.copy(status = DlStatus.VERIFYING, verifyPercent = 0, speedBps = 0) }
-        val md = MessageDigest.getInstance("MD5")
+        val md = MessageDigest.getInstance(if (useSha) "SHA-256" else "MD5")
         val size = file.length().coerceAtLeast(1)
         var read = 0L
         var lastPct = -1
@@ -400,7 +414,7 @@ object RomDownloader {
         if (actual != expected) {
             if (!deleteOnMismatch) return@withContext false
             file.delete(); stateFile(file).delete()
-            throw IllegalStateException("MD5 mismatch - the file was corrupted. Please download again.")
+            throw IllegalStateException("$label mismatch - the file was corrupted. Please download again.")
         }
         true
     }

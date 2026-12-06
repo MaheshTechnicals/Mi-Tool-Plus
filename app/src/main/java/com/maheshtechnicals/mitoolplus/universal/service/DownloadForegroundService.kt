@@ -32,7 +32,7 @@ class DownloadForegroundService : Service() {
             // so satisfy that contract once before shutting down.
             if (!started) {
                 val placeholder = NotificationCompat.Builder(this, CHANNEL)
-                    .setSmallIcon(R.mipmap.ic_launcher).setContentTitle("ROM downloads").build()
+                    .setSmallIcon(R.mipmap.ic_launcher).setContentTitle("Downloads").build()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                     startForeground(ID, placeholder, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 else startForeground(ID, placeholder)
@@ -62,9 +62,9 @@ class DownloadForegroundService : Service() {
         val got = active.sumOf { it.downloaded }
         val pct = if (total > 0) (got * 100 / total).toInt() else 0
         val speed = active.sumOf { it.speedBps }
-        val title = if (active.size == 1) first.rom.fileName else "${active.size} ROM downloads"
+        val title = if (active.size == 1) first.item.fileName else "${active.size} downloads"
         val text = when (first.status) {
-            DlStatus.VERIFYING -> "Verifying MD5… ${first.verifyPercent}%"
+            DlStatus.VERIFYING -> "Verifying checksum… ${first.verifyPercent}%"
             DlStatus.DOWNLOADING -> "$pct%  •  ${formatSize(speed)}/s"
             else -> "Connecting…"
         }
@@ -85,8 +85,8 @@ class DownloadForegroundService : Service() {
         val m = getSystemService(NotificationManager::class.java) ?: return
         if (m.getNotificationChannel(CHANNEL) == null) {
             m.createNotificationChannel(
-                NotificationChannel(CHANNEL, "ROM downloads", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Progress of Fastboot ROM downloads"
+                NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Progress of ROM, recovery and app downloads"
                     setShowBadge(false)
                 }
             )
