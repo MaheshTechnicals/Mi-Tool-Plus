@@ -54,6 +54,9 @@ fun MiToolApp(viewModel: MiToolViewModel) {
     val themeMode by viewModel.themeMode.collectAsState()
     val snackbarMsg by viewModel.snackbarMessage.collectAsState()
 
+    LaunchedEffect(Unit) { com.maheshtechnicals.mitoolplus.core.AppUpdater.check(silent = true) }
+    com.maheshtechnicals.mitoolplus.ui.components.UpdateDialogHost()
+
     LaunchedEffect(snackbarMsg) {
         if (snackbarMsg != null) {
             snackbarHostState.showSnackbar(snackbarMsg!!)

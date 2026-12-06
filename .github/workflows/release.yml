@@ -165,10 +165,6 @@ jobs:
             "$apksigner" verify --verbose "$dest" | head -n 5
           done
 
-          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
-            (cd app/build/outputs/mapping/release && zip -9 -q "$out/MiToolPlus-v$version-mapping.zip" mapping.txt)
-          fi
-
           (cd "$out" && sha256sum *.apk > "SHA256SUMS.txt" && cat SHA256SUMS.txt)
 
       - name: Remove decoded keystore
@@ -204,7 +200,6 @@ jobs:
             echo "| \`MiToolPlus-v$VERSION-universal.apk\` | Not sure (works everywhere, larger file) |"
             echo
             echo "All APKs are signed with the same release key. Verify downloads with \`SHA256SUMS.txt\`."
-            echo "\`MiToolPlus-v$VERSION-mapping.zip\` is the R8 mapping file used to read obfuscated crash logs."
             echo
             echo "Requires Android 8.0 (API 26) or newer and a USB OTG cable for the flashing tools."
           } > release-notes.md

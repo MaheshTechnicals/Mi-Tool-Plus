@@ -198,6 +198,8 @@ fun SettingsScreen(
             }
         }
 
+        com.maheshtechnicals.mitoolplus.ui.components.UpdateSettingsCard()
+
         // Diagnostics & Open Source Notices Card
         Surface(
             shape = RoundedCornerShape(16.dp),

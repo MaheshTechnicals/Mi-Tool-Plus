@@ -49,7 +49,7 @@ Releases are created by the **Release** workflow (maintainers only).
 3. Merge to the default branch.
 4. Open **Actions → Release → Run workflow**.
 
-The workflow runs tests and lint, builds signed APKs for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` and `universal`, verifies the signatures, creates the tag `vX.Y.Z` and publishes a GitHub Release with the changelog, auto-generated "What's changed" list, APKs, `SHA256SUMS.txt` and the R8 mapping file.
+The workflow runs tests and lint, builds signed APKs for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` and `universal`, verifies the signatures, creates the tag `vX.Y.Z` and publishes a GitHub Release with the changelog, auto-generated "What's changed" list, APKs, `SHA256SUMS.txt`.
 
 ### Required repository secrets
 

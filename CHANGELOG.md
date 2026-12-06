@@ -7,6 +7,12 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 
 ## [Unreleased]
 
+### Added
+- In-app updater: checks the latest GitHub release, downloads the APK for your device's architecture, verifies its SHA-256 checksum and opens the installer (Settings > App updates, plus an automatic prompt on launch).
+
+### Changed
+- The release workflow no longer publishes the R8 `mapping.zip`.
+
 ## [2.1.0] - 2026-12-05
 
 First public open-source release.
