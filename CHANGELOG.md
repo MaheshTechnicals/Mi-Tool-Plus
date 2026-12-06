@@ -7,15 +7,24 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-06
+
 ### Added
-- **Download Hub**: new page (cloud icon at the top right of Home) with cards for Fastboot ROMs, Recovery ROMs, Custom Recovery and Root Managers, a live summary of running downloads and a "My Downloads" list.
-- Custom Recovery downloads (TWRP, OrangeFox, PitchBlack) searchable by device name or codename, filtered to Xiaomi / Redmi / POCO by default. Data comes from the daily-updated Mi Tool Plus recoveries API.
-- Root Manager downloads (Magisk, KernelSU, KernelSU Next, APatch, SukiSU Ultra, ReSukiSU) with stable / pre-release channels, automatic CPU-architecture build selection, release notes, SHA-256 verification and one-tap install.
-- ROM Download Manager: new **Download** button on the Flash screen (Fastboot filter) and on the Mi Assistant screen (Recovery filter) opens a searchable list of Fastboot and Recovery ROMs (device name or codename, from the miui-updates-tracker feed via jsDelivr). Downloads use a built-in 16-connection segmented downloader with pause/resume, background notification and MD5 verification, then hand the ROM straight to the flasher.
-- In-app updater: checks the latest GitHub release, downloads the APK for your device's architecture, verifies its SHA-256 checksum and opens the installer (Settings > App updates, plus an automatic prompt on launch).
+- **Download Hub**: a new page, opened from the cloud icon at the top right of Home, with cards for **Fastboot ROM**, **Recovery ROM**, **Custom Recovery** and **Root Managers**. It shows live totals for running downloads, recent downloads and a full **My Downloads** list.
+- **ROM downloads** for Fastboot and Recovery ROMs, searchable by device name or codename (miui-updates-tracker feed via jsDelivr), with Fastboot / Recovery and Stable / Weekly filters. A **Download** button on the Mi Flash screen opens the Fastboot list and one on the Mi Assistant screen opens the Recovery list. A downloaded ROM goes straight to the flasher or to Mi Assistant.
+- **Custom Recovery downloads** (TWRP, OrangeFox, PitchBlack) from the daily-updated Mi Tool Plus recoveries API. Filtered to Xiaomi, Redmi and POCO by default, with an "All brands" switch and per-recovery filters. Each device lists its builds with version, channel, size and date.
+- **Root Manager downloads** (Magisk, KernelSU, KernelSU Next, APatch, SukiSU Ultra, ReSukiSU) from the daily-updated root managers API. Stable and pre-release channels, release notes, automatic selection of the APK that matches your phone's CPU, a manual "Choose build" list, SHA-256 verification and a one-tap **Install**.
+- **Built-in fast downloader**: 16 parallel connections, pause and resume (even after the app restarts), automatic retries, free-space check, background notification and MD5 / SHA-256 verification.
+- **Download management**: confirmation dialog before every download, file sizes shown in B / KB / MB / GB, redesigned file and download cards, a three-dot menu (properties, verify checksum, share, copy checksum or link, remove from list, delete) and **multi-select** with select all, remove from list and bulk delete.
+- **In-app updater**: checks the latest GitHub release, downloads the APK for your device's architecture, verifies its SHA-256 checksum and opens the installer (Settings > App updates, plus an automatic prompt on launch).
+- Responsive layouts for the new pages: two tabs on phones, side-by-side panes and a four-column hub on tablets.
 
 ### Changed
-- The release workflow no longer publishes the R8 `mapping.zip`.
+- The release workflow is manual only and no longer publishes the R8 `mapping.zip`.
+- Download notifications and the foreground service now cover every kind of download, not only ROMs.
+
+### Fixed
+- The app could crash after deleting or cancelling a download because the download service was stopped before it finished starting.
 
 ## [2.1.0] - 2026-12-05
 
@@ -41,5 +50,6 @@ First public open-source release.
 - Mi Apply community token is now captured after Xiaomi sign-in (the login no longer finishes before the token arrives) and is kept when you sign in again.
 - When Xiaomi does not issue a community token (for example some China-region accounts) the app now tries an alternate portal and clearly tells you to paste the token manually.
 
-[Unreleased]: https://github.com/MaheshTechnicals/Mi-Tool/compare/v2.1.0...HEAD
-[2.1.0]: https://github.com/MaheshTechnicals/Mi-Tool/releases/tag/v2.1.0
+[Unreleased]: https://github.com/MaheshTechnicals/Mi-Tool-Plus/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/MaheshTechnicals/Mi-Tool-Plus/compare/v2.1.0...v2.2.0
+[2.1.0]: https://github.com/MaheshTechnicals/Mi-Tool-Plus/releases/tag/v2.1.0
