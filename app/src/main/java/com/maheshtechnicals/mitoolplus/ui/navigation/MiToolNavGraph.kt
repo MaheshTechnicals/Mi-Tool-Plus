@@ -36,6 +36,7 @@ sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object Assistant : Route("assistant", "Mi Assistant", Icons.Rounded.SystemUpdate)
     data object Community : Route("community", "Mi Apply", Icons.Rounded.VerifiedUser)
     data object Extractor : Route("extractor", "Extractor", Icons.Rounded.CloudDownload)
+    data object RomDownload : Route("rom_download", "Download ROM", Icons.Rounded.CloudDownload)
     data object XiaomiLogin : Route("xiaomi_login", "Xiaomi Sign In", Icons.AutoMirrored.Rounded.Login)
 }
 
@@ -235,10 +236,22 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                         navController.navigate(Route.Assistant.path)
                     },
                     onOpenUniversalFlasher = { navigateToTab(Route.Universal.path) },
+                    onOpenRomDownload = { navController.navigate(Route.RomDownload.path) { launchSingleTop = true } },
                     onStartFlash = viewModel::startFastbootFlash,
                     onPauseFlash = viewModel::pauseFastbootFlash,
                     onResumeFlash = viewModel::resumeFastbootFlash,
                     onCancelFlash = viewModel::cancelFastbootFlash
+                )
+            }
+
+            composable(Route.RomDownload.path) {
+                RomDownloadScreen(
+                    initialQuery = device.codename.takeIf { it.isNotBlank() && it != "—" }.orEmpty(),
+                    onBack = { navController.popBackStack() },
+                    onUseRom = { uri, name ->
+                        viewModel.selectFastbootRom(uri, name, false)
+                        navController.popBackStack()
+                    }
                 )
             }
 

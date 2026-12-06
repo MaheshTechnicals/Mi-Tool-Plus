@@ -8,6 +8,7 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 ## [Unreleased]
 
 ### Added
+- ROM Download Manager: new **Download** button on the Flash screen opens a searchable list of Fastboot ROMs (device name or codename, from the miui-updates-tracker feed via jsDelivr). Downloads use a built-in 16-connection segmented downloader with pause/resume, background notification and MD5 verification, then hand the ROM straight to the flasher.
 - In-app updater: checks the latest GitHub release, downloads the APK for your device's architecture, verifies its SHA-256 checksum and opens the installer (Settings > App updates, plus an automatic prompt on launch).
 
 ### Changed

@@ -51,6 +51,7 @@ fun FlashScreen(
     onSinglePartitionChanged: (String) -> Unit,
     onOpenAssistantForRecoveryRom: () -> Unit,
     onOpenUniversalFlasher: () -> Unit = {},
+    onOpenRomDownload: () -> Unit = {},
     onStartFlash: () -> Unit,
     onPauseFlash: () -> Unit = {},
     onResumeFlash: () -> Unit = {},
@@ -190,29 +191,38 @@ fun FlashScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { filePicker.launch(arrayOf("*/*")) },
-                        enabled = !state.isRunning && !state.isInspecting,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pick File")
+                val pickEnabled = !state.isRunning && !state.isInspecting
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // Narrow cards: icon above label so three buttons never wrap or clip.
+                    val compact = maxWidth < 380.dp
+                    val shape = RoundedCornerShape(12.dp)
+                    @Composable
+                    fun Label(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+                        if (compact) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Text(text, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(text, maxLines = 1)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { folderPicker.launch(null) },
-                        enabled = !state.isRunning && !state.isInspecting,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pick Folder")
+                    val pad = if (compact) PaddingValues(horizontal = 4.dp, vertical = 8.dp) else ButtonDefaults.ContentPadding
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { filePicker.launch(arrayOf("*/*")) },
+                            enabled = pickEnabled, modifier = Modifier.weight(1f), shape = shape, contentPadding = pad
+                        ) { Label(Icons.AutoMirrored.Rounded.InsertDriveFile, "Pick File") }
+                        OutlinedButton(
+                            onClick = { folderPicker.launch(null) },
+                            enabled = pickEnabled, modifier = Modifier.weight(1f), shape = shape, contentPadding = pad
+                        ) { Label(Icons.Rounded.FolderOpen, "Pick Folder") }
+                        Button(
+                            onClick = onOpenRomDownload,
+                            enabled = pickEnabled, modifier = Modifier.weight(1f), shape = shape, contentPadding = pad
+                        ) { Label(Icons.Rounded.Download, "Download") }
                     }
                 }
 
