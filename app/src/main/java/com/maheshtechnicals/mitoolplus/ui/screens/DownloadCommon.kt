@@ -3,6 +3,9 @@ package com.maheshtechnicals.mitoolplus.ui.screens
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -108,8 +111,70 @@ internal fun DownloadsPane(tasks: List<DownloadTask>, onUseRom: (Uri, String, Dl
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)) {
-        items(tasks.reversed(), key = { it.id }) { DownloadCard(it, onUseRom) }
+    val context = LocalContext.current
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var selecting by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    // Forget ids of entries that no longer exist (deleted or removed).
+    val ids = tasks.map { it.id }.toSet()
+    LaunchedEffect(ids) { selected = selected.filter { it in ids }.toSet() }
+    androidx.activity.compose.BackHandler(enabled = selecting) { selecting = false; selected = emptySet() }
+
+    if (confirm) {
+        val victims = tasks.filter { it.id in selected }
+        MiAlertDialog(
+            onDismissRequest = { confirm = false },
+            accent = StatusDanger,
+            icon = { Icon(Icons.Rounded.DeleteForever, null, tint = StatusDanger, modifier = Modifier.size(22.dp)) },
+            title = { Text("Delete ${victims.size} file${if (victims.size == 1) "" else "s"}?") },
+            text = { Text("They will be permanently deleted from your storage (${formatSize(victims.sumOf { if (it.file.exists()) it.file.length() else 0L })}). Running downloads are cancelled. You can download them again later.") },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        victims.forEach { RomDownloader.deleteFile(context, it.id) }
+                        confirm = false; selecting = false; selected = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusDanger, contentColor = androidx.compose.ui.graphics.Color.White)
+                ) { Text("Delete") }
+            }
+        )
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (selecting) {
+            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), modifier = Modifier.padding(top = 4.dp)) {
+                Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { selecting = false; selected = emptySet() }) { Icon(Icons.Rounded.Close, "Cancel selection") }
+                    Text("${selected.size} selected", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { selected = if (selected.size == tasks.size) emptySet() else ids }) {
+                        Icon(Icons.Rounded.SelectAll, "Select all")
+                    }
+                    IconButton(onClick = { selected.forEach { RomDownloader.dismiss(it) }; selecting = false; selected = emptySet() }, enabled = selected.isNotEmpty()) {
+                        Icon(Icons.Rounded.VisibilityOff, "Remove from list")
+                    }
+                    IconButton(onClick = { confirm = true }, enabled = selected.isNotEmpty()) {
+                        Icon(Icons.Rounded.DeleteForever, "Delete selected", tint = if (selected.isNotEmpty()) StatusDanger else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("${tasks.size} item${if (tasks.size == 1) "" else "s"} · long-press to select", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                TextButton(onClick = { selecting = true }) {
+                    Icon(Icons.Rounded.Checklist, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Select")
+                }
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)) {
+            items(tasks.reversed(), key = { it.id }) { t ->
+                DownloadCard(
+                    t, onUseRom, selectionMode = selecting, selected = t.id in selected,
+                    onToggle = { selected = if (t.id in selected) selected - t.id else selected + t.id },
+                    onLongSelect = { if (!selecting) { selecting = true; selected = selected + t.id } }
+                )
+            }
+        }
     }
 }
 
@@ -120,9 +185,12 @@ internal fun eta(s: Long): String = when {
     else -> "${s}s"
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String, DlKind) -> Unit) {
+internal fun DownloadCard(
+    t: DownloadTask, onUseRom: (Uri, String, DlKind) -> Unit,
+    selectionMode: Boolean = false, selected: Boolean = false, onToggle: () -> Unit = {}, onLongSelect: () -> Unit = {}
+) {
     val context = LocalContext.current
     var showProps by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -137,12 +205,16 @@ internal fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String, DlKind) -> Un
     val active = t.status == DlStatus.DOWNLOADING || t.status == DlStatus.CONNECTING || t.status == DlStatus.QUEUED
 
     Surface(
-        shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else accent.copy(alpha = 0.45f)),
+        modifier = Modifier.clip(RoundedCornerShape(16.dp)).combinedClickable(onClick = { if (selectionMode) onToggle() }, onLongClick = onLongSelect)
     ) {
+      Box {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Header: state icon, device, codename, status pill, menu
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (selectionMode) Checkbox(checked = selected, onCheckedChange = { onToggle() }, modifier = Modifier.size(42.dp))
                 Box(
                     Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(accent.copy(alpha = 0.15f)),
                     contentAlignment = Alignment.Center
@@ -278,6 +350,8 @@ internal fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String, DlKind) -> Un
                 DlStatus.VERIFYING -> Unit
             }
         }
+        if (selectionMode) Box(Modifier.matchParentSize().clickable(onClick = onToggle))
+      }
     }
 
     if (showProps) PropertiesDialog(t) { showProps = false }
