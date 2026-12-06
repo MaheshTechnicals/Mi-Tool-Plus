@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
@@ -50,14 +52,16 @@ private sealed interface CatalogState {
 @Composable
 fun RomDownloadScreen(
     initialQuery: String,
+    initialMethod: String,
     onBack: () -> Unit,
-    onUseRom: (Uri, String) -> Unit
+    onUseRom: (Uri, String, String) -> Unit
 ) {
     val context = LocalContext.current
     var catalog by remember { mutableStateOf<CatalogState>(CatalogState.Loading) }
     var reload by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf(initialQuery) }
     var branch by remember { mutableStateOf<String?>(null) }
+    var method by remember { mutableStateOf(if (initialMethod.equals("Recovery", true)) "Recovery" else "Fastboot") }
     val tasks by RomDownloader.tasks.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     val isWide = LocalConfiguration.current.screenWidthDp >= 840
@@ -85,7 +89,7 @@ fun RomDownloadScreen(
             Column(Modifier.weight(1f)) {
                 Text("Download ROM", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Fastboot ROMs · ${RomDownloader.CONNECTIONS}-connection downloader",
+                    "Fastboot & Recovery ROMs · ${RomDownloader.CONNECTIONS}-connection downloader",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -95,7 +99,7 @@ fun RomDownloadScreen(
         if (isWide) {
             Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.weight(1.3f)) {
-                    BrowsePane(catalog, query, { query = it }, branch, { branch = it }, tasks) { reload++ }
+                    BrowsePane(catalog, query, { query = it }, branch, { branch = it }, method, { method = it }, tasks) { reload++ }
                 }
                 Box(Modifier.weight(1f)) { DownloadsPane(tasks, onUseRom) }
             }
@@ -115,7 +119,7 @@ fun RomDownloadScreen(
                 )
             }
             Box(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-                if (tab == 0) BrowsePane(catalog, query, { query = it }, branch, { branch = it }, tasks) { reload++ }
+                if (tab == 0) BrowsePane(catalog, query, { query = it }, branch, { branch = it }, method, { method = it }, tasks) { reload++ }
 
                 else DownloadsPane(tasks, onUseRom)
             }
@@ -131,6 +135,8 @@ private fun BrowsePane(
     onQuery: (String) -> Unit,
     branch: String?,
     onBranch: (String?) -> Unit,
+    method: String,
+    onMethod: (String) -> Unit,
     tasks: List<DownloadTask>,
     onRetry: () -> Unit
 ) {
@@ -150,11 +156,23 @@ private fun BrowsePane(
             },
             shape = RoundedCornerShape(14.dp)
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf("Fastboot" to Icons.Rounded.FlashOn, "Recovery" to Icons.Rounded.SystemUpdate).forEach { (value, icon) ->
+                FilterChip(
+                    selected = method == value, onClick = { onMethod(value) }, label = { Text(value) },
+                    leadingIcon = { Icon(icon, null, Modifier.size(16.dp)) }
+                )
+            }
+            VerticalDivider(Modifier.height(24.dp).padding(horizontal = 2.dp))
             listOf<Pair<String?, String>>(null to "All", "Stable" to "Stable", "Weekly" to "Weekly").forEach { (value, label) ->
                 FilterChip(selected = branch == value, onClick = { onBranch(value) }, label = { Text(label) })
             }
         }
+        Text(
+            if (method == "Fastboot") "Fastboot ROMs are flashed from the Mi Flash tab (unlocked bootloader)."
+            else "Recovery ROMs are installed from the Mi Assistant tab (works with a locked bootloader).",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         when (catalog) {
             CatalogState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -170,18 +188,18 @@ private fun BrowsePane(
                 }
             }
             is CatalogState.Ready -> {
-                val results by produceState(emptyList<MiRom>(), catalog, query, branch) {
+                val results by produceState(emptyList<MiRom>(), catalog, query, branch, method) {
                     value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        RomCatalog.search(catalog.roms, query, branch)
+                        RomCatalog.search(catalog.roms, query, branch, method)
                     }
                 }
                 Text(
-                    "${results.size} Fastboot ROM${if (results.size == 1) "" else "s"}",
+                    "${results.size} $method ROM${if (results.size == 1) "" else "s"}",
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (results.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No Fastboot ROM found for this search.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("No $method ROM found for this search.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -257,7 +275,7 @@ private fun RomCard(rom: MiRom, task: DownloadTask?, onDownload: () -> Unit) {
                 InfoChip(Icons.Rounded.Android, "Android ${rom.android}")
                 InfoChip(Icons.Rounded.Storage, formatSize(rom.sizeBytes))
                 InfoChip(Icons.Rounded.CalendarMonth, prettyDate(rom.date))
-                InfoChip(Icons.Rounded.FolderZip, "Fastboot .${rom.fileType.ifBlank { "tgz" }}")
+                InfoChip(Icons.Rounded.FolderZip, "${rom.method} .${rom.fileType.ifBlank { "zip" }}")
             }
 
             when {
@@ -307,6 +325,7 @@ private fun ConfirmDownloadDialog(rom: MiRom, onDismiss: () -> Unit, onConfirm: 
                     Text(k, Modifier.width(78.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(v, Modifier.weight(1f), fontWeight = FontWeight.Medium)
                 }
+                row("Type", "${rom.method} ROM")
                 row("Codename", rom.codename)
                 row("Version", rom.version)
                 row("Android", rom.android)
@@ -328,7 +347,7 @@ private fun ConfirmDownloadDialog(rom: MiRom, onDismiss: () -> Unit, onConfirm: 
 }
 
 @Composable
-private fun DownloadsPane(tasks: List<DownloadTask>, onUseRom: (Uri, String) -> Unit) {
+private fun DownloadsPane(tasks: List<DownloadTask>, onUseRom: (Uri, String, String) -> Unit) {
     if (tasks.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -353,7 +372,7 @@ private fun eta(s: Long): String = when {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String) -> Unit) {
+private fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String, String) -> Unit) {
     val context = LocalContext.current
     var showProps by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -405,7 +424,7 @@ private fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String) -> Unit) {
                 InfoChip(Icons.Rounded.Android, "Android ${t.rom.android}")
                 InfoChip(Icons.Rounded.Storage, formatSize(if (t.total > 0) t.total else t.rom.sizeBytes))
                 InfoChip(Icons.Rounded.Tune, t.rom.branch)
-                InfoChip(Icons.Rounded.FolderZip, "Fastboot .${t.rom.fileType.ifBlank { "tgz" }}")
+                InfoChip(Icons.Rounded.FolderZip, "${t.rom.method} .${t.rom.fileType.ifBlank { "zip" }}")
             }
 
             // State body
@@ -445,8 +464,8 @@ private fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String) -> Unit) {
                 DlStatus.DONE -> Text(
                     when (t.verified) {
                         false -> t.error ?: "MD5 does not match - the file may be corrupted."
-                        true -> "MD5 verified · ${formatSize(t.total)} · ready to flash"
-                        null -> "Downloaded · ${formatSize(t.total)} · ready to flash"
+                        true -> "MD5 verified · ${formatSize(t.total)} · ready to ${if (t.rom.isRecovery) "install" else "flash"}"
+                        null -> "Downloaded · ${formatSize(t.total)} · ready to ${if (t.rom.isRecovery) "install" else "flash"}"
                     },
                     style = MaterialTheme.typography.bodySmall, color = if (t.verified == false) StatusDanger else StatusSuccess
                 )
@@ -485,11 +504,12 @@ private fun DownloadCard(t: DownloadTask, onUseRom: (Uri, String) -> Unit) {
                 DlStatus.DONE -> Button(
                     onClick = {
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", t.file)
-                        onUseRom(uri, t.file.name)
+                        onUseRom(uri, t.file.name, t.rom.method)
                     },
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Rounded.FlashOn, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Use for flashing")
+                    Icon(if (t.rom.isRecovery) Icons.Rounded.SystemUpdate else Icons.Rounded.FlashOn, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                    Text(if (t.rom.isRecovery) "Use in Mi Assistant" else "Use for flashing")
                 }
                 DlStatus.VERIFYING -> Unit
             }
@@ -581,7 +601,7 @@ private fun PropertiesDialog(t: DownloadTask, onDismiss: () -> Unit) {
                 row("Android", r.android)
                 row("Channel", r.branch)
                 row("Released", prettyDate(r.date))
-                row("Type", "Fastboot .${r.fileType}")
+                row("Type", "${r.method} .${r.fileType}")
                 row("Size", "${formatSize(t.file.length())} (${"%,d".format(t.file.length())} bytes)")
                 row("MD5", r.md5.ifBlank { "n/a" }, true)
                 row("File", r.fileName, true)

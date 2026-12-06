@@ -39,20 +39,25 @@ class RomCatalogTest {
   version: 24.1.2
 """.trimIndent()
 
-    @Test fun keepsOnlyFastbootAndNewestFirst() {
+    @Test fun keepsFastbootAndRecoveryNewestFirst() {
         val roms = RomCatalog.parse(sample)
-        assertEquals(2, roms.size)
+        assertEquals(3, roms.size)
         assertEquals("sweet_global", roms[0].codename)
-        assertEquals("c8619b5a5bc6bcd158560a6993903514", roms[1].md5)
-        assertEquals("lmi_images_V14.0.4.0.SJKCNXM_cn.tgz", roms[1].fileName)
+        assertEquals("Recovery", roms[1].method)
+        assertTrue(roms[1].isRecovery)
+        assertEquals("c8619b5a5bc6bcd158560a6993903514", roms[2].md5)
+        assertEquals("lmi_images_V14.0.4.0.SJKCNXM_cn.tgz", roms[2].fileName)
+        assertEquals(2, RomCatalog.search(roms, "", null, "Fastboot").size)
+        assertEquals(1, RomCatalog.search(roms, "", null, "Recovery").size)
     }
 
     @Test fun searchByCodenameNameAndBranch() {
         val roms = RomCatalog.parse(sample)
-        assertEquals(1, RomCatalog.search(roms, "lmi", null).size)
+        assertEquals(2, RomCatalog.search(roms, "lmi", null).size)
+        assertEquals(1, RomCatalog.search(roms, "lmi", null, "Fastboot").size)
         assertEquals(1, RomCatalog.search(roms, "note 10", null).size)
         assertEquals(0, RomCatalog.search(roms, "lmi", "Weekly").size)
-        assertEquals(2, RomCatalog.search(roms, "", null).size)
+        assertEquals(3, RomCatalog.search(roms, "", null).size)
     }
 
     @Test fun parsesRealFeedWhenAvailable() {
@@ -65,8 +70,8 @@ class RomCatalogTest {
 
     @Test fun sizeFormattingSwitchesUnits() {
         val r = RomCatalog.parse(sample)
-        assertEquals(5_400_000_000L, r[1].sizeBytes)
-        assertEquals("5.40 GB", formatSize(r[1].sizeBytes))
+        assertEquals(5_400_000_000L, r[2].sizeBytes)
+        assertEquals("5.40 GB", formatSize(r[2].sizeBytes))
         assertEquals("279.7 MB", formatSize(279_700_000L))
         assertEquals("512 KB", formatSize(512_000L))
         assertEquals("346 B", formatSize(346L))

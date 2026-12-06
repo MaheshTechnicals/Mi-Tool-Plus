@@ -58,6 +58,7 @@ fun AssistantScreen(
     onRomSelected: (Uri, String) -> Unit,
     onStartSideload: () -> Unit,
     onCancelSideload: () -> Unit,
+    onOpenRomDownload: () -> Unit = {},
     onRunUtilityCommand: (command: String, label: String) -> Unit,
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit
@@ -389,6 +390,24 @@ fun AssistantScreen(
                             }
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null)
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val enabled = !state.isRunning && !state.isInspecting
+                    OutlinedButton(
+                        onClick = { zipPicker.launch(arrayOf("application/zip", "*/*")) },
+                        enabled = enabled, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Pick File", maxLines = 1)
+                    }
+                    Button(
+                        onClick = onOpenRomDownload,
+                        enabled = enabled, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Download", maxLines = 1)
                     }
                 }
 

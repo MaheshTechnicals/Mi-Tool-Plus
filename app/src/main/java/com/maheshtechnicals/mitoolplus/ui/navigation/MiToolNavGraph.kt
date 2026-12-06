@@ -36,7 +36,9 @@ sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object Assistant : Route("assistant", "Mi Assistant", Icons.Rounded.SystemUpdate)
     data object Community : Route("community", "Mi Apply", Icons.Rounded.VerifiedUser)
     data object Extractor : Route("extractor", "Extractor", Icons.Rounded.CloudDownload)
-    data object RomDownload : Route("rom_download", "Download ROM", Icons.Rounded.CloudDownload)
+    data object RomDownload : Route("rom_download/{method}", "Download ROM", Icons.Rounded.CloudDownload) {
+        fun go(method: String) = "rom_download/$method"
+    }
     data object XiaomiLogin : Route("xiaomi_login", "Xiaomi Sign In", Icons.AutoMirrored.Rounded.Login)
 }
 
@@ -236,7 +238,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                         navController.navigate(Route.Assistant.path)
                     },
                     onOpenUniversalFlasher = { navigateToTab(Route.Universal.path) },
-                    onOpenRomDownload = { navController.navigate(Route.RomDownload.path) { launchSingleTop = true } },
+                    onOpenRomDownload = { navController.navigate(Route.RomDownload.go("Fastboot")) { launchSingleTop = true } },
                     onStartFlash = viewModel::startFastbootFlash,
                     onPauseFlash = viewModel::pauseFastbootFlash,
                     onResumeFlash = viewModel::resumeFastbootFlash,
@@ -244,13 +246,24 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                 )
             }
 
-            composable(Route.RomDownload.path) {
+            composable(
+                Route.RomDownload.path,
+                arguments = listOf(androidx.navigation.navArgument("method") { type = androidx.navigation.NavType.StringType })
+            ) { entry ->
                 RomDownloadScreen(
                     initialQuery = device.codename.takeIf { it.isNotBlank() && it != "—" }.orEmpty(),
+                    initialMethod = entry.arguments?.getString("method").orEmpty(),
                     onBack = { navController.popBackStack() },
-                    onUseRom = { uri, name ->
-                        viewModel.selectFastbootRom(uri, name, false)
-                        navController.popBackStack()
+                    onUseRom = { uri, name, method ->
+                        if (method.equals("Recovery", true)) {
+                            viewModel.selectRecoveryRom(uri, name)
+                            navController.popBackStack()
+                            if (navController.currentDestination?.route != Route.Assistant.path) navController.navigate(Route.Assistant.path) { launchSingleTop = true }
+                        } else {
+                            viewModel.selectFastbootRom(uri, name, false)
+                            navController.popBackStack()
+                            if (navController.currentDestination?.route != Route.Flash.path) navigateToTab(Route.Flash.path)
+                        }
                     }
                 )
             }
@@ -273,6 +286,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onRomSelected = viewModel::selectRecoveryRom,
                     onStartSideload = viewModel::startAssistantSideload,
                     onCancelSideload = viewModel::cancelAssistantSideload,
+                    onOpenRomDownload = { navController.navigate(Route.RomDownload.go("Recovery")) { launchSingleTop = true } },
                     onRunUtilityCommand = viewModel::runAssistantUtilityCommand,
                     onShowMessage = viewModel::showMessage,
                     onBack = { navController.popBackStack() }

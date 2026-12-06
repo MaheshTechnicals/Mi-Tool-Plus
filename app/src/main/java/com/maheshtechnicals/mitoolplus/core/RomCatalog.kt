@@ -17,7 +17,9 @@ data class MiRom(
     val date: String,
     val size: String,
     val md5: String,
-    val link: String
+    val link: String,
+    /** "Fastboot" (flash with Mi Flash) or "Recovery" (sideload with Mi Assistant). */
+    val method: String = "Fastboot"
 ) {
     val fileName: String get() = link.substringAfterLast('/').substringBefore('?')
     val id: String get() = md5.ifBlank { link }
@@ -32,6 +34,8 @@ data class MiRom(
         return (n * mult).toLong()
     }
 
+    val isRecovery: Boolean get() = method.equals("Recovery", true)
+
     /** `.tgz`, `.zip` ... of the package. */
     val fileType: String get() = fileName.substringAfterLast('.', "").lowercase()
 }
@@ -41,12 +45,13 @@ fun formatSize(bytes: Long): String = when {
     bytes < 1_000L -> "$bytes B"
     bytes < 1_000_000L -> "%.0f KB".format(bytes / 1e3)
     bytes < 1_000_000_000L -> "%.1f MB".format(bytes / 1e6)
-    else -> "%.2f GB".format(bytes / 1e9)
+    bytes < 10_000_000_000L -> "%.2f GB".format(bytes / 1e9)
+    else -> "%.1f GB".format(bytes / 1e9)
 }
 
 /**
  * Loads the tracker's latest.yml (served through the jsDelivr CDN, with raw.githubusercontent.com
- * as a fallback), keeps only Fastboot ROMs and caches the result on disk so the list still works offline.
+ * as a fallback), keeps the Fastboot and Recovery ROMs and caches the result on disk so the list still works offline.
  */
 object RomCatalog {
     private const val JSDELIVR =
@@ -106,13 +111,14 @@ object RomCatalog {
         val out = ArrayList<MiRom>(2048)
         var f = HashMap<String, String>()
         fun flush() {
-            if (f["method"].equals("Fastboot", true) && !f["link"].isNullOrBlank()) {
+            val m = f["method"].orEmpty()
+            if ((m.equals("Fastboot", true) || m.equals("Recovery", true)) && !f["link"].isNullOrBlank()) {
                 out += MiRom(
                     name = f["name"].orEmpty(), codename = f["codename"].orEmpty(),
                     version = f["version"].orEmpty(), android = f["android"].orEmpty(),
                     branch = f["branch"].orEmpty(), date = f["date"].orEmpty(),
                     size = f["size"].orEmpty(), md5 = f["md5"].orEmpty().lowercase(),
-                    link = f["link"].orEmpty()
+                    link = f["link"].orEmpty(), method = if (m.equals("Recovery", true)) "Recovery" else "Fastboot"
                 )
             }
             f = HashMap()
@@ -134,10 +140,11 @@ object RomCatalog {
      * Search over name, codename, version and branch. Every whitespace-separated word must match.
      * [exactCodename] (for the connected device) also accepts regional variants like `lmi_global`.
      */
-    fun search(roms: List<MiRom>, query: String, branch: String?): List<MiRom> {
+    fun search(roms: List<MiRom>, query: String, branch: String?, method: String? = null): List<MiRom> {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         return roms.filter { r ->
-            (branch == null || r.branch.equals(branch, true)) &&
+            (method == null || r.method.equals(method, true)) &&
+                (branch == null || r.branch.equals(branch, true)) &&
                 words.all { w ->
                     r.codename.lowercase().contains(w) || r.name.lowercase().contains(w) ||
                         r.version.lowercase().contains(w) || r.android.startsWith(w)
