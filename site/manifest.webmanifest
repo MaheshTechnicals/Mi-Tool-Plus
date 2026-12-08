@@ -1,0 +1,24 @@
+{
+  "id": "https://mi-tool-plus.netlify.app/",
+  "name": "Mi Tool Plus",
+  "short_name": "Mi Tool Plus",
+  "description": "Open-source Android USB OTG toolkit to unlock, flash and repair Xiaomi, Redmi, POCO and Android devices without a PC.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0B0E14",
+  "theme_color": "#FF6900",
+  "icons": [
+    {
+      "src": "assets/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0B0E14" />
+  <title>Mi Tool Plus — Unlock, Flash &amp; Repair Xiaomi Phones via USB OTG (No PC)</title>
+  <meta
+    name="description"
+    content="Free open-source Android USB OTG toolkit for Xiaomi, Redmi &amp; POCO. Run Mi Unlock, stream Fastboot .tgz/.zip ROMs, sideload via Mi-Recovery, sync HyperOS Beijing NTP timers, extract remote payload.bin partitions, and use Universal FastbootD without a PC."
+  />
+  <meta
+    name="keywords"
+    content="Mi Tool Plus, Mi Unlock Android, Mi Flash OTG, Xiaomi bootloader unlock no PC, Mi Assistant sideload, HyperOS Mi Apply timer, payload.bin extractor Android, Universal FastbootD OTG, Xiaomi Redmi POCO toolkit"
+  />
+  <meta name="author" content="Mahesh Technicals" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <link rel="canonical" href="https://mi-tool-plus.netlify.app/" />
+
+  <!-- Open Graph / Social Sharing -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://mi-tool-plus.netlify.app/" />
+  <meta property="og:site_name" content="Mi Tool Plus" />
+  <meta property="og:title" content="Mi Tool Plus — Android USB OTG Toolkit for Xiaomi, Redmi &amp; POCO" />
+  <meta
+    property="og:description"
+    content="Unlock bootloaders, flash Fastboot ROMs, sideload Recovery updates, time HyperOS midnight quotas, and extract remote payload.bin images straight from another Android phone."
+  />
+  <meta property="og:image" content="https://mi-tool-plus.netlify.app/assets/og-banner.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="600" />
+  <meta property="og:image:alt" content="Mi Tool Plus Android Device Toolkit feature overview" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:url" content="https://mi-tool-plus.netlify.app/" />
+  <meta name="twitter:title" content="Mi Tool Plus — Service Xiaomi &amp; Android Phones Without a PC" />
+  <meta
+    name="twitter:description"
+    content="Mi Unlock, Mi Flash, Mi Assistant, Mi Apply UTC+8 timer, Remote Firmware Extractor, Universal FastbootD &amp; 16-connection Download Hub on Android 8.0+."
+  />
+  <meta name="twitter:image" content="https://mi-tool-plus.netlify.app/assets/og-banner.jpg" />
+
+  <!-- Icons & Web App Manifest -->
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+
+  <!-- Preconnect & Preload Critical LCP Assets -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://api.github.com" crossorigin />
+  <link rel="preload" as="image" href="assets/screenshots/home.webp" type="image/webp" fetchpriority="high" />
+
+  <!-- Non-Blocking Fonts -->
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
+    media="print"
+    onload="this.media='all'"
+  />
+  <noscript>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
+    />
+  </noscript>
+
+  <!-- Single Minified Stylesheet -->
+  <link rel="stylesheet" href="css/app.min.css" />
+
+  <!-- Structured Data (SoftwareApplication + FAQPage) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Mi Tool Plus",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Android 8.0+",
+        "softwareVersion": "2.2.0",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://mi-tool-plus.netlify.app/",
+        "sameAs": "https://github.com/MaheshTechnicals/Mi-Tool-Plus",
+        "downloadUrl": "https://github.com/MaheshTechnicals/Mi-Tool-Plus/releases/latest",
+        "image": "https://mi-tool-plus.netlify.app/assets/og-banner.jpg",
+        "screenshot": [
+          "https://mi-tool-plus.netlify.app/assets/screenshots/home.webp",
+          "https://mi-tool-plus.netlify.app/assets/screenshots/mi-unlock.webp",
+          "https://mi-tool-plus.netlify.app/assets/screenshots/mi-flash.webp",
+          "https://mi-tool-plus.netlify.app/assets/screenshots/mi-apply.webp",
+          "https://mi-tool-plus.netlify.app/assets/screenshots/universal-flasher.webp"
+        ],
+        "author": {
+          "@type": "Person",
+          "name": "Mahesh Technicals",
+          "url": "https://github.com/MaheshTechnicals"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "description": "Open-source Android USB OTG toolkit for unlocking bootloaders, flashing Fastboot ROMs, sideloading Recovery packages, timing HyperOS Community permissions, extracting remote payload.bin partitions, and running Universal FastbootD/ADB commands without a PC."
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Do I need a Windows or Linux computer?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. You only need a second Android phone (Android 8.0 or newer) that supports USB Host (OTG) and a working USB-C / OTG data cable connected to the target phone."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Will Mi Tool Plus work on non-Xiaomi Android phones?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Mi Unlock, Mi Assistant, and Mi Apply are Xiaomi-specific. However, the built-in Universal Flasher works with most Android phones that support standard Fastboot, FastbootD (dynamic partitions), or ADB sideload."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Why is my Xiaomi account not showing a Community token in Mi Apply?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Mi Tool Plus automatically captures the Community token after Xiaomi WebView sign-in. If your account region does not issue one automatically, open Mi Apply and paste new_bbs_serviceToken manually."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How safe is it to flash and sign in with my Xiaomi account?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Your Xiaomi login stays on your device, encrypted at rest via Android Keystore (SecretCipher), and is sent only to Xiaomi's official endpoints. Mi Flash checks codename matching and anti-rollback guards before flashing."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "My target phone isn't detected over USB OTG. What should I check?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Make sure you use a proper data cable rather than a charge-only cable, enable OTG if required in host settings, accept the Android USB Host permission prompt, and verify the target device is in Fastboot or Mi-Assistant mode."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <!-- ── Navigation ─────────────────────────────────────────────────────── -->
+  <header class="site-header" id="siteHeader">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="Mi Tool Plus Home">
+        <img src="assets/logo-128.webp" alt="Mi Tool Plus icon" width="34" height="34" decoding="async" class="brand-mark" />
+        <span>Mi Tool Plus</span>
+        <span class="brand-version" data-latest-version>v2.2.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#capabilities" class="nav-link">Capabilities</a>
+        <a href="#features" class="nav-link">Modules</a>
+        <a href="#showcase" class="nav-link">Screenshots</a>
+        <a href="#architecture" class="nav-link">Architecture</a>
+        <a href="#download" class="nav-link">Download</a>
+        <a href="#faq" class="nav-link">FAQ</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button
+          type="button"
+          class="icon-btn"
+          id="themeToggle"
+          aria-label="Toggle dark and light theme"
+          title="Switch theme"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="themeIconSun" hidden>
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="themeIconMoon">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+
+        <a
+          href="https://github.com/MaheshTechnicals/Mi-Tool-Plus"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-secondary btn-sm nav-github-desktop"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"></path>
+          </svg>
+          GitHub
+        </a>
+
+        <button
+          type="button"
+          class="icon-btn nav-toggle"
+          id="navToggle"
+          aria-expanded="false"
+          aria-controls="mobileDrawer"
+          aria-label="Open menu"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M4 7h16M4 12h16M4 17h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Navigation Drawer -->
+  <div class="mobile-drawer" id="mobileDrawer" aria-hidden="true">
+    <a href="#capabilities" class="nav-link">Capabilities</a>
+    <a href="#features" class="nav-link">Modules</a>
+    <a href="#showcase" class="nav-link">Screenshots</a>
+    <a href="#architecture" class="nav-link">Architecture</a>
+    <a href="#download" class="nav-link">Download APK</a>
+    <a href="#faq" class="nav-link">FAQ</a>
+    <a
+      href="https://github.com/MaheshTechnicals/Mi-Tool-Plus"
+      target="_blank"
+      rel="noopener noreferrer"
+      class="btn btn-primary"
+      style="margin-top: 8px;"
+    >
+      View Repository on GitHub
+    </a>
+  </div>
+
+  <main id="main-content">
+    <!-- ── Hero Section ─────────────────────────────────────────────────── -->
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-status-bar hero-enter">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span>USB HOST OTG &middot; NO PC OR DRIVERS &middot; APACHE-2.0</span>
+          </div>
+
+          <h1 class="hero-title hero-enter hero-enter-1">
+            Service Xiaomi &amp; Android phones from <span class="accent">another Android.</span>
+          </h1>
+
+          <p class="hero-lead hero-enter hero-enter-2">
+            Mi Tool Plus turns any Android 8.0+ phone with USB OTG into a complete flashing and unlock bench.
+            Run Mi Unlock, stream multi-gigabyte Fastboot ROMs, verify Recovery sideloads, time HyperOS midnight quotas,
+            and pull single images from remote <span class="mono">payload.bin</span> links without a computer.
+          </p>
+
+          <div class="hero-cta-row hero-enter hero-enter-3">
+            <a href="#download" class="btn btn-primary btn-lg" id="heroDownloadBtn">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              Download <span data-latest-version>v2.2.0</span> APK
+            </a>
+            <a href="#features" class="btn btn-secondary btn-lg">
+              Explore All 7 Modules
+            </a>
+          </div>
+
+          <div class="hero-specs hero-enter hero-enter-4">
+            <div class="spec-chip">
+              <span class="spec-label">Platform</span>
+              <span class="spec-value">Android 8.0+</span>
+            </div>
+            <div class="spec-chip">
+              <span class="spec-label">UI Stack</span>
+              <span class="spec-value">Compose M3</span>
+            </div>
+            <div class="spec-chip">
+              <span class="spec-label">Vault</span>
+              <span class="spec-value">AES-256 GCM</span>
+            </div>
+            <div class="spec-chip">
+              <span class="spec-label">Telemetry</span>
+              <span class="spec-value">Zero Ads</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-stage hero-enter hero-enter-2">
+          <div class="otg-rig" data-scroll data-scroll-speed="0.06">
+            <div class="telemetry-tag telemetry-tag--top" aria-hidden="true" data-scroll data-scroll-speed="0.12">
+              <span class="tag-pill tag-pill--orange">USB OTG</span>
+              <span id="heroTelemetryTop">Fastboot / MiAssistant</span>
+            </div>
+
+            <div class="device-frame">
+              <div class="device-frame-screen" id="heroScreenFrame">
+                <img src="assets/screenshots/home.webp" alt="Mi Tool Plus Home Dashboard" width="540" height="1212" fetchpriority="high" decoding="async" class="is-active" data-hero-img="home" />
+                <img src="assets/screenshots/mi-unlock.webp" alt="Mi Unlock Bootloader Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="unlock" />
+                <img src="assets/screenshots/mi-flash.webp" alt="Mi Flash ROM Strategy Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="flash" />
+                <img src="assets/screenshots/mi-apply.webp" alt="Mi Apply Beijing NTP Clock Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="apply" />
+                <img src="assets/screenshots/universal-flasher.webp" alt="Universal FastbootD Flasher Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="universal" />
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-screen-switcher" role="tablist" aria-label="Preview app screens">
+            <button type="button" class="screen-pill is-active" role="tab" aria-selected="true" data-hero-screen="home">Home</button>
+            <button type="button" class="screen-pill" role="tab" aria-selected="false" data-hero-screen="unlock">Mi Unlock</button>
+            <button type="button" class="screen-pill" role="tab" aria-selected="false" data-hero-screen="flash">Mi Flash</button>
+            <button type="button" class="screen-pill" role="tab" aria-selected="false" data-hero-screen="apply">Mi Apply</button>
+            <button type="button" class="screen-pill" role="tab" aria-selected="false" data-hero-screen="universal">Universal</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Engineering Highlights (Asymmetric Bento) ────────────────────── -->
+    <section class="section" id="capabilities">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow">Engineered for mobile hardware constraints</span>
+          <h2 class="section-title">Desktop flashing power, rebuilt for phone RAM &amp; USB OTG.</h2>
+          <p class="section-subtitle">
+            Flashing a 7 GB firmware archive from an Android host breaks naive tools with OutOfMemory errors and USB bulk stalls.
+            Every subsystem in Mi Tool Plus is built specifically around mobile hardware realities.
+          </p>
+        </div>
+
+        <div class="highlights-grid">
+          <article class="bento-card bento-card--wide reveal">
+            <div>
+              <div class="bento-head">
+                <div class="bento-icon bento-icon--orange">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                </div>
+                <span class="bento-tag">MiFlashRomManager + SparseChunkHelper</span>
+              </div>
+              <h3 class="bento-title" style="margin-top: 16px;">Zero-OOM Streaming Flasher &amp; Adaptive USB</h3>
+              <p class="bento-desc">
+                Streams <span class="mono">.tgz</span>, <span class="mono">.tar.gz</span>, <span class="mono">.tar</span>, Fastboot <span class="mono">.zip</span>,
+                and SAF folders directly to storage, splitting massive sparse images cleanly and automatically stepping down USB bulk transfers
+                (<span class="mono">16 KB &rarr; 4 KB &rarr; maxPacketSize</span>) so strict Qualcomm xHCI OTG controllers stay stable.
+              </p>
+            </div>
+            <div class="bento-meta-row">
+              <span class="meta-chip">Codename Check</span>
+              <span class="meta-chip">Anti-Rollback Guard</span>
+              <span class="meta-chip">Pause / Resume Service</span>
+              <span class="meta-chip">UsbHub Exclusive Mutex</span>
+            </div>
+          </article>
+
+          <article class="bento-card bento-card--narrow reveal reveal-delay-1">
+            <div>
+              <div class="bento-head">
+                <div class="bento-icon bento-icon--cyan">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                </div>
+                <span class="bento-tag">HTTP Range + CrAU v2</span>
+              </div>
+              <h3 class="bento-title" style="margin-top: 16px;">Extract 1 Partition Without Downloading 7 GB</h3>
+              <p class="bento-desc">
+                Inspects ZIP64 central directories and zero-copy OTA <span class="mono">payload.bin</span> manifests over HTTP Range requests.
+                Download only <span class="mono">boot</span>, <span class="mono">init_boot</span>, or <span class="mono">vbmeta</span> with ZSTD, XZ, BZIP2 decompression and SHA-256 verification.
+              </p>
+            </div>
+            <div class="bento-meta-row">
+              <span class="meta-chip">ZIP32 &amp; ZIP64 (&gt;4 GB)</span>
+              <span class="meta-chip">SHA-256 Verified</span>
+            </div>
+          </article>
+
+          <article class="bento-card bento-card--narrow reveal">
+            <div>
+              <div class="bento-head">
+                <div class="bento-icon bento-icon--amber">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                </div>
+                <span class="bento-tag">SNTP + LatencyProbe</span>
+              </div>
+              <h3 class="bento-title" style="margin-top: 16px;">Beijing UTC+8 NTP Burst Timing</h3>
+              <p class="bento-desc">
+                HyperOS Community unlock quotas reset at midnight Beijing time. Mi Apply syncs UDP SNTP against Google, Android, or Cloudflare,
+                measures real API RTT latency, and fires configurable bursts so requests land right on <span class="mono">00:00:00.000</span>.
+              </p>
+            </div>
+            <div class="bento-meta-row">
+              <span class="meta-chip">Regional Profiles</span>
+              <span class="meta-chip">Run History &amp; Logs</span>
+            </div>
+          </article>
+
+          <article class="bento-card bento-card--wide reveal reveal-delay-1">
+            <div>
+              <div class="bento-head">
+                <div class="bento-icon bento-icon--green">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a10 10 0 1 0 10 10H12V2z"></path><path d="M21.18 8.02A10 10 0 0 0 15.98 2.82L12 12l9.18-3.98z"></path></svg>
+                </div>
+                <span class="bento-tag">Download Hub &middot; 16 Connections</span>
+              </div>
+              <h3 class="bento-title" style="margin-top: 16px;">Built-In 16-Connection Hub for ROMs, Recoveries, Root &amp; Modules</h3>
+              <p class="bento-desc">
+                Search official Fastboot &amp; Recovery ROMs (<span class="mono">miui-updates-tracker</span>), TWRP / OrangeFox / PitchBlack builds,
+                Root Managers (Magisk, KernelSU, KernelSU Next, APatch, SukiSU Ultra, ReSukiSU with automatic ABI matching), and Magisk Alt Repo modules &mdash;
+                all downloaded via a native 16-thread 4 MB chunk engine with <span class="mono">.mtpart</span> resume and checksum checks.
+              </p>
+            </div>
+            <div class="bento-meta-row">
+              <span class="meta-chip">16 Parallel HTTP Ranges</span>
+              <span class="meta-chip">Auto ABI Match</span>
+              <span class="meta-chip">MD5 &amp; SHA-256</span>
+              <span class="meta-chip">Multi-Select Queue</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Interactive Feature Workbench ────────────────────────────────── -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow">Interactive Module Explorer</span>
+          <h2 class="section-title">Every tool inside the suite, audited and interactive.</h2>
+          <p class="section-subtitle">
+            Switch between the seven core modules below to inspect their supported protocols, safety checks,
+            and live interactive previews modeled directly on the app's Kotlin implementation.
+          </p>
+        </div>
+
+        <div class="workbench reveal">
+          <div class="workbench-rail" role="tablist" aria-label="Mi Tool Plus modules">
+            <button type="button" class="rail-tab is-active" role="tab" aria-selected="true" data-module="unlock">
+              <span class="rail-tab-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 9.9-1"></path></svg>
+              </span>
+              <span>
+                <span class="rail-tab-title">Mi Unlock</span>
+                <span class="rail-tab-sub">Bootloader token &amp; SSO</span>
+              </span>
+            </button>
+
+            <button type="button" class="rail-tab" role="tab" aria-selected="false" data-module="flash">
+              <span class="rail-tab-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+              </span>
+              <span>
+                <span class="rail-tab-title">Mi Flash</span>
+                <span class="rail-tab-sub">.tgz, .zip, folder &amp; .img</span>
+              </span>
+            </button>
+
+            <button type="button" class="rail-tab" role="tab" aria-selected="false" data-module="assistant">
+              <span class="rail-tab-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+              </span>
+              <span>
+                <span class="rail-tab-title">Mi Assistant</span>
+                <span class="rail-tab-sub">Locked BL Recovery sideload</span>
+              </span>
+            </button>
+
+            <button type="button" class="rail-tab" role="tab" aria-selected="false" data-module="apply">
+              <span class="rail-tab-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+              </span>
+              <span>
+                <span class="rail-tab-title">Mi Apply</span>
+                <span class="rail-tab-sub">HyperOS UTC+8 burst timer</span>
+              </span>
+            </button>
+
+            <button type="button" class="rail-tab" role="tab" aria-selected="false" data-module="extractor">
+              <span class="rail-tab-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+              </span>
+              <span>
+                <span class="rail-tab-title">Remote Extractor</span>
+                <span class="rail-tab-sub">ZIP64 &amp; payload.bin range</span>
+              </span>
+            </button>
+
+            <button type="button" class="rail-tab" role="tab" aria-selected="false" data-module="universal">
+              <span class="rail-tab-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line></svg>
+              </span>
+              <span>
+                <span class="rail-tab-title">Universal Flasher</span>
+                <span class="rail-tab-sub">FastbootD, A/B &amp; ADB tools</span>
+              </span>
+            </button>
+
+            <button type="button" class="rail-tab" role="tab" aria-selected="false" data-module="hub">
+              <span class="rail-tab-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path></svg>
+              </span>
+              <span>
+                <span class="rail-tab-title">Download Hub</span>
+                <span class="rail-tab-sub">ROMs, TWRP, Root, Modules</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="workbench-pane">
+            <!-- Panel 1: Mi Unlock -->
+            <div class="pane-panel is-active" id="panel-unlock" role="tabpanel">
+              <div class="pane-header">
+                <div>
+                  <h3 class="pane-title">Mi Unlock &mdash; Cryptographic Bootloader Unlock</h3>
+                  <p class="pane-lead">
+                    Pure Kotlin implementation of Xiaomi's <span class="mono">migate</span> Passport SSO and
+                    <span class="mono">miui_unlocktool_client</span> unlock API over USB OTG Fastboot.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-shot="mi-unlock">
+                  View Screenshot
+                </button>
+              </div>
+              <div class="pane-columns">
+                <ul class="spec-list">
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Region-Aware SSO:</strong> Pick Automatic, Global (Singapore), India, Europe, Russia, or China server endpoints with persistent Keystore-encrypted tickets.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Fastboot Token Probe:</strong> Reads <span class="mono">token:</span> lines directly from the target phone in Fastboot mode over USB OTG.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Wait-Timer Reporting:</strong> Queries <span class="mono">/api/v2/unlock/device/clear</span> and <span class="mono">/api/v3/ahaUnlock</span>, showing exact remaining wait hours if enforced.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Explicit Wipe Safeguard:</strong> Requires user confirmation before transmitting the signed unlock payload that formats user data.</span>
+                  </li>
+                </ul>
+
+                <div class="sim-box">
+                  <div class="sim-topbar">
+                    <span>SIMULATED UNLOCK FLOW</span>
+                    <span class="sim-badge">XiaomiUnlockClient</span>
+                  </div>
+                  <div class="sim-row" id="unlockRegionRow">
+                    <button type="button" class="sim-btn is-active" data-region="auto">Automatic</button>
+                    <button type="button" class="sim-btn" data-region="india">India</button>
+                    <button type="button" class="sim-btn" data-region="global">Global</button>
+                    <button type="button" class="sim-btn" data-region="eu">Europe</button>
+                    <button type="button" class="sim-btn" data-region="cn">China</button>
+                  </div>
+                  <div class="sim-output" id="unlockSimOutput">
+                    <div><span class="dim">$</span> fastboot getvar token</div>
+                    <div><span class="ok">[USB]</span> token: VQ8x9m... (masked)</div>
+                    <div><span class="dim">[API]</span> Endpoint: <span class="cyan">unlock.update.intl.miui.com</span></div>
+                    <div><span class="ok">[OK]</span> Signed ticket ready &rarr; <span class="orange">Verify &amp; Unlock</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 2: Mi Flash -->
+            <div class="pane-panel" id="panel-flash" role="tabpanel">
+              <div class="pane-header">
+                <div>
+                  <h3 class="pane-title">Mi Flash &mdash; Streaming Fastboot ROM Flasher</h3>
+                  <p class="pane-lead">
+                    Reads Xiaomi's official flash scripts and streams archives without unpacking gigabytes into device RAM.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-shot="mi-flash">
+                  View Screenshot
+                </button>
+              </div>
+              <div class="pane-columns">
+                <ul class="spec-list">
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>All ROM Formats:</strong> Supports <span class="mono">.tgz</span>, <span class="mono">.tar.gz</span>, <span class="mono">.tar</span>, Fastboot <span class="mono">.zip</span>, extracted SAF directories, and single <span class="mono">.img/.bin/.elf/.mbn</span> files.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Pre-Flash Guardrails:</strong> Blocks mismatched device codenames and prevents accidental anti-rollback (ARB) bricks before erasing partitions.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Background Resilience:</strong> Runs under a Foreground Service notification with pause, resume, and cancel controls.</span>
+                  </li>
+                </ul>
+
+                <div class="sim-box">
+                  <div class="sim-topbar">
+                    <span>FLASH STRATEGY INSPECTOR</span>
+                    <span class="sim-badge">FlashMode</span>
+                  </div>
+                  <div class="sim-row" id="flashStrategyRow">
+                    <button type="button" class="sim-btn is-active" data-strategy="clean">Clean All</button>
+                    <button type="button" class="sim-btn" data-strategy="save">Save User Data</button>
+                    <button type="button" class="sim-btn" data-strategy="lock">Clean All &amp; Lock</button>
+                  </div>
+                  <div class="sim-output" id="flashSimOutput"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 3: Mi Assistant -->
+            <div class="pane-panel" id="panel-assistant" role="tabpanel">
+              <div class="pane-header">
+                <div>
+                  <h3 class="pane-title">Mi Assistant &mdash; Locked-Bootloader Recovery Sideload</h3>
+                  <p class="pane-lead">
+                    Communicates with stock Mi-Recovery (<span class="mono">Connect with MiAssistant</span>) and custom recoveries over USB OTG.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-shot="mi-assistant">
+                  View Screenshot
+                </button>
+              </div>
+              <div class="pane-columns">
+                <ul class="spec-list">
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>No Unlock Needed:</strong> Sideload official Xiaomi Recovery ZIPs directly on a locked bootloader.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>miotaV3 Verification:</strong> Queries <span class="mono">update.miui.com</span> to list permitted official ROMs and verifies both MD5 &amp; SHA-1 prior to transfer.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Custom Recovery Mode:</strong> Switch to Standard ADB Sideload for TWRP, OrangeFox, PitchBlack, or LineageOS Recovery.</span>
+                  </li>
+                </ul>
+
+                <div class="sim-box">
+                  <div class="sim-topbar">
+                    <span>MI-RECOVERY SIDELOAD PROTOCOL</span>
+                    <span class="sim-badge">miotaV3.php</span>
+                  </div>
+                  <div class="sim-output">
+                    <div><span class="dim">1.</span> Hold <span class="orange">Vol Up + Power</span> &rarr; Connect with MiAssistant</div>
+                    <div><span class="dim">2.</span> <span class="cyan">Read Info</span> &rarr; codename, version, region, serial</div>
+                    <div><span class="dim">3.</span> Compute <span class="ok">MD5 + SHA-1</span> &rarr; sign validate token</div>
+                    <div><span class="dim">4.</span> <span class="cyan">sideload-host:&lt;size&gt;:&lt;chunk&gt;:&lt;token&gt;:0</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 4: Mi Apply -->
+            <div class="pane-panel" id="panel-apply" role="tabpanel">
+              <div class="pane-header">
+                <div>
+                  <h3 class="pane-title">Mi Apply &mdash; HyperOS Bootloader Permission Timer</h3>
+                  <p class="pane-lead">
+                    Precision Beijing (<span class="mono">UTC+8</span>) SNTP clock, RTT latency compensation, and automated multi-shot burst engine.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-shot="mi-apply">
+                  View Screenshot
+                </button>
+              </div>
+              <div class="pane-columns">
+                <ul class="spec-list">
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Millisecond Beijing Clock:</strong> Live <span class="mono">UTC+8</span> telemetry synced via UDP SNTP against Google, Android, or Cloudflare NTP servers.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Latency Compensation:</strong> Probes <span class="mono">LatencyProbe</span> RTT so requests depart slightly early and arrive right as the midnight quota opens.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Burst &amp; Token Control:</strong> Auto-captures <span class="mono">new_bbs_serviceToken</span> on sign-in, supports manual entry, and logs redacted run history.</span>
+                  </li>
+                </ul>
+
+                <div class="sim-box">
+                  <div class="sim-topbar">
+                    <span>LIVE BEIJING (UTC+8) TELEMETRY</span>
+                    <span class="sim-badge">NtpClock</span>
+                  </div>
+                  <div class="clock-readout">
+                    <div>
+                      <div class="dim mono" style="font-size:0.7rem;">BEIJING TIME (UTC+8)</div>
+                      <div class="clock-time" id="beijingClock">--:--:--<span class="clock-ms">.000</span></div>
+                    </div>
+                    <div style="text-align:right;">
+                      <div class="dim mono" style="font-size:0.7rem;">TO 00:00 CST</div>
+                      <div class="mono orange" style="font-size:0.95rem;font-weight:700;" id="beijingCountdown">--:--:--</div>
+                    </div>
+                  </div>
+                  <div class="sim-row" id="applyProfileRow">
+                    <button type="button" class="sim-btn is-active" data-profile="auto">Auto</button>
+                    <button type="button" class="sim-btn" data-profile="asia">Asia (45ms)</button>
+                    <button type="button" class="sim-btn" data-profile="europe">Europe (135ms)</button>
+                    <button type="button" class="sim-btn" data-profile="usa">USA/Africa (210ms)</button>
+                  </div>
+                  <div class="sim-output" id="applyProfileOutput"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 5: Remote Extractor -->
+            <div class="pane-panel" id="panel-extractor" role="tabpanel">
+              <div class="pane-header">
+                <div>
+                  <h3 class="pane-title">Remote Firmware Extractor &mdash; HTTP Range Partition Pull</h3>
+                  <p class="pane-lead">
+                    Inspect remote ROM <span class="mono">.zip</span> archives and <span class="mono">payload.bin</span> manifests without downloading the full package.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-shot="firmware-extractor">
+                  View Screenshot
+                </button>
+              </div>
+              <div class="pane-columns">
+                <ul class="spec-list">
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>ZIP64 Ready:</strong> Handles archives well past the 4 GB boundary via End-of-Central-Directory &amp; ZIP64 locator parsing.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>OTA Payload Decoders:</strong> Supports <span class="mono">REPLACE</span>, <span class="mono">ZSTD</span>, <span class="mono">XZ</span>, <span class="mono">BZIP2</span>, and <span class="mono">ZERO</span> install operations from CrAU v2 manifests.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>SHA-256 Integrity:</strong> Streams only the target partition byte extents and verifies the output digest automatically.</span>
+                  </li>
+                </ul>
+
+                <div class="sim-box">
+                  <div class="sim-topbar">
+                    <span>SELECTIVE RANGE EXTRACTION</span>
+                    <span class="sim-badge">RemotePayloadParser</span>
+                  </div>
+                  <div class="sim-row" id="extractorPartRow">
+                    <button type="button" class="sim-btn is-active" data-part="init_boot">init_boot.img</button>
+                    <button type="button" class="sim-btn" data-part="boot">boot.img</button>
+                    <button type="button" class="sim-btn" data-part="vbmeta">vbmeta.img</button>
+                    <button type="button" class="sim-btn" data-part="vendor_boot">vendor_boot.img</button>
+                  </div>
+                  <div class="sim-output" id="extractorSimOutput"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 6: Universal Flasher -->
+            <div class="pane-panel" id="panel-universal" role="tabpanel">
+              <div class="pane-header">
+                <div>
+                  <h3 class="pane-title">Universal Flasher &mdash; Any Android with Fastboot or ADB</h3>
+                  <p class="pane-lead">
+                    Works across non-Xiaomi and Xiaomi devices alike: FastbootD dynamic partitions, A/B slot control, and custom command console.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-shot="universal-flasher">
+                  View Screenshot
+                </button>
+              </div>
+              <div class="pane-columns">
+                <ul class="spec-list">
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Guided ROM Wizard:</strong> Automatically detects <span class="mono">super</span> dynamic partitions and transitions cleanly into <span class="mono">fastbootd</span> when needed.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Partition &amp; AVB Tools:</strong> Flash individual partitions, unpack local <span class="mono">payload.bin</span> images, or disable AVB verification flags on <span class="mono">vbmeta</span>.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Full Device Console:</strong> Run custom Fastboot/ADB commands, switch A/B slots, reboot to Bootloader / FastbootD / Recovery / EDL, and export logs.</span>
+                  </li>
+                </ul>
+
+                <div class="sim-box">
+                  <div class="sim-topbar">
+                    <span>UNIVERSAL FASTBOOT / ADB RUNNER</span>
+                    <span class="sim-badge">FastbootCapabilities</span>
+                  </div>
+                  <div class="sim-row" id="universalCmdRow">
+                    <button type="button" class="sim-btn is-active" data-cmd="slot">Check A/B Slot</button>
+                    <button type="button" class="sim-btn" data-cmd="fastbootd">Reboot FastbootD</button>
+                    <button type="button" class="sim-btn" data-cmd="vbmeta">Patch AVB vbmeta</button>
+                  </div>
+                  <div class="sim-output" id="universalSimOutput"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 7: Download Hub -->
+            <div class="pane-panel" id="panel-hub" role="tabpanel">
+              <div class="pane-header">
+                <div>
+                  <h3 class="pane-title">Download Hub &mdash; 16-Thread Verified Catalogs</h3>
+                  <p class="pane-lead">
+                    Find, verify, and queue firmware, custom recoveries, root managers, and Alt-Repo modules straight inside the app.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-open-shot="home">
+                  View Screenshot
+                </button>
+              </div>
+              <div class="pane-columns">
+                <ul class="spec-list">
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Fastboot &amp; Recovery ROMs:</strong> Searchable by device name or codename with Stable / Weekly filters and direct handoff to Mi Flash or Mi Assistant.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Custom Recoveries &amp; Root:</strong> Official TWRP, OrangeFox &amp; PitchBlack builds plus Magisk, KernelSU, KernelSU Next, APatch, SukiSU Ultra &amp; ReSukiSU.</span>
+                  </li>
+                  <li>
+                    <span class="spec-bullet">&#10003;</span>
+                    <span><strong>Modules &amp; In-App Updater:</strong> Browse Magisk Modules Alt Repo (latest, popular, verified) and verify Mi Tool Plus GitHub updates via <span class="mono">SHA256SUMS.txt</span>.</span>
+                  </li>
+                </ul>
+
+                <div class="sim-box">
+                  <div class="sim-topbar">
+                    <span>HUB CATALOGS &amp; ENGINE</span>
+                    <span class="sim-badge">RomDownloader (16x)</span>
+                  </div>
+                  <div class="sim-output">
+                    <div><span class="orange">ROMs</span> &mdash; XiaomiFirmwareUpdater <span class="dim">latest.yml</span></div>
+                    <div><span class="cyan">Recoveries</span> &mdash; TWRP, OrangeFox, PBRP</div>
+                    <div><span class="ok">Root Managers</span> &mdash; CPU ABI auto-matched APKs</div>
+                    <div><span class="orange">Modules</span> &mdash; Magisk-Modules-Alt-Repo <span class="dim">modules.json</span></div>
+                    <div style="margin-top:6px;"><span class="dim">Engine:</span> 16 parallel 4 MB chunks &middot; <span class="mono">.mtpart</span> resume</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Real App Screenshots Gallery ─────────────────────────────────── -->
+    <section class="section" id="showcase">
+      <div class="container">
+        <div class="gallery-toolbar reveal">
+          <div class="section-header" style="margin-bottom:0;">
+            <span class="eyebrow">Real Device Captures</span>
+            <h2 class="section-title" style="margin-bottom:6px;">Every screen, unretouched Material 3 UI.</h2>
+            <p class="section-subtitle">Click any screen to inspect it full-size with keyboard navigation.</p>
+          </div>
+
+          <div class="filter-pills" role="tablist" aria-label="Filter screenshots">
+            <button type="button" class="filter-pill is-active" data-filter="all">All (12)</button>
+            <button type="button" class="filter-pill" data-filter="xiaomi">Xiaomi Suite</button>
+            <button type="button" class="filter-pill" data-filter="flash">Flash &amp; Tools</button>
+            <button type="button" class="filter-pill" data-filter="system">Apply &amp; System</button>
+          </div>
+        </div>
+
+        <div class="gallery-grid" id="galleryGrid">
+          <button type="button" class="shot-card reveal" data-cat="xiaomi" data-shot-id="home">
+            <div class="shot-thumb"><img src="assets/screenshots/home.webp" alt="Home dashboard screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Home Dashboard</span><span class="shot-cat">Core</span></div>
+            <p class="shot-caption">Live USB OTG status card and quick launch tiles for every tool.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-1" data-cat="xiaomi" data-shot-id="mi-unlock">
+            <div class="shot-thumb"><img src="assets/screenshots/mi-unlock.webp" alt="Mi Unlock screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Mi Unlock</span><span class="shot-cat">Xiaomi</span></div>
+            <p class="shot-caption">3-step WebView SSO, Fastboot USB token read, and signed unlock.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-2" data-cat="flash" data-shot-id="mi-flash">
+            <div class="shot-thumb"><img src="assets/screenshots/mi-flash.webp" alt="Mi Flash screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Mi Flash</span><span class="shot-cat">Flash</span></div>
+            <p class="shot-caption">Pick .tgz, .zip, folder or .img with Clean All / Save / Lock modes.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-3" data-cat="xiaomi" data-shot-id="mi-assistant">
+            <div class="shot-thumb"><img src="assets/screenshots/mi-assistant.webp" alt="Mi Assistant screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Mi Assistant</span><span class="shot-cat">Recovery</span></div>
+            <p class="shot-caption">Permitted official ROM checker and miotaV3 verified sideload.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal" data-cat="system" data-shot-id="mi-apply">
+            <div class="shot-thumb"><img src="assets/screenshots/mi-apply.webp" alt="Mi Apply UTC+8 timer screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Mi Apply</span><span class="shot-cat">UTC+8</span></div>
+            <p class="shot-caption">Beijing millisecond clock, NTP offset, latency probe, and burst arm.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-1" data-cat="system" data-shot-id="mi-apply-settings">
+            <div class="shot-thumb"><img src="assets/screenshots/mi-apply-settings.webp" alt="Mi Apply timing settings screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Burst &amp; Timing</span><span class="shot-cat">UTC+8</span></div>
+            <p class="shot-caption">Regional timing profiles, NTP servers, burst count, and interval controls.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-2" data-cat="flash" data-shot-id="firmware-extractor">
+            <div class="shot-thumb"><img src="assets/screenshots/firmware-extractor.webp" alt="Remote Firmware Extractor screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Firmware Extractor</span><span class="shot-cat">HTTP Range</span></div>
+            <p class="shot-caption">Pull single partitions from remote ZIP64 &amp; payload.bin links.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-3" data-cat="flash" data-shot-id="universal-flasher">
+            <div class="shot-thumb"><img src="assets/screenshots/universal-flasher.webp" alt="Universal Flasher screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Universal Flasher</span><span class="shot-cat">FastbootD</span></div>
+            <p class="shot-caption">Guided A/B and FastbootD ROM wizard for any Android device.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal" data-cat="flash" data-shot-id="partition-tools">
+            <div class="shot-thumb"><img src="assets/screenshots/partition-tools.webp" alt="Partition tools screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Partition Tools</span><span class="shot-cat">Partition</span></div>
+            <p class="shot-caption">Flash individual partitions, extract payload.bin, and patch AVB.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-1" data-cat="flash" data-shot-id="adb-sideload">
+            <div class="shot-thumb"><img src="assets/screenshots/adb-sideload.webp" alt="ADB sideload screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">ADB Sideload</span><span class="shot-cat">ADB</span></div>
+            <p class="shot-caption">Universal recovery sideload with real-time USB transfer logs.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-2" data-cat="flash" data-shot-id="device-tools">
+            <div class="shot-thumb"><img src="assets/screenshots/device-tools.webp" alt="Device tools screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Device Tools</span><span class="shot-cat">Console</span></div>
+            <p class="shot-caption">Custom Fastboot/ADB command runner, reboot targets, and slot switch.</p>
+          </button>
+
+          <button type="button" class="shot-card reveal reveal-delay-3" data-cat="system" data-shot-id="settings">
+            <div class="shot-thumb"><img src="assets/screenshots/settings.webp" alt="Settings screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-meta"><span class="shot-title">Settings &amp; Updates</span><span class="shot-cat">System</span></div>
+            <p class="shot-caption">Dark/Light/System themes, account sign-out, and GitHub OTA updater.</p>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Architecture & Security Transparency ─────────────────────────── -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow">Auditable Open-Source Architecture</span>
+          <h2 class="section-title">Clean Kotlin layers. Encrypted on-device secrets.</h2>
+          <p class="section-subtitle">
+            Every token, USB packet, and flash script is inspectable in the public repository.
+            No closed native blobs, no ad SDKs, and no silent telemetry.
+          </p>
+        </div>
+
+        <div class="arch-layout">
+          <div class="tree-card reveal">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <span class="mono" style="font-size:0.78rem;color:var(--text-muted);">com.maheshtechnicals.mitoolplus</span>
+              <span class="bento-tag">Kotlin &middot; Compose</span>
+            </div>
+
+            <div class="package-row">
+              <span class="pkg-name">core/</span>
+              <span class="pkg-desc">Xiaomi unlock, community &amp; assistant clients, ROM/payload range parsers, 16x downloader, NTP clock &amp; burst engine.</span>
+            </div>
+            <div class="package-row">
+              <span class="pkg-name">usb/</span>
+              <span class="pkg-desc">USB Host manager and <span class="mono">UsbHub.runExclusive</span> mutex lock ensuring two tools never contend for one USB endpoint.</span>
+            </div>
+            <div class="package-row">
+              <span class="pkg-name">universal/</span>
+              <span class="pkg-desc">Fastboot, FastbootD &amp; ADB wire engine, flash script parser, sparse chunk slicer, AVB patcher &amp; foreground services.</span>
+            </div>
+            <div class="package-row">
+              <span class="pkg-name">data/</span>
+              <span class="pkg-desc">DataStore Preferences backed by Keystore encryption and apply-run history persistence.</span>
+            </div>
+            <div class="package-row">
+              <span class="pkg-name">ui/</span>
+              <span class="pkg-desc">Material 3 adaptive screens with bottom bar on phones and NavigationRail on tablets (&ge;720dp).</span>
+            </div>
+          </div>
+
+          <div class="security-stack reveal reveal-delay-1">
+            <div class="sec-item">
+              <div class="bento-icon bento-icon--orange">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+              </div>
+              <div>
+                <h3>Android Keystore AES-256-GCM (<span class="mono">SecretCipher</span>)</h3>
+                <p>Xiaomi session cookies, <span class="mono">ssecurity</span>, and Community tokens are encrypted at rest inside hardware-backed Android Keystore keys &mdash; never uploaded anywhere except Xiaomi's official endpoints.</p>
+              </div>
+            </div>
+
+            <div class="sec-item">
+              <div class="bento-icon bento-icon--cyan">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+              </div>
+              <div>
+                <h3>Redacted Logs &amp; Verified Releases</h3>
+                <p>Diagnostic exports mask sensitive tokens automatically, and every release APK ships with <span class="mono">SHA256SUMS.txt</span> for independent checksum verification.</p>
+              </div>
+            </div>
+
+            <div class="sec-item">
+              <div class="bento-icon bento-icon--green">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
+              </div>
+              <div>
+                <h3>Open Attribution &amp; Apache 2.0</h3>
+                <p>Universal USB Fastboot/FastbootD/ADB &amp; payload components incorporate Apache-2.0 code from Leaf Flasher (<span class="mono">sid_imp</span>), with full credit in <span class="mono">NOTICE</span>.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 3-Step Workflow & Download Matrix ────────────────────────────── -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-header reveal">
+          <span class="eyebrow">Get Started in Minutes</span>
+          <h2 class="section-title">Plug in via USB OTG. Flash with confidence.</h2>
+          <p class="section-subtitle">
+            All you need is a host phone running Android 8.0+ with USB OTG support, a USB-C / OTG data cable, and the target phone.
+          </p>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card reveal">
+            <span class="step-num">STEP 01</span>
+            <h3>Install Host App</h3>
+            <p>Download the signed <span class="mono">arm64-v8a</span> (or matching ABI) APK on your host phone and verify its SHA-256 checksum.</p>
+          </div>
+          <div class="step-card reveal reveal-delay-1">
+            <span class="step-num">STEP 02</span>
+            <h3>Boot Target Phone</h3>
+            <p>Enter Fastboot (<span class="mono">Vol Down + Power</span>) or Mi-Recovery (<span class="mono">Vol Up + Power &rarr; Connect with MiAssistant</span>).</p>
+          </div>
+          <div class="step-card reveal reveal-delay-2">
+            <span class="step-num">STEP 03</span>
+            <h3>Connect OTG &amp; Run</h3>
+            <p>Link both phones with a data cable, grant Android USB Host permission, and unlock, flash, or sideload safely.</p>
+          </div>
+        </div>
+
+        <div class="download-panel reveal">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+              <span class="brand-version">Latest: <span data-latest-version>v2.2.0</span></span>
+              <span class="bento-tag">Signed GitHub Release</span>
+            </div>
+            <h3 class="pane-title">Pick your device architecture</h3>
+            <p class="pane-lead">Choose the matching split APK for the smallest download, or Universal if unsure.</p>
+
+            <div class="abi-list" id="abiList">
+              <button type="button" class="abi-option is-active" data-abi="arm64-v8a">
+                <span>
+                  <span class="abi-arch">arm64-v8a</span>
+                  <span class="abi-note"> &mdash; Modern 64-bit ARM phones (Recommended)</span>
+                </span>
+                <span class="mono orange" style="font-size:0.75rem;">BEST</span>
+              </button>
+              <button type="button" class="abi-option" data-abi="armeabi-v7a">
+                <span>
+                  <span class="abi-arch">armeabi-v7a</span>
+                  <span class="abi-note"> &mdash; Older 32-bit ARM devices</span>
+                </span>
+              </button>
+              <button type="button" class="abi-option" data-abi="x86_64">
+                <span>
+                  <span class="abi-arch">x86_64</span>
+                  <span class="abi-note"> &mdash; Chromebooks &amp; 64-bit emulators</span>
+                </span>
+              </button>
+              <button type="button" class="abi-option" data-abi="x86">
+                <span>
+                  <span class="abi-arch">x86</span>
+                  <span class="abi-note"> &mdash; Legacy 32-bit x86 emulators</span>
+                </span>
+              </button>
+              <button type="button" class="abi-option" data-abi="universal">
+                <span>
+                  <span class="abi-arch">universal</span>
+                  <span class="abi-note"> &mdash; All ABIs bundled (largest APK)</span>
+                </span>
+              </button>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:12px;">
+              <a
+                id="downloadApkBtn"
+                href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-primary"
+              >
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                Get <span class="mono" id="selectedApkName">MiToolPlus-v2.2.0-arm64-v8a.apk</span>
+              </a>
+              <a
+                href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/blob/main/CHANGELOG.md"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-secondary"
+              >
+                Release Notes
+              </a>
+            </div>
+          </div>
+
+          <div style="display:grid;gap:16px;">
+            <div class="code-block">
+              <div class="code-header">
+                <span>VERIFY DOWNLOAD INTEGRITY</span>
+                <button type="button" class="copy-btn" data-copy-target="shaCmd">Copy</button>
+              </div>
+              <pre class="code-body" id="shaCmd">sha256sum -c SHA256SUMS.txt --ignore-missing</pre>
+            </div>
+
+            <div class="code-block">
+              <div class="code-header">
+                <span>BUILD FROM SOURCE (JDK 17 &middot; SDK 37)</span>
+                <button type="button" class="copy-btn" data-copy-target="buildCmd">Copy</button>
+              </div>
+              <pre class="code-body" id="buildCmd">git clone https://github.com/MaheshTechnicals/Mi-Tool-Plus.git
+cd Mi-Tool-Plus
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── FAQ & Safety Disclaimer ──────────────────────────────────────── -->
+    <section class="section" id="faq">
+      <div class="container">
+        <div class="section-header section-header--center reveal">
+          <span class="eyebrow">Frequently Asked Questions</span>
+          <h2 class="section-title">Clear answers before you plug in.</h2>
+        </div>
+
+        <div class="faq-list" id="faqList">
+          <div class="faq-item is-open">
+            <button type="button" class="faq-trigger" aria-expanded="true">
+              <span>Do I need a Windows or Linux computer?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="faq-content">
+              <div class="faq-inner">
+                <p>No. You only need a second Android phone (Android 8.0 or newer) that supports USB Host (OTG) and a working USB-C / OTG data cable connected to the target phone.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Will this work on non-Xiaomi Android phones?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="faq-content">
+              <div class="faq-inner">
+                <p>Mi Unlock, Mi Assistant, and Mi Apply are Xiaomi-specific. However, the built-in <strong>Universal Flasher</strong> works with most Android phones that support standard Fastboot, FastbootD (dynamic partitions), or ADB sideload.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>Why is my Xiaomi account not showing a Community token in Mi Apply?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="faq-content">
+              <div class="faq-inner">
+                <p>Mi Tool Plus automatically captures the Community token after Xiaomi WebView sign-in. If your account region (such as certain China-region accounts) does not issue one automatically, open Mi Apply and paste <span class="mono">new_bbs_serviceToken</span> manually.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>How safe is it to flash and sign in with my Xiaomi account?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="faq-content">
+              <div class="faq-inner">
+                <p>Your Xiaomi login never leaves your phone except when communicating directly with Xiaomi's official servers, and all tokens are encrypted at rest via Android Keystore (<span class="mono">SecretCipher</span>). Before flashing, Mi Flash enforces codename matching and anti-rollback guards &mdash; though you should always double-check that you selected the exact ROM for your device.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button type="button" class="faq-trigger" aria-expanded="false">
+              <span>My target phone isn't detected over USB OTG. What should I check?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+            <div class="faq-content">
+              <div class="faq-inner">
+                <p>Make sure you are using a proper data cable (many charge-only cables lack data lines), enable OTG in the host phone's settings if your OEM requires it, accept the Android USB permission prompt, and verify the target device is in Fastboot or Mi-Assistant mode.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="disclaimer-banner reveal">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--status-warning)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;margin-top:2px;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+          <div>
+            <strong>Disclaimer:</strong> Unlocking a bootloader, flashing firmware, and modifying partitions can void warranties, erase all data, or damage a device if misused.
+            Mi Tool Plus is an independent open-source community project by Mahesh Technicals and is not affiliated with, endorsed by, or sponsored by Xiaomi Inc. Use only on devices you own or have permission to service.
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ── Footer ─────────────────────────────────────────────────────────── -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="brand">
+          <img src="assets/logo-128.webp" alt="Mi Tool Plus icon" width="32" height="32" loading="lazy" decoding="async" class="brand-mark" />
+          <div>
+            <div>Mi Tool Plus</div>
+            <div style="font-family:var(--font-sans);font-weight:400;font-size:0.8rem;color:var(--text-muted);">
+              Open-source Android device suite by Mahesh Technicals
+            </div>
+          </div>
+        </div>
+
+        <div class="footer-links">
+          <a href="https://github.com/MaheshTechnicals/Mi-Tool-Plus" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+          <a href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0 License</a>
+          <a href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>Licensed under Apache-2.0. Universal Fastboot/ADB engine includes components from Leaf Flasher.</span>
+        <a href="#top" class="mono" style="color:var(--mi-orange);">&uarr; Back to top</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ── Screenshot Lightbox Modal ──────────────────────────────────────── -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" aria-hidden="true">
+    <div class="lightbox-dialog">
+      <div class="lightbox-img-wrap">
+        <img id="lightboxImg" src="assets/screenshots/home.webp" alt="App screenshot preview" width="540" height="1212" decoding="async" />
+      </div>
+      <div class="lightbox-info">
+        <span class="bento-tag" id="lightboxCat" style="align-self:flex-start;">Core</span>
+        <h3 class="pane-title" id="lightboxTitle">Home Dashboard</h3>
+        <p class="pane-lead" id="lightboxCaption"></p>
+        <div class="lightbox-controls">
+          <button type="button" class="btn btn-secondary btn-sm" id="lightboxPrev" aria-label="Previous screenshot">&larr; Prev</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="lightboxNext" aria-label="Next screenshot">Next &rarr;</button>
+          <button type="button" class="btn btn-primary btn-sm" id="lightboxClose">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/app.min.js" defer></script>
+</body>
+</html>

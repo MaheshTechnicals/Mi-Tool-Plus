@@ -1,0 +1,95 @@
+/* ==========================================================================
+   Mi Tool Plus — Design Tokens
+   Grounded directly in the app's Material 3 Color.kt & Theme.kt system
+   ========================================================================== */
+
+:root {
+  /* Brand & Accent */
+  --mi-orange: #FF6900;
+  --mi-orange-light: #FF8F3D;
+  --mi-orange-dark: #D95600;
+  --mi-orange-glow: rgba(255, 105, 0, 0.16);
+  --mi-orange-border: rgba(255, 105, 0, 0.38);
+
+  --mi-cyan: #38BDF8;
+  --mi-cyan-glow: rgba(56, 189, 248, 0.14);
+  --mi-cyan-border: rgba(56, 189, 248, 0.35);
+
+  /* Semantic Status */
+  --status-success: #22C55E;
+  --status-success-bg: rgba(34, 197, 94, 0.12);
+  --status-warning: #F59E0B;
+  --status-warning-bg: rgba(245, 158, 11, 0.12);
+  --status-danger: #EF4444;
+  --status-danger-bg: rgba(239, 68, 68, 0.12);
+
+  /* Dark Theme Surfaces (Default — Deep Obsidian / Carbon) */
+  --bg-canvas: #0B0E14;
+  --bg-surface: #121620;
+  --bg-surface-elevated: #1A202E;
+  --bg-surface-high: #232B3D;
+  --bg-glass: rgba(11, 14, 20, 0.78);
+  --border-subtle: #242C3D;
+  --border-strong: #2E384D;
+  --grid-line: rgba(255, 255, 255, 0.028);
+
+  --text-primary: #F3F6FC;
+  --text-secondary: #9AA5BC;
+  --text-muted: #6C7893;
+
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.56);
+  --phone-bezel: #141923;
+  --phone-ring: #2B3447;
+
+  /* Typography */
+  --font-display: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Layout & Radii */
+  --container-max: 1200px;
+  --nav-height: 68px;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 9999px;
+
+  /* Motion Curves */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 180ms;
+  --dur-med: 340ms;
+  --dur-slow: 640ms;
+}
+
+/* Crisp Porcelain Light Theme */
+[data-theme="light"] {
+  --bg-canvas: #F6F8FB;
+  --bg-surface: #FFFFFF;
+  --bg-surface-elevated: #EDF1F7;
+  --bg-surface-high: #E2E8F2;
+  --bg-glass: rgba(246, 248, 251, 0.84);
+  --border-subtle: #DCE3EE;
+  --border-strong: #C6D0DF;
+  --grid-line: rgba(17, 24, 39, 0.038);
+
+  --text-primary: #111827;
+  --text-secondary: #4B5568;
+  --text-muted: #6B778D;
+
+  --mi-orange-glow: rgba(255, 105, 0, 0.1);
+  --mi-cyan: #0284C7;
+  --mi-cyan-glow: rgba(2, 132, 199, 0.1);
+  --mi-cyan-border: rgba(2, 132, 199, 0.3);
+
+  --shadow-sm: 0 2px 10px rgba(17, 24, 39, 0.05);
+  --shadow-md: 0 12px 30px rgba(17, 24, 39, 0.08);
+  --shadow-lg: 0 24px 60px rgba(17, 24, 39, 0.12);
+  --phone-bezel: #181E2A;
+  --phone-ring: #CBD5E1;
+}
