@@ -141,6 +141,16 @@ ol {
 .section {
   padding-block: clamp(56px, 8vw, 104px);
   position: relative;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+main,
+header,
+footer {
+  width: 100%;
+  max-width: 100%;
 }
 
 .section-header {

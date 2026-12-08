@@ -177,9 +177,24 @@
               box-shadow var(--dur-fast) var(--ease-standard);
 }
 
+.btn svg {
+  flex-shrink: 0;
+}
+
+.btn-label {
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.download-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
 #downloadApkBtn {
   white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .btn:active {
@@ -1464,13 +1479,22 @@
   }
 }
 
+@media (max-width: 640px) {
+  .code-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    font-size: 0.74rem;
+  }
+}
+
 @media (max-width: 480px) {
   .hero-cta-row .btn,
-  #downloadApkBtn {
+  .download-actions .btn {
     width: 100%;
     white-space: normal;
   }
-  .brand-version {
+  .site-header .brand-version {
     display: none;
   }
   .hero-status-bar {

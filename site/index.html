@@ -67,7 +67,7 @@
   </noscript>
 
   <!-- Single Minified Stylesheet -->
-  <link rel="stylesheet" href="css/app.min.css" />
+  <link rel="stylesheet" href="css/app.min.css?v=3" />
 
   <!-- Structured Data (SoftwareApplication + FAQPage) -->
   <script type="application/ld+json">
@@ -1089,7 +1089,7 @@
               </button>
             </div>
 
-            <div style="display:flex;flex-wrap:wrap;gap:12px;">
+            <div class="download-actions">
               <a
                 id="downloadApkBtn"
                 href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/releases/latest"
@@ -1097,8 +1097,8 @@
                 rel="noopener noreferrer"
                 class="btn btn-primary"
               >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                Get <span class="mono" id="selectedApkName">MiToolPlus-v2.2.0-arm64-v8a.apk</span>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span class="btn-label">Download <span class="mono" id="selectedApkName">MiToolPlus-v2.2.0-arm64-v8a.apk</span></span>
               </a>
               <a
                 href="https://github.com/MaheshTechnicals/Mi-Tool-Plus/blob/main/CHANGELOG.md"
@@ -1265,6 +1265,6 @@ cd Mi-Tool-Plus
     </div>
   </div>
 
-  <script src="js/app.min.js" defer></script>
+  <script src="js/app.min.js?v=3" defer></script>
 </body>
 </html>
