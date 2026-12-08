@@ -39,6 +39,7 @@ sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object DownloadHub : Route("download_hub", "Download Hub", Icons.Rounded.CloudDownload)
     data object AllDownloads : Route("all_downloads", "My Downloads", Icons.Rounded.CloudDownload)
     data object RecoveryDownload : Route("recovery_download", "Custom Recovery", Icons.Rounded.CloudDownload)
+    data object ModulesDownload : Route("modules_download", "Modules", Icons.Rounded.CloudDownload)
     data object RootDownload : Route("root_download", "Root Managers", Icons.Rounded.CloudDownload)
     data object RomDownload : Route("rom_download/{method}", "Download ROM", Icons.Rounded.CloudDownload) {
         fun go(method: String) = "rom_download/$method"
@@ -282,6 +283,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onOpenRecoveryRom = { navController.navigate(Route.RomDownload.go("Recovery")) { launchSingleTop = true } },
                     onOpenCustomRecovery = { navController.navigate(Route.RecoveryDownload.path) { launchSingleTop = true } },
                     onOpenRoot = { navController.navigate(Route.RootDownload.path) { launchSingleTop = true } },
+                    onOpenModules = { navController.navigate(Route.ModulesDownload.path) { launchSingleTop = true } },
                     onOpenDownloads = { navController.navigate(Route.AllDownloads.path) { launchSingleTop = true } }
                 )
             }
@@ -296,6 +298,9 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     initialQuery = device.codename.takeIf { it.isNotBlank() && it != "—" }.orEmpty(),
                     onBack = { navController.popBackStack() }
                 )
+            }
+            composable(Route.ModulesDownload.path) {
+                com.maheshtechnicals.mitoolplus.ui.screens.ModulesDownloadScreen(onBack = { navController.popBackStack() })
             }
             composable(Route.RootDownload.path) {
                 com.maheshtechnicals.mitoolplus.ui.screens.RootManagerScreen(onBack = { navController.popBackStack() })

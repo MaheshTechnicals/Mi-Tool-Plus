@@ -87,7 +87,7 @@ object RomDownloader {
         val id = item.id
         val existing = _tasks.value.firstOrNull { it.id == id }
         if (existing != null && (existing.isActive || existing.status == DlStatus.DONE)) return
-        val file = File(downloadDir(app), item.fileName)
+        val file = itemFile(app, item)
         val task = DownloadTask(id, item, file)
         _tasks.update { list -> list.filter { it.id != id } + task }
         run(app, task)
@@ -117,7 +117,10 @@ object RomDownloader {
     /** Deletes the file (and any partial data) from storage and removes the entry. */
     fun deleteFile(context: Context, id: String) {
         jobs.remove(id)?.cancel()
-        _tasks.value.firstOrNull { it.id == id }?.let { it.file.delete(); stateFile(it.file).delete() }
+        _tasks.value.firstOrNull { it.id == id }?.let {
+            it.file.delete(); stateFile(it.file).delete()
+            if (it.item.subDir.isNotBlank()) it.file.parentFile?.delete() // only succeeds when empty
+        }
         _tasks.update { list -> list.filter { it.id != id } }
         DownloadForegroundService.refresh(context.applicationContext)
     }
@@ -145,13 +148,12 @@ object RomDownloader {
      * (with a .mtpart map) show as paused and can be resumed.
      */
     fun restore(context: Context, items: List<DlItem>) {
-        val dir = downloadDir(context)
-        val names = dir.list()?.toSet() ?: return
         val known = _tasks.value.map { it.id }.toSet()
         val found = ArrayList<DownloadTask>()
         for (rom in items) {
-            if (rom.id in known || rom.fileName !in names) continue
-            val file = File(dir, rom.fileName)
+            if (rom.id in known) continue
+            val file = itemFile(context, rom)
+            if (!file.exists()) continue
             val part = stateFile(file)
             if (part.exists()) {
                 val lines = runCatching { part.readText().lines() }.getOrDefault(emptyList())
@@ -169,6 +171,12 @@ object RomDownloader {
 
     /** Removes a finished entry from the list without deleting the file. */
     fun dismiss(id: String) = _tasks.update { list -> list.filter { it.id != id } }
+
+    private fun itemFile(context: Context, item: DlItem): File {
+        val base = downloadDir(context)
+        val dir = if (item.subDir.isBlank()) base else File(base, item.subDir).also { it.mkdirs() }
+        return File(dir, item.fileName)
+    }
 
     private fun stateFile(f: File) = File(f.parentFile, f.name + ".mtpart")
 

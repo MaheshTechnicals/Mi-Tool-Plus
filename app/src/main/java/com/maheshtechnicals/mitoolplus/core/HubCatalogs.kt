@@ -13,25 +13,31 @@ private const val API_BASE = "https://mi-tool-plus-api.netlify.app"
 /** The APIs are regenerated daily, so a few hours of caching is plenty. */
 private const val TTL_MS = 3 * 60 * 60 * 1000L
 
-private fun fetchJson(context: Context, name: String, forceRefresh: Boolean): String {
+private fun fetchJson(context: Context, name: String, forceRefresh: Boolean): String =
+    fetchJsonFrom(context, name, listOf("$API_BASE/$name"), forceRefresh)
+
+/** Tries each URL in turn, caches the first valid answer and falls back to the cached copy when offline. */
+private fun fetchJsonFrom(context: Context, name: String, urls: List<String>, forceRefresh: Boolean): String {
     val cache = File(context.cacheDir, name)
     val fresh = cache.exists() && System.currentTimeMillis() - cache.lastModified() < TTL_MS
     if (fresh && !forceRefresh) return cache.readText()
-    try {
-        val conn = URL("$API_BASE/$name").openConnection() as HttpURLConnection
-        conn.connectTimeout = 15_000; conn.readTimeout = 30_000
-        conn.setRequestProperty("User-Agent", "MiToolPlus")
+    var error: Exception? = null
+    for (u in urls) {
         try {
-            if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            JSONObject(text) // validate before caching
-            cache.writeText(text)
-            return text
-        } finally { conn.disconnect() }
-    } catch (e: Exception) {
-        if (cache.exists()) return cache.readText() // offline: use the last good copy
-        throw e
+            val conn = URL(u).openConnection() as HttpURLConnection
+            conn.connectTimeout = 15_000; conn.readTimeout = 40_000
+            conn.setRequestProperty("User-Agent", "MiToolPlus")
+            try {
+                if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                JSONObject(text) // validate before caching
+                cache.writeText(text)
+                return text
+            } finally { conn.disconnect() }
+        } catch (e: Exception) { error = e }
     }
+    if (cache.exists()) return cache.readText() // offline: use the last good copy
+    throw error ?: IllegalStateException("Could not load $name")
 }
 
 // ───────────────────────── Custom recoveries ─────────────────────────
@@ -219,5 +225,91 @@ object RootCatalog {
         for (abi in Build.SUPPORTED_ABIS) assets.firstOrNull { it.name.contains(abi, true) }?.let { return it }
         return assets.firstOrNull { it.name.contains("universal", true) }
             ?: assets.firstOrNull { !it.name.contains("spoofed", true) } ?: assets.first()
+    }
+}
+
+
+// ───────────────────────── Magisk / KernelSU modules ─────────────────────────
+
+data class ModuleVersion(val version: String, val versionCode: Long, val zipUrl: String, val timestamp: Long, val changelog: String)
+
+data class ModuleInfo(
+    val id: String, val name: String, val author: String, val description: String,
+    val version: String, val versionCode: Long, val sizeBytes: Long, val stars: Int,
+    val updated: Long, val added: Long, val verified: Boolean, val license: String,
+    val minApi: Int, val maxApi: Int, val features: List<String>, val categories: List<String>,
+    val readme: String, val support: String, val donate: String, val homepage: String,
+    val versions: List<ModuleVersion>
+) {
+    val latest: ModuleVersion? get() = versions.maxByOrNull { it.timestamp }
+
+    fun item(v: ModuleVersion) = DlItem(
+        id = "mod:$id:${v.version}:${v.versionCode}", kind = DlKind.MODULE, title = name, subtitle = id,
+        version = v.version.ifBlank { "v${v.versionCode}" }, channel = if (verified) "Verified" else "Community",
+        source = "Magisk Alt Repo", date = java.time.Instant.ofEpochSecond(v.timestamp).toString().take(10),
+        sizeBytes = if (v == latest) sizeBytes else 0L, link = v.zipUrl,
+        // Keep the file's real name; the module id is the folder so equal names never collide.
+        fileName = java.net.URLDecoder.decode(v.zipUrl.substringAfterLast('/').substringBefore('?'), "UTF-8"),
+        subDir = "modules/" + id.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    )
+}
+
+/** Magisk-Modules-Alt-Repo catalog (also installable with KernelSU / APatch), served through jsDelivr. */
+object ModuleCatalog {
+    private const val JSDELIVR = "https://cdn.jsdelivr.net/gh/Magisk-Modules-Alt-Repo/json-v2/json/modules.json"
+    private const val PAGES = "https://magisk-modules-alt-repo.github.io/json-v2/json/modules.json"
+    @Volatile private var memory: List<ModuleInfo>? = null
+
+    suspend fun load(context: Context, forceRefresh: Boolean = false): List<ModuleInfo> = withContext(Dispatchers.IO) {
+        memory?.takeIf { !forceRefresh }?.let { return@withContext it }
+        parse(fetchJsonFrom(context, "modules.json", listOf(JSDELIVR, PAGES), forceRefresh)).also { memory = it }
+    }
+
+    private fun strings(a: org.json.JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getString(it) }
+    private fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
+
+    fun parse(text: String): List<ModuleInfo> {
+        val arr = JSONObject(text).optJSONArray("modules") ?: return emptyList()
+        val out = ArrayList<ModuleInfo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val va = o.optJSONArray("versions")
+            val versions = (0 until (va?.length() ?: 0)).mapNotNull { j ->
+                val v = va!!.getJSONObject(j)
+                val zip = str(v, "zipUrl")
+                if (zip.isBlank()) null else ModuleVersion(str(v, "version"), v.optLong("versionCode"), zip, v.optDouble("timestamp", 0.0).toLong(), str(v, "changelog"))
+            }.sortedByDescending { it.timestamp }
+            if (versions.isEmpty()) continue
+            out += ModuleInfo(
+                id = o.optString("id"), name = o.optString("name").ifBlank { o.optString("id") }, author = str(o, "author"),
+                description = str(o, "description").trim(), version = str(o, "version"), versionCode = o.optLong("versionCode"),
+                sizeBytes = o.optLong("size"), stars = o.optInt("stars"), updated = o.optDouble("timestamp", 0.0).toLong(),
+                added = o.optDouble("added", 0.0).toLong(), verified = o.optBoolean("verified"), license = str(o, "license"),
+                minApi = o.optInt("minApi"), maxApi = o.optInt("maxApi"),
+                features = (o.optJSONObject("features")?.keys()?.asSequence()?.filter { o.getJSONObject("features").optBoolean(it) }?.toList() ?: emptyList()),
+                categories = strings(o.optJSONArray("categories")), readme = str(o, "readme"), support = str(o, "support"),
+                donate = str(o, "donate"), homepage = str(o, "homepage"), versions = versions
+            )
+        }
+        return out
+    }
+
+    fun allItems(mods: List<ModuleInfo>): List<DlItem> = mods.flatMap { m -> m.versions.map { m.item(it) } }
+
+    enum class Sort(val label: String) { LATEST("Latest"), POPULAR("Popular"), NAME("A–Z") }
+
+    fun search(mods: List<ModuleInfo>, query: String, sort: Sort, verifiedOnly: Boolean): List<ModuleInfo> {
+        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val list = mods.filter { m ->
+            (!verifiedOnly || m.verified) && words.all { w ->
+                m.name.lowercase().contains(w) || m.id.lowercase().contains(w) || m.author.lowercase().contains(w) ||
+                    m.description.lowercase().contains(w) || m.categories.any { it.lowercase().contains(w) }
+            }
+        }
+        return when (sort) {
+            Sort.LATEST -> list.sortedByDescending { it.updated }
+            Sort.POPULAR -> list.sortedWith(compareByDescending<ModuleInfo> { it.stars }.thenByDescending { it.updated })
+            Sort.NAME -> list.sortedBy { it.name.lowercase() }
+        }
     }
 }

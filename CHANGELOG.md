@@ -7,6 +7,9 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 
 ## [Unreleased]
 
+### Added
+- **Modules** in the Download Hub: browse and download Magisk / KernelSU / APatch modules from the Magisk Modules Alt Repo (`modules.json` via jsDelivr). Search by name, author or category, sort by latest, popular or A–Z, filter verified modules, see size, stars, update date, supported Android API and features, pick any older version and open readme, support or donate links.
+
 ## [2.2.0] - 2026-12-06
 
 ### Added

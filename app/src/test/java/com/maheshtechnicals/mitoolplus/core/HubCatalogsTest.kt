@@ -67,4 +67,32 @@ class HubCatalogsTest {
             assertTrue(m.all { (it.stable ?: it.prerelease)!!.assets.all { a -> a.url.startsWith("https://") } })
         }
     }
+
+    private val modules = """
+    {"modules":[
+     {"id":"a-mod","name":"Alpha","version":"1.0","versionCode":1,"author":"Bob","description":"Tweaks battery","verified":true,"timestamp":100.0,"size":1000,"stars":5,"license":"MIT","features":{"service":true,"resetprop":false},"categories":["System"],"readme":null,"support":"https://s","versions":[{"timestamp":50.0,"version":"0.9","versionCode":0,"zipUrl":"https://h/a/0.9.zip","changelog":""},{"timestamp":100.0,"version":"1.0","versionCode":1,"zipUrl":"https://h/a/1.0.zip","changelog":"https://c"}]},
+     {"id":"z-mod","name":"Zulu","version":"2","versionCode":2,"author":"Amy","description":"Camera fix","verified":false,"timestamp":200.0,"size":2000,"versions":[{"timestamp":200.0,"version":"2","versionCode":2,"zipUrl":"https://h/z.zip","changelog":""}]},
+     {"id":"broken","name":"Broken","versions":[]}
+    ]}""".trimIndent()
+
+    @Test fun parsesAndSearchesModules() {
+        val m = ModuleCatalog.parse(modules)
+        assertEquals(listOf("a-mod", "z-mod"), m.map { it.id }) // module without versions skipped
+        assertEquals("1.0", m[0].latest!!.version); assertEquals(listOf("service"), m[0].features)
+        assertEquals("", m[0].readme)
+        val item = m[0].item(m[0].latest!!)
+        assertEquals(DlKind.MODULE, item.kind); assertTrue(item.fileName.endsWith(".zip")); assertEquals(1000L, item.sizeBytes)
+        assertEquals(0L, m[0].item(m[0].versions[1]).sizeBytes)
+        assertEquals(listOf("z-mod", "a-mod"), ModuleCatalog.search(m, "", ModuleCatalog.Sort.LATEST, false).map { it.id })
+        assertEquals(listOf("a-mod"), ModuleCatalog.search(m, "", ModuleCatalog.Sort.POPULAR, false).take(1).map { it.id })
+        assertEquals(listOf("z-mod"), ModuleCatalog.search(m, "camera amy", ModuleCatalog.Sort.NAME, false).map { it.id })
+        assertEquals(listOf("a-mod"), ModuleCatalog.search(m, "", ModuleCatalog.Sort.NAME, true).map { it.id })
+    }
+
+    @Test fun parsesLiveModulesIfProvided() {
+        System.getenv("HUB_MODULES")?.let { p ->
+            val m = ModuleCatalog.parse(File(p).readText())
+            assertTrue(m.size > 100); assertTrue(m.all { it.latest != null && it.latest!!.zipUrl.startsWith("https://") })
+        }
+    }
 }

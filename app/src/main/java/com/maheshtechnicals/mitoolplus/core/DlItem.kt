@@ -5,7 +5,8 @@ enum class DlKind(val label: String) {
     FASTBOOT("Fastboot ROM"),
     RECOVERY_ROM("Recovery ROM"),
     CUSTOM_RECOVERY("Custom Recovery"),
-    ROOT_MANAGER("Root Manager")
+    ROOT_MANAGER("Root Manager"),
+    MODULE("Module")
 }
 
 /** One downloadable file from any of the Download Hub catalogs. */
@@ -30,7 +31,9 @@ data class DlItem(
     val link: String,
     val fileName: String,
     /** Some hosts (dl.twrp.me) only serve files when a Referer header is sent. */
-    val referer: String? = null
+    val referer: String? = null,
+    /** Sub-folder of the download directory. Keeps same-named files (many modules ship `v1_1.zip`) from overwriting each other. */
+    val subDir: String = ""
 ) {
     val fileType: String get() = fileName.substringAfterLast('.', "").lowercase()
     val isRom: Boolean get() = kind == DlKind.FASTBOOT || kind == DlKind.RECOVERY_ROM

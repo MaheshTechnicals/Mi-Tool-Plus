@@ -64,7 +64,7 @@ internal fun ConfirmDownloadDialog(item: DlItem, onDismiss: () -> Unit, onConfir
         if (item.sizeBytes <= 0) value = RomDownloader.headSize(item)
     }
     val enough = size <= 0 || free > size
-    val noun = when (item.kind) { DlKind.ROOT_MANAGER -> "app"; DlKind.CUSTOM_RECOVERY -> "recovery"; else -> "ROM" }
+    val noun = when (item.kind) { DlKind.ROOT_MANAGER -> "app"; DlKind.MODULE -> "module"; DlKind.CUSTOM_RECOVERY -> "recovery"; else -> "ROM" }
     MiAlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.CloudDownload, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
@@ -78,7 +78,7 @@ internal fun ConfirmDownloadDialog(item: DlItem, onDismiss: () -> Unit, onConfir
                     Text(v, Modifier.weight(1f), fontWeight = FontWeight.Medium)
                 }
                 row("Type", item.kind.label)
-                row(if (item.kind == DlKind.ROOT_MANAGER) "Project" else "Codename", item.subtitle)
+                row(if (item.kind == DlKind.ROOT_MANAGER) "Project" else if (item.kind == DlKind.MODULE) "Module ID" else "Codename", item.subtitle)
                 row("Version", item.version)
                 if (item.android.isNotBlank()) row("Android", item.android)
                 row("Channel", item.channel)
@@ -428,8 +428,8 @@ internal fun PropertiesDialog(t: DownloadTask, onDismiss: () -> Unit) {
                         fontFamily = if (mono) FontFamily.Monospace else null
                     )
                 }
-                row(if (r.kind == DlKind.ROOT_MANAGER) "App" else "Device", r.title)
-                row(if (r.kind == DlKind.ROOT_MANAGER) "Project" else "Codename", r.subtitle, true)
+                row(if (r.kind == DlKind.ROOT_MANAGER) "App" else if (r.kind == DlKind.MODULE) "Module" else "Device", r.title)
+                row(if (r.kind == DlKind.ROOT_MANAGER) "Project" else if (r.kind == DlKind.MODULE) "Module ID" else "Codename", r.subtitle, true)
                 row("Version", r.version, true)
                 if (r.android.isNotBlank()) row("Android", r.android)
                 row("Channel", r.channel)
@@ -453,6 +453,7 @@ internal fun checksumName(item: DlItem) = if (item.sha256.length == 64) "SHA-256
 
 internal fun readyHint(item: DlItem) = when {
     item.isApk -> "ready to install"
+    item.kind == DlKind.MODULE -> "install from Magisk / KernelSU > Modules"
     item.kind == DlKind.FASTBOOT -> "ready to flash"
     item.kind == DlKind.RECOVERY_ROM -> "ready to install"
     item.fileType == "img" || item.fileType == "tar" -> "flash with: fastboot flash recovery ${item.fileName}"
@@ -464,6 +465,7 @@ internal fun kindIcon(kind: DlKind) = when (kind) {
     DlKind.RECOVERY_ROM -> Icons.Rounded.SystemUpdate
     DlKind.CUSTOM_RECOVERY -> Icons.Rounded.Build
     DlKind.ROOT_MANAGER -> Icons.Rounded.AdminPanelSettings
+    DlKind.MODULE -> Icons.Rounded.Extension
 }
 
 internal fun shareFile(context: android.content.Context, file: java.io.File) {

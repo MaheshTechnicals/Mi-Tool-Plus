@@ -32,7 +32,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 
-private class HubCounts(val fastboot: Int? = null, val recovery: Int? = null, val customRecovery: Int? = null, val root: Int? = null)
+private class HubCounts(val fastboot: Int? = null, val recovery: Int? = null, val customRecovery: Int? = null, val root: Int? = null, val modules: Int? = null)
 
 private data class HubCategory(
     val title: String, val subtitle: String, val icon: ImageVector, val color: Color,
@@ -47,6 +47,7 @@ fun DownloadHubScreen(
     onOpenRecoveryRom: () -> Unit,
     onOpenCustomRecovery: () -> Unit,
     onOpenRoot: () -> Unit,
+    onOpenModules: () -> Unit,
     onOpenDownloads: () -> Unit
 ) {
     val context = LocalContext.current
@@ -60,12 +61,15 @@ fun DownloadHubScreen(
             val roms = async { runCatching { RomCatalog.load(context) }.getOrNull() }
             val recs = async { runCatching { RecoveryCatalog.load(context) }.getOrNull() }
             val roots = async { runCatching { RootCatalog.load(context) }.getOrNull() }
-            val (r, c, m) = listOf(roms, recs, roots).awaitAll()
+            val mods = async { runCatching { ModuleCatalog.load(context) }.getOrNull() }
+            val (r, c, m, mo) = listOf(roms, recs, roots, mods).awaitAll()
             @Suppress("UNCHECKED_CAST")
             counts = HubCounts(
                 fastboot = (r as? List<MiRom>)?.count { !it.isRecovery }, recovery = (r as? List<MiRom>)?.count { it.isRecovery },
-                customRecovery = (c as? List<RecoveryDevice>)?.size, root = (m as? List<RootManager>)?.size
+                customRecovery = (c as? List<RecoveryDevice>)?.size, root = (m as? List<RootManager>)?.size,
+                modules = (mo as? List<ModuleInfo>)?.size
             )
+            (mo as? List<ModuleInfo>)?.let { RomDownloader.restore(context, ModuleCatalog.allItems(it)) }
             (r as? List<MiRom>)?.let { RomDownloader.restore(context, it.map { x -> x.toItem() }) }
             (c as? List<RecoveryDevice>)?.let { RomDownloader.restore(context, RecoveryCatalog.allItems(it)) }
             (m as? List<RootManager>)?.let { RomDownloader.restore(context, RootCatalog.allItems(it)) }
@@ -77,7 +81,8 @@ fun DownloadHubScreen(
         HubCategory("Fastboot ROM", "Flash with Mi Flash on an unlocked bootloader", Icons.Rounded.FlashOn, MiOrange, counts.fastboot?.toString(), "ROMs", onOpenFastboot),
         HubCategory("Recovery ROM", "Sideload with Mi Assistant, even when locked", Icons.Rounded.SystemUpdate, MiCyan, counts.recovery?.toString(), "ROMs", onOpenRecoveryRom),
         HubCategory("Custom Recovery", "TWRP, OrangeFox and PitchBlack builds", Icons.Rounded.Build, RecoveryAccent, counts.customRecovery?.toString(), "devices", onOpenCustomRecovery),
-        HubCategory("Root Managers", "Magisk, KernelSU, APatch and more", Icons.Rounded.AdminPanelSettings, RootAccent, counts.root?.toString(), "apps", onOpenRoot)
+        HubCategory("Root Managers", "Magisk, KernelSU, APatch and more", Icons.Rounded.AdminPanelSettings, RootAccent, counts.root?.toString(), "apps", onOpenRoot),
+        HubCategory("Modules", "Magisk and KernelSU modules from the Alt Repo", Icons.Rounded.Extension, ModuleAccent, counts.modules?.toString(), "modules", onOpenModules)
     )
 
     Column(Modifier.fillMaxSize()) {
@@ -100,8 +105,9 @@ fun DownloadHubScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     categories.chunked(columns).forEach { row ->
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEach { c -> CategoryCard(c, Modifier.weight(1f).fillMaxHeight()) }
-                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                            val full = row.size == 1 && columns == 2 // a lone last card spans the row
+                            row.forEach { c -> CategoryCard(c, Modifier.weight(if (full) 2f else 1f).fillMaxHeight()) }
+                            if (!full) repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -225,6 +231,7 @@ fun AllDownloadsScreen(onBack: () -> Unit, onUseRom: (Uri, String, DlKind) -> Un
             runCatching { RomDownloader.restore(context, RomCatalog.load(context).map { it.toItem() }) }
             runCatching { RomDownloader.restore(context, RecoveryCatalog.allItems(RecoveryCatalog.load(context))) }
             runCatching { RomDownloader.restore(context, RootCatalog.allItems(RootCatalog.load(context))) }
+            runCatching { RomDownloader.restore(context, ModuleCatalog.allItems(ModuleCatalog.load(context))) }
         }
     }
     Column(Modifier.fillMaxSize()) {
