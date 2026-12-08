@@ -39,6 +39,16 @@
   font-size: 1.05rem;
   letter-spacing: -0.02em;
   flex-shrink: 0;
+  max-width: 100%;
+}
+
+.site-footer .brand {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.site-footer .brand > div {
+  min-width: 0;
 }
 
 .brand-mark {
@@ -157,12 +167,19 @@
   border-radius: var(--radius-md);
   font-weight: 600;
   font-size: 0.93rem;
-  line-height: 1.2;
+  line-height: 1.25;
+  max-width: 100%;
+  text-align: center;
   white-space: nowrap;
   transition: transform var(--dur-fast) var(--ease-spring),
               background-color var(--dur-fast) var(--ease-standard),
               border-color var(--dur-fast) var(--ease-standard),
               box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+#downloadApkBtn {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .btn:active {
@@ -216,6 +233,12 @@
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
   gap: clamp(32px, 5vw, 64px);
   align-items: center;
+}
+
+.hero-copy,
+.hero-stage {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .hero-status-bar {
@@ -472,6 +495,7 @@
 
 .bento-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
@@ -519,6 +543,8 @@
   background: var(--bg-surface-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .bento-title {
@@ -634,6 +660,13 @@
   border: 1px solid var(--border-subtle);
   padding: clamp(20px, 3vw, 32px);
   min-height: 490px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.workbench-rail {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .pane-panel {
@@ -874,6 +907,8 @@
   gap: 12px;
   cursor: pointer;
   text-align: left;
+  min-width: 0;
+  max-width: 100%;
   transition: transform var(--dur-med) var(--ease-out-expo),
               border-color var(--dur-fast) var(--ease-standard),
               box-shadow var(--dur-med) var(--ease-out-expo);
@@ -912,9 +947,10 @@
 
 .shot-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .shot-title {
@@ -1133,6 +1169,14 @@
   align-items: start;
 }
 
+.download-panel > div,
+.sim-box,
+.tree-card,
+.bento-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .abi-list {
   display: grid;
   gap: 8px;
@@ -1141,10 +1185,12 @@
 
 .abi-option {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   width: 100%;
+  max-width: 100%;
   text-align: left;
   padding: 12px 14px;
   border-radius: var(--radius-md);
@@ -1178,6 +1224,8 @@
   background: var(--bg-canvas);
   border: 1px solid var(--border-strong);
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .code-header {
@@ -1343,7 +1391,7 @@
 /* ── Responsive Breakpoints ────────────────────────────────────────────── */
 @media (max-width: 1024px) {
   .hero-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     text-align: left;
   }
   .hero-stage {
@@ -1354,7 +1402,7 @@
     grid-column: span 12;
   }
   .workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .workbench-rail {
     position: static;
@@ -1372,7 +1420,7 @@
   .pane-columns,
   .arch-layout,
   .download-panel {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .gallery-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1399,14 +1447,14 @@
     bottom: 72px;
   }
   .steps-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .gallery-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
   }
   .lightbox-dialog {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     justify-items: center;
     max-height: 92vh;
     overflow-y: auto;
@@ -1416,17 +1464,35 @@
   }
 }
 
-@media (max-width: 440px) {
-  .hero-cta-row .btn {
+@media (max-width: 480px) {
+  .hero-cta-row .btn,
+  #downloadApkBtn {
     width: 100%;
+    white-space: normal;
   }
   .brand-version {
     display: none;
   }
   .hero-status-bar {
     flex-wrap: nowrap;
-    font-size: 0.67rem;
+    font-size: 0.63rem;
     gap: 7px;
     padding: 6px 10px;
+    max-width: 100%;
+  }
+  .package-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
+@media (max-width: 360px) {
+  .hero-status-bar {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .tree-card > div:first-child {
+    flex-wrap: wrap;
+    gap: 6px;
   }
 }

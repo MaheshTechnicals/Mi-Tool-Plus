@@ -15,6 +15,8 @@ html {
   scroll-padding-top: calc(var(--nav-height) + 24px);
   -webkit-text-size-adjust: 100%;
   font-size: 16px;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 html.lenis {
@@ -26,7 +28,8 @@ body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   line-height: 1.6;
-  overflow-x: hidden;
+  overflow-x: clip;
+  max-width: 100%;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
