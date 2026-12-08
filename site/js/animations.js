@@ -16,20 +16,22 @@
     })
     .filter((entry) => entry && entry.el);
 
-  let maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  let maxScroll = 0;
+  let metricsReady = false;
 
   function cacheLayoutMetrics() {
     maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     for (const s of sections) {
       s.top = s.el.offsetTop;
     }
+    metricsReady = true;
   }
 
-  window.addEventListener('resize', cacheLayoutMetrics, { passive: true });
-  window.addEventListener('load', cacheLayoutMetrics, { once: true });
-  cacheLayoutMetrics();
+  window.addEventListener('resize', () => window.requestAnimationFrame(cacheLayoutMetrics), { passive: true });
+  window.addEventListener('load', () => window.requestAnimationFrame(cacheLayoutMetrics), { once: true });
 
   function updateScrollUI(scrollTop) {
+    if (!metricsReady) cacheLayoutMetrics();
     if (scrollBar && maxScroll > 0) {
       const progress = Math.min(1, Math.max(0, scrollTop / maxScroll));
       scrollBar.style.transform = `scaleX(${progress.toFixed(4)})`;
@@ -108,7 +110,7 @@
     });
   });
 
-  updateScrollUI(window.scrollY || 0);
+  window.requestAnimationFrame(() => updateScrollUI(window.scrollY || 0));
 
   // Scroll reveal via IntersectionObserver
   const revealNodes = Array.from(document.querySelectorAll('.reveal'));
