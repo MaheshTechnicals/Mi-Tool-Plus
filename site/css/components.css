@@ -214,7 +214,8 @@
 
 .btn-primary {
   background: var(--mi-orange);
-  color: #FFFFFF;
+  color: var(--on-orange);
+  font-weight: 700;
   box-shadow: 0 6px 20px rgba(255, 105, 0, 0.25);
 }
 
@@ -272,11 +273,12 @@
 }
 
 .status-dot {
+  position: relative;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--status-success);
-  box-shadow: 0 0 0 4px var(--status-success-bg);
+  flex-shrink: 0;
 }
 
 .hero-title {
@@ -468,7 +470,8 @@
 
 .screen-pill.is-active {
   background: var(--mi-orange);
-  color: #FFFFFF;
+  color: var(--on-orange);
+  font-weight: 700;
 }
 
 /* ── Engineering Highlights Strip (Bento Architecture) ─────────────────── */
@@ -651,7 +654,7 @@
 
 .rail-tab.is-active .rail-tab-icon {
   background: var(--mi-orange);
-  color: #FFFFFF;
+  color: var(--on-orange);
 }
 
 .rail-tab-title {
@@ -903,7 +906,8 @@
 .filter-pill.is-active {
   background: var(--mi-orange);
   border-color: var(--mi-orange);
-  color: #FFFFFF;
+  color: var(--on-orange);
+  font-weight: 700;
 }
 
 .gallery-grid {

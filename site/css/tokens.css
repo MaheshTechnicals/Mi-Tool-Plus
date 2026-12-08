@@ -8,6 +8,7 @@
   --mi-orange: #FF6900;
   --mi-orange-light: #FF8F3D;
   --mi-orange-dark: #D95600;
+  --on-orange: #0B0E14;
   --mi-orange-glow: rgba(255, 105, 0, 0.16);
   --mi-orange-border: rgba(255, 105, 0, 0.38);
 
@@ -34,8 +35,8 @@
   --grid-line: rgba(255, 255, 255, 0.028);
 
   --text-primary: #F3F6FC;
-  --text-secondary: #9AA5BC;
-  --text-muted: #6C7893;
+  --text-secondary: #A6B2C9;
+  --text-muted: #8E9BB4;
 
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
@@ -44,8 +45,8 @@
   --phone-ring: #2B3447;
 
   /* Typography */
-  --font-display: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Space Grotesk', 'Space Grotesk Fallback', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Inter', 'Inter Fallback', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Layout & Radii */
@@ -79,8 +80,8 @@
   --grid-line: rgba(17, 24, 39, 0.038);
 
   --text-primary: #111827;
-  --text-secondary: #4B5568;
-  --text-muted: #6B778D;
+  --text-secondary: #414B5E;
+  --text-muted: #505C72;
 
   --mi-orange-glow: rgba(255, 105, 0, 0.1);
   --mi-cyan: #0284C7;

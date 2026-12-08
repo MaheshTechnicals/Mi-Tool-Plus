@@ -2,6 +2,25 @@
    Mi Tool Plus — Base Styles & Layout Primitives
    ========================================================================== */
 
+/* Metric-matched fallbacks prevent Google Font swap layout shift (CLS ~ 0) */
+@font-face {
+  font-family: 'Space Grotesk Fallback';
+  src: local('Roboto'), local('Segoe UI'), local('Arial');
+  size-adjust: 103%;
+  ascent-override: 96%;
+  descent-override: 25%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: 'Inter Fallback';
+  src: local('Roboto'), local('Segoe UI'), local('Arial');
+  size-adjust: 101%;
+  ascent-override: 95%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
 *,
 *::before,
 *::after {

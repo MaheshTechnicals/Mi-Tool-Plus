@@ -47,6 +47,7 @@
 
   function setDrawerOpen(open) {
     if (!navToggle || !mobileDrawer) return;
+    mobileDrawer.inert = !open;
     mobileDrawer.classList.toggle('is-open', open);
     mobileDrawer.setAttribute('aria-hidden', String(!open));
     navToggle.setAttribute('aria-expanded', String(open));

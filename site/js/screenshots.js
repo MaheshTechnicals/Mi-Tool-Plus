@@ -18,6 +18,7 @@
   const lbClose = document.getElementById('lightboxClose');
 
   let activeIndex = 0;
+  let lastFocusedEl = null;
 
   function visibleCards() {
     return cards.filter((c) => !c.classList.contains('is-hidden'));
@@ -35,15 +36,16 @@
 
     const wasOpen = lightbox.classList.contains('is-open');
     if (lbImg && img) {
+      const fullSrc = img.dataset.fullSrc || img.getAttribute('src');
       if (wasOpen) {
         lbImg.classList.add('is-switching');
         setTimeout(() => {
-          lbImg.src = img.getAttribute('src');
+          lbImg.src = fullSrc;
           lbImg.alt = img.getAttribute('alt');
           lbImg.classList.remove('is-switching');
         }, 120);
       } else {
-        lbImg.src = img.getAttribute('src');
+        lbImg.src = fullSrc;
         lbImg.alt = img.getAttribute('alt');
       }
     }
@@ -51,25 +53,41 @@
     if (lbCat) lbCat.textContent = cat;
     if (lbCaption) lbCaption.textContent = caption;
 
+    if (!wasOpen) {
+      lastFocusedEl = document.activeElement;
+    }
+    lightbox.inert = false;
     lightbox.classList.add('is-open');
     lightbox.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
     window.__miLocoScroll?.stop?.();
+    if (!wasOpen) {
+      setTimeout(() => lbClose?.focus(), 40);
+    }
   }
 
   function closeLightbox() {
     if (!lightbox) return;
     lightbox.classList.remove('is-open');
     lightbox.setAttribute('aria-hidden', 'true');
+    lightbox.inert = true;
     document.body.style.overflow = '';
     window.__miLocoScroll?.start?.();
+    if (lastFocusedEl && typeof lastFocusedEl.focus === 'function') {
+      lastFocusedEl.focus();
+      lastFocusedEl = null;
+    }
   }
 
   // Category filter pills
   filterBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const filter = btn.dataset.filter;
-      filterBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+      filterBtns.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', String(active));
+      });
       cards.forEach((card) => {
         const match = filter === 'all' || card.dataset.cat === filter;
         card.classList.toggle('is-hidden', !match);

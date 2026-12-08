@@ -12,13 +12,24 @@
   const sections = navLinks
     .map((link) => {
       const id = link.getAttribute('href')?.replace('#', '');
-      return id ? { link, el: document.getElementById(id) } : null;
+      return id ? { link, el: document.getElementById(id), top: 0 } : null;
     })
     .filter((entry) => entry && entry.el);
 
-  function updateScrollUI(scrollTop) {
-    const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+  let maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
 
+  function cacheLayoutMetrics() {
+    maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    for (const s of sections) {
+      s.top = s.el.offsetTop;
+    }
+  }
+
+  window.addEventListener('resize', cacheLayoutMetrics, { passive: true });
+  window.addEventListener('load', cacheLayoutMetrics, { once: true });
+  cacheLayoutMetrics();
+
+  function updateScrollUI(scrollTop) {
     if (scrollBar && maxScroll > 0) {
       const progress = Math.min(1, Math.max(0, scrollTop / maxScroll));
       scrollBar.style.transform = `scaleX(${progress.toFixed(4)})`;
@@ -30,9 +41,9 @@
 
     const probeY = scrollTop + 140;
     let activeId = '';
-    for (const { el } of sections) {
-      if (el.offsetTop <= probeY) {
-        activeId = el.id;
+    for (const s of sections) {
+      if (s.top <= probeY) {
+        activeId = s.el.id;
       }
     }
     for (const { link, el } of sections) {

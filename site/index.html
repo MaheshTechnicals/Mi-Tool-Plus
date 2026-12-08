@@ -51,7 +51,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://api.github.com" crossorigin />
-  <link rel="preload" as="image" href="assets/screenshots/home.webp" type="image/webp" fetchpriority="high" />
+  <link
+    rel="preload"
+    as="image"
+    href="assets/screenshots/home-320.webp"
+    imagesrcset="assets/screenshots/home-320.webp 320w, assets/screenshots/home.webp 540w"
+    imagesizes="(max-width: 768px) 270px, 286px"
+    type="image/webp"
+    fetchpriority="high"
+  />
 
   <!-- Non-Blocking Fonts -->
   <link
@@ -68,7 +76,7 @@
   </noscript>
 
   <!-- Single Minified Stylesheet -->
-  <link rel="stylesheet" href="css/app.min.css?v=3" />
+  <link rel="stylesheet" href="css/app.min.css?v=4" />
 
   <!-- Structured Data (SoftwareApplication + FAQPage) -->
   <script type="application/ld+json">
@@ -222,7 +230,7 @@
   </header>
 
   <!-- Mobile Navigation Drawer -->
-  <div class="mobile-drawer" id="mobileDrawer" aria-hidden="true">
+  <div class="mobile-drawer" id="mobileDrawer" aria-hidden="true" inert>
     <a href="#capabilities" class="nav-link">Capabilities</a>
     <a href="#features" class="nav-link">Modules</a>
     <a href="#showcase" class="nav-link">Screenshots</a>
@@ -303,11 +311,11 @@
 
             <div class="device-frame">
               <div class="device-frame-screen" id="heroScreenFrame">
-                <img src="assets/screenshots/home.webp" alt="Mi Tool Plus Home Dashboard" width="540" height="1212" fetchpriority="high" decoding="async" class="is-active" data-hero-img="home" />
-                <img src="assets/screenshots/mi-unlock.webp" alt="Mi Unlock Bootloader Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="unlock" />
-                <img src="assets/screenshots/mi-flash.webp" alt="Mi Flash ROM Strategy Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="flash" />
-                <img src="assets/screenshots/mi-apply.webp" alt="Mi Apply Beijing NTP Clock Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="apply" />
-                <img src="assets/screenshots/universal-flasher.webp" alt="Universal FastbootD Flasher Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="universal" />
+                <img src="assets/screenshots/home-320.webp" srcset="assets/screenshots/home-320.webp 320w, assets/screenshots/home.webp 540w" sizes="(max-width: 768px) 270px, 286px" alt="Mi Tool Plus Home Dashboard" width="540" height="1212" fetchpriority="high" decoding="async" class="is-active" data-hero-img="home" />
+                <img src="assets/screenshots/mi-unlock-320.webp" srcset="assets/screenshots/mi-unlock-320.webp 320w, assets/screenshots/mi-unlock.webp 540w" sizes="(max-width: 768px) 270px, 286px" alt="Mi Unlock Bootloader Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="unlock" />
+                <img src="assets/screenshots/mi-flash-320.webp" srcset="assets/screenshots/mi-flash-320.webp 320w, assets/screenshots/mi-flash.webp 540w" sizes="(max-width: 768px) 270px, 286px" alt="Mi Flash ROM Strategy Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="flash" />
+                <img src="assets/screenshots/mi-apply-320.webp" srcset="assets/screenshots/mi-apply-320.webp 320w, assets/screenshots/mi-apply.webp 540w" sizes="(max-width: 768px) 270px, 286px" alt="Mi Apply Beijing NTP Clock Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="apply" />
+                <img src="assets/screenshots/universal-flasher-320.webp" srcset="assets/screenshots/universal-flasher-320.webp 320w, assets/screenshots/universal-flasher.webp 540w" sizes="(max-width: 768px) 270px, 286px" alt="Universal FastbootD Flasher Screen" width="540" height="1212" loading="lazy" decoding="async" data-hero-img="universal" />
               </div>
             </div>
           </div>
@@ -859,82 +867,82 @@
           </div>
 
           <div class="filter-pills" role="tablist" aria-label="Filter screenshots">
-            <button type="button" class="filter-pill is-active" data-filter="all">All (12)</button>
-            <button type="button" class="filter-pill" data-filter="xiaomi">Xiaomi Suite</button>
-            <button type="button" class="filter-pill" data-filter="flash">Flash &amp; Tools</button>
-            <button type="button" class="filter-pill" data-filter="system">Apply &amp; System</button>
+            <button type="button" class="filter-pill is-active" role="tab" aria-selected="true" data-filter="all">All (12)</button>
+            <button type="button" class="filter-pill" role="tab" aria-selected="false" data-filter="xiaomi">Xiaomi Suite</button>
+            <button type="button" class="filter-pill" role="tab" aria-selected="false" data-filter="flash">Flash &amp; Tools</button>
+            <button type="button" class="filter-pill" role="tab" aria-selected="false" data-filter="system">Apply &amp; System</button>
           </div>
         </div>
 
         <div class="gallery-grid" id="galleryGrid">
           <button type="button" class="shot-card reveal" data-cat="xiaomi" data-shot-id="home">
-            <div class="shot-thumb"><img src="assets/screenshots/home.webp" alt="Home dashboard screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/home-320.webp" srcset="assets/screenshots/home-320.webp 320w, assets/screenshots/home.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/home.webp" alt="Home dashboard screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Home Dashboard</span><span class="shot-cat">Core</span></div>
             <p class="shot-caption">Live USB OTG status card and quick launch tiles for every tool.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-1" data-cat="xiaomi" data-shot-id="mi-unlock">
-            <div class="shot-thumb"><img src="assets/screenshots/mi-unlock.webp" alt="Mi Unlock screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/mi-unlock-320.webp" srcset="assets/screenshots/mi-unlock-320.webp 320w, assets/screenshots/mi-unlock.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/mi-unlock.webp" alt="Mi Unlock screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Mi Unlock</span><span class="shot-cat">Xiaomi</span></div>
             <p class="shot-caption">3-step WebView SSO, Fastboot USB token read, and signed unlock.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-2" data-cat="flash" data-shot-id="mi-flash">
-            <div class="shot-thumb"><img src="assets/screenshots/mi-flash.webp" alt="Mi Flash screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/mi-flash-320.webp" srcset="assets/screenshots/mi-flash-320.webp 320w, assets/screenshots/mi-flash.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/mi-flash.webp" alt="Mi Flash screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Mi Flash</span><span class="shot-cat">Flash</span></div>
             <p class="shot-caption">Pick .tgz, .zip, folder or .img with Clean All / Save / Lock modes.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-3" data-cat="xiaomi" data-shot-id="mi-assistant">
-            <div class="shot-thumb"><img src="assets/screenshots/mi-assistant.webp" alt="Mi Assistant screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/mi-assistant-320.webp" srcset="assets/screenshots/mi-assistant-320.webp 320w, assets/screenshots/mi-assistant.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/mi-assistant.webp" alt="Mi Assistant screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Mi Assistant</span><span class="shot-cat">Recovery</span></div>
             <p class="shot-caption">Permitted official ROM checker and miotaV3 verified sideload.</p>
           </button>
 
           <button type="button" class="shot-card reveal" data-cat="system" data-shot-id="mi-apply">
-            <div class="shot-thumb"><img src="assets/screenshots/mi-apply.webp" alt="Mi Apply UTC+8 timer screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/mi-apply-320.webp" srcset="assets/screenshots/mi-apply-320.webp 320w, assets/screenshots/mi-apply.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/mi-apply.webp" alt="Mi Apply UTC+8 timer screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Mi Apply</span><span class="shot-cat">UTC+8</span></div>
             <p class="shot-caption">Beijing millisecond clock, NTP offset, latency probe, and burst arm.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-1" data-cat="system" data-shot-id="mi-apply-settings">
-            <div class="shot-thumb"><img src="assets/screenshots/mi-apply-settings.webp" alt="Mi Apply timing settings screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/mi-apply-settings-320.webp" srcset="assets/screenshots/mi-apply-settings-320.webp 320w, assets/screenshots/mi-apply-settings.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/mi-apply-settings.webp" alt="Mi Apply timing settings screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Burst &amp; Timing</span><span class="shot-cat">UTC+8</span></div>
             <p class="shot-caption">Regional timing profiles, NTP servers, burst count, and interval controls.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-2" data-cat="flash" data-shot-id="firmware-extractor">
-            <div class="shot-thumb"><img src="assets/screenshots/firmware-extractor.webp" alt="Remote Firmware Extractor screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/firmware-extractor-320.webp" srcset="assets/screenshots/firmware-extractor-320.webp 320w, assets/screenshots/firmware-extractor.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/firmware-extractor.webp" alt="Remote Firmware Extractor screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Firmware Extractor</span><span class="shot-cat">HTTP Range</span></div>
             <p class="shot-caption">Pull single partitions from remote ZIP64 &amp; payload.bin links.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-3" data-cat="flash" data-shot-id="universal-flasher">
-            <div class="shot-thumb"><img src="assets/screenshots/universal-flasher.webp" alt="Universal Flasher screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/universal-flasher-320.webp" srcset="assets/screenshots/universal-flasher-320.webp 320w, assets/screenshots/universal-flasher.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/universal-flasher.webp" alt="Universal Flasher screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Universal Flasher</span><span class="shot-cat">FastbootD</span></div>
             <p class="shot-caption">Guided A/B and FastbootD ROM wizard for any Android device.</p>
           </button>
 
           <button type="button" class="shot-card reveal" data-cat="flash" data-shot-id="partition-tools">
-            <div class="shot-thumb"><img src="assets/screenshots/partition-tools.webp" alt="Partition tools screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/partition-tools-320.webp" srcset="assets/screenshots/partition-tools-320.webp 320w, assets/screenshots/partition-tools.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/partition-tools.webp" alt="Partition tools screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Partition Tools</span><span class="shot-cat">Partition</span></div>
             <p class="shot-caption">Flash individual partitions, extract payload.bin, and patch AVB.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-1" data-cat="flash" data-shot-id="adb-sideload">
-            <div class="shot-thumb"><img src="assets/screenshots/adb-sideload.webp" alt="ADB sideload screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/adb-sideload-320.webp" srcset="assets/screenshots/adb-sideload-320.webp 320w, assets/screenshots/adb-sideload.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/adb-sideload.webp" alt="ADB sideload screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">ADB Sideload</span><span class="shot-cat">ADB</span></div>
             <p class="shot-caption">Universal recovery sideload with real-time USB transfer logs.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-2" data-cat="flash" data-shot-id="device-tools">
-            <div class="shot-thumb"><img src="assets/screenshots/device-tools.webp" alt="Device tools screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/device-tools-320.webp" srcset="assets/screenshots/device-tools-320.webp 320w, assets/screenshots/device-tools.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/device-tools.webp" alt="Device tools screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Device Tools</span><span class="shot-cat">Console</span></div>
             <p class="shot-caption">Custom Fastboot/ADB command runner, reboot targets, and slot switch.</p>
           </button>
 
           <button type="button" class="shot-card reveal reveal-delay-3" data-cat="system" data-shot-id="settings">
-            <div class="shot-thumb"><img src="assets/screenshots/settings.webp" alt="Settings screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
+            <div class="shot-thumb"><img src="assets/screenshots/settings-320.webp" srcset="assets/screenshots/settings-320.webp 320w, assets/screenshots/settings.webp 540w" sizes="(max-width: 768px) 45vw, 250px" data-full-src="assets/screenshots/settings.webp" alt="Settings screen screenshot" width="540" height="1212" loading="lazy" decoding="async" /></div>
             <div class="shot-meta"><span class="shot-title">Settings &amp; Updates</span><span class="shot-cat">System</span></div>
             <p class="shot-caption">Dark/Light/System themes, account sign-out, and GitHub OTA updater.</p>
           </button>
@@ -1248,10 +1256,10 @@ cd Mi-Tool-Plus
   </footer>
 
   <!-- ── Screenshot Lightbox Modal ──────────────────────────────────────── -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" aria-hidden="true">
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" aria-hidden="true" inert>
     <div class="lightbox-dialog">
       <div class="lightbox-img-wrap">
-        <img id="lightboxImg" src="assets/screenshots/home.webp" alt="App screenshot preview" width="540" height="1212" decoding="async" />
+        <img id="lightboxImg" src="assets/screenshots/home-320.webp" alt="App screenshot preview" width="540" height="1212" loading="lazy" decoding="async" />
       </div>
       <div class="lightbox-info">
         <span class="bento-tag" id="lightboxCat" style="align-self:flex-start;">Core</span>
@@ -1266,6 +1274,6 @@ cd Mi-Tool-Plus
     </div>
   </div>
 
-  <script src="js/app.min.js?v=3" defer></script>
+  <script src="js/app.min.js?v=4" defer></script>
 </body>
 </html>

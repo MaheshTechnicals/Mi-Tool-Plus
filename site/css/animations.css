@@ -103,18 +103,27 @@
   animation: floatTag 6s ease-in-out 1.1s infinite;
 }
 
-/* Subtle pulse on live status dot */
+/* 100% GPU-composited pulse on live status dot (transform + opacity only) */
 @keyframes statusPulse {
-  0%, 100% {
-    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45);
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
   }
-  70% {
-    box-shadow: 0 0 0 7px rgba(34, 197, 94, 0);
+  75%, 100% {
+    transform: scale(2.4);
+    opacity: 0;
   }
 }
 
-.status-dot {
-  animation: statusPulse 2.4s ease-out infinite;
+.status-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--status-success);
+  animation: statusPulse 2.2s var(--ease-out-expo) infinite;
+  will-change: transform, opacity;
+  pointer-events: none;
 }
 
 /* Workbench Panel Entrance */
@@ -161,7 +170,7 @@
   }
   .telemetry-tag--top,
   .telemetry-tag--mid,
-  .status-dot,
+  .status-dot::after,
   .hero-enter {
     animation: none;
   }
