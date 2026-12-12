@@ -160,7 +160,7 @@ private fun DeviceRecoveryCard(device: RecoveryDevice, source: String?, tasks: L
             }
             val page = builds.firstNotNullOfOrNull { it.infoPage }
             if (page != null) TextButton(
-                onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                onClick = { openLink(context, page) },
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
             ) {
                 Icon(Icons.Rounded.OpenInNew, null, Modifier.size(15.dp)); Spacer(Modifier.width(6.dp)); Text("Install guide & details")

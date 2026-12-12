@@ -490,6 +490,12 @@ class FastbootUsbDevice(
                         }
                     }
 
+                    // A short read means the source ended early. Padding that gap with zeros would flash a
+                    // truncated image as if it were complete (audit U02): only the alignment tail may be padded.
+                    if (bytesUploadedThisSlice != sliceDataBytes) {
+                        return@withLock FastbootResponse(ResponseType.ERROR,
+                            "Source ended early in chunk ${sliceIndex + 1}: read $bytesUploadedThisSlice of $sliceDataBytes bytes - nothing was committed")
+                    }
                     // Pad remaining bytes up to chunkAlignedDataBytes with zeros (per AOSP libsparse format)
                     if (bytesUploadedThisSlice < chunkAlignedDataBytes && connected) {
                         val zeroPad = ByteArray(minOf(FastbootConstants.BULK_CHUNK_SIZE.toLong(), chunkAlignedDataBytes - bytesUploadedThisSlice).toInt())

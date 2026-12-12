@@ -139,9 +139,7 @@ private fun ModuleCard(m: ModuleInfo, tasks: List<DownloadTask>, onGet: (DlItem)
     val latestItem = m.item(latest)
     val mine = tasks.filter { t -> m.versions.any { m.item(it).id == t.id } }
     val task = mine.firstOrNull { it.isActive } ?: mine.firstOrNull { it.id == latestItem.id } ?: mine.firstOrNull()
-    fun open(url: String) = runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
+    fun open(url: String) = openLink(context, url)
 
     if (versions) VersionsDialog(m, tasks, onDismiss = { versions = false }) { v -> versions = false; onGet(m.item(v)) }
 
@@ -244,9 +242,7 @@ private fun VersionsDialog(m: ModuleInfo, tasks: List<DownloadTask>, onDismiss: 
                                 )
                             }
                             if (v.changelog.isNotBlank()) IconButton(onClick = {
-                                if (v.changelog.startsWith("http")) runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(v.changelog)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                } else changelog = v
+                                if (v.changelog.startsWith("http")) openLink(context, v.changelog) else changelog = v
                             }, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.Article, "Changelog", Modifier.size(18.dp)) }
                             Icon(Icons.Rounded.Download, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                         }

@@ -77,16 +77,35 @@ object TgzRomParser {
         val scriptText = selectBestScript(scripts, mode)
         if (scriptText != null) {
             val actions = parseScriptActions(scriptText, imageEntries, isAbDevice)
-            if (actions.any { it is FastbootAction.Flash }) return actions
+            if (actions.any { it is FastbootAction.Flash }) {
+                // The mode is a promise: a "keep my data" plan whose final actions touch user data is refused,
+                // whatever the script is called (audit F01).
+                if (mode == FlashMode.SAVE_USER_DATA && actions.any { violatesPreserveMode(it) }) return emptyList()
+                return actions
+            }
         }
 
-        // Fallback: map standard images/* files directly by filename
+        // An image-only package carries no wipe/lock intent, so it may only be used to keep data - never to
+        // pretend it is a clean install or a relock.
+        if (mode != FlashMode.SAVE_USER_DATA) return emptyList()
         return imageEntries.entries.mapNotNull { (entryName, size) ->
             val file = entryName.substringAfterLast('/')
             if (!file.endsWith(".img", ignoreCase = true)) return@mapNotNull null
             val partition = file.substringBeforeLast('.')
+            if (partition.lowercase() in PROTECTED_USER_DATA) return@mapNotNull null
             FastbootAction.Flash(partition = partition, imageFileName = entryName, sizeBytes = size)
         }
+    }
+
+    private val PROTECTED_USER_DATA = setOf("userdata", "metadata", "data", "cache")
+
+    /** True when an action would erase, overwrite or relock in a way "Save User Data" must never do. */
+    fun violatesPreserveMode(a: FastbootAction): Boolean = when (a) {
+        is FastbootAction.Erase -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in PROTECTED_USER_DATA
+        is FastbootAction.Flash -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in PROTECTED_USER_DATA
+        is FastbootAction.WipeSuper, is FastbootAction.DeleteLogical -> true
+        is FastbootAction.OemCommand -> a.command.contains("lock", ignoreCase = true) && !a.command.contains("unlock", ignoreCase = true)
+        else -> false
     }
 
     fun selectBestScript(scripts: Map<String, String>, mode: FlashMode): String? {
@@ -104,22 +123,19 @@ object TgzRomParser {
                 "linux_fastboot_update_rom.sh",
                 "flash_all_except_storage.bat",
                 "flash_all_except_data_storage.bat",
-                "windows_fastboot_update_rom.bat",
-                "flash_all.sh"
+                "windows_fastboot_update_rom.bat"
             )
             FlashMode.CLEAN_ALL_AND_LOCK -> listOf(
                 "flash_all_lock.sh",
-                "flash_all_lock.bat",
-                "flash_all.sh",
-                "flash_all.bat"
+                "flash_all_lock.bat"
             )
         }
         for (name in candidates) {
             val hit = scripts.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
             if (hit != null) return hit
         }
-        return scripts.entries.firstOrNull { it.key.endsWith(".sh", ignoreCase = true) }?.value
-            ?: scripts.values.firstOrNull()
+        // No mode-compatible script: refuse instead of guessing some other (possibly destructive) script.
+        return null
     }
 
     /**

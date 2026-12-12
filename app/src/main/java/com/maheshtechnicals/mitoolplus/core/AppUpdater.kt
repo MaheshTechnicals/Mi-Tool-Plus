@@ -1,6 +1,7 @@
 package com.maheshtechnicals.mitoolplus.core
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -105,7 +106,15 @@ object AppUpdater {
                 downloadFile(info.apkUrl, target) { done, total ->
                     _state.value = UpdateState.Downloading(info, done, if (total > 0) total else info.apkSize)
                 }
-                info.checksumUrl?.let { verifyChecksum(it, info.apkName, target) }
+                // The checksum is mandatory for this channel: no manifest / no matching line = not ready.
+                val sumsUrl = info.checksumUrl ?: throw UpdateException(
+                    "This release has no checksum file, so the download cannot be verified. Get it from the releases page instead.")
+                if (info.apkSize > 0 && target.length() != info.apkSize) {
+                    target.delete(); throw UpdateException("Downloaded size does not match the release. Please try again.")
+                }
+                verifyChecksum(sumsUrl, info.apkName, target)
+                preflight(appContext, target)
+                if (!isActive) return@launch
                 _state.value = UpdateState.ReadyToInstall(info, target)
             } catch (e: Exception) {
                 if (!isActive) return@launch
@@ -235,14 +244,16 @@ object AppUpdater {
         val text = try {
             val conn = open(sumsUrl)
             try {
-                if (conn.responseCode != 200) return
+                if (conn.responseCode != 200) throw UpdateException("Checksum file unavailable (HTTP ${conn.responseCode}).")
                 conn.inputStream.bufferedReader().use { it.readText() }
             } finally { conn.disconnect() }
-        } catch (_: Exception) { return } // checksum file unavailable: rely on the APK signature check
+        } catch (e: UpdateException) { file.delete(); throw e
+        } catch (e: Exception) { file.delete(); throw UpdateException("Could not fetch the checksum file, so the update was not accepted.") }
         val expected = text.lineSequence()
             .map { it.trim().split(Regex("\\s+"), limit = 2) }
             .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
-            ?.get(0)?.lowercase() ?: return
+            ?.get(0)?.lowercase()
+            ?: run { file.delete(); throw UpdateException("The checksum file has no entry for $apkName.") }
         val md = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buf = ByteArray(64 * 1024)
@@ -257,6 +268,28 @@ object AppUpdater {
             file.delete()
             throw UpdateException("Downloaded file is corrupted (checksum mismatch). Please try again.")
         }
+    }
+
+    /** The file must be this app (same package, newer version, same signing certificate) before it reaches the installer. */
+    @Suppress("DEPRECATION")
+    private fun preflight(context: Context, file: File) {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(file.path, flags)
+        val own = pm.getPackageInfo(context.packageName, flags)
+        fun fail(msg: String): Nothing { file.delete(); throw UpdateException(msg) }
+        if (archive == null) fail("The downloaded file is not a valid app package.")
+        // Debug builds carry a ".debug" suffix; releases must match the installed package exactly.
+        if (archive.packageName != context.packageName) fail("The downloaded file belongs to a different app.")
+        val newCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        val oldCode = if (Build.VERSION.SDK_INT >= 28) own.longVersionCode else own.versionCode.toLong()
+        if (newCode <= oldCode) fail("The downloaded version is not newer than the installed one.")
+        fun certs(i: android.content.pm.PackageInfo): Set<String> {
+            val sigs = if (Build.VERSION.SDK_INT >= 28) i.signingInfo?.apkContentsSigners else i.signatures
+            return sigs?.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }?.toSet() ?: emptySet()
+        }
+        val a = certs(archive); val o = certs(own)
+        if (a.isEmpty() || o.isEmpty() || a.intersect(o).isEmpty()) fail("The downloaded file is signed by a different key.")
     }
 
     /** Compares dotted numeric versions; non-numeric suffixes (e.g. "-beta") are ignored. */

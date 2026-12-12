@@ -10,6 +10,19 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 ### Added
 - **Modules** in the Download Hub: browse and download Magisk / KernelSU / APatch modules from the Magisk Modules Alt Repo (`modules.json` via jsDelivr). Search by name, author or category, sort by latest, popular or A–Z, filter verified modules, see size, stars, update date, supported Android API and features, pick any older version and open readme, support or donate links.
 
+
+### Fixed
+- **Downloads:** unfinished downloads are kept under a private `.part` name with a resume map written before the first byte, so a killed app can no longer show a half-downloaded file as Ready.
+- **Downloads:** only a finished file whose checksum matches may be installed or handed to the flasher; a failed or unchecked file shows "Check failed / Not verified" and the Install/Use buttons are replaced. Restored files are re-verified automatically.
+- **Downloads:** every byte range must match what was requested, corrupt resume maps are skipped instead of breaking the Hub, cancel/delete wait for the old writer, and running downloads can no longer be hidden from the list.
+- **Root Managers:** x86 no longer picks the x86_64 APK; an unclear match asks you to choose a build, and Retry keeps the build you chose.
+- **Modules / catalogs:** one malformed module no longer breaks the Hub; filenames keep a literal `+`; a broken server answer can no longer replace the last good cached catalog; links that cannot open show a message instead of failing silently.
+- **App update:** the update is accepted only with a matching SHA256SUMS entry, exact size, same package, newer version and same signing key.
+- **Mi Assistant:** if Xiaomi's server warns that a package may erase data, you must confirm before anything is sent.
+- **Mi Flash:** "Save User Data" never falls back to a wipe script, and clean/lock modes no longer guess a plan from loose images.
+- **Universal:** a `super_empty` file name can no longer turn a normal flash into a super wipe, a short source can no longer be zero-padded into a "complete" image, and extracted partitions reach their full declared length.
+- **Website / release:** the download button no longer offers x86_64 for x86; release cleanup only touches this workflow's own old runs (off by default) and a release is never deleted and re-created.
+
 ## [2.2.0] - 2026-12-06
 
 ### Added

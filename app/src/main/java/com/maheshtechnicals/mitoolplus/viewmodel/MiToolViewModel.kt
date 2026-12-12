@@ -28,6 +28,7 @@ import com.maheshtechnicals.mitoolplus.data.model.ApplyLogLevel
 import com.maheshtechnicals.mitoolplus.data.model.ApplyOutcome
 import com.maheshtechnicals.mitoolplus.data.model.ApplyRunState
 import com.maheshtechnicals.mitoolplus.data.model.AssistantTaskState
+import com.maheshtechnicals.mitoolplus.data.model.EraseConfirm
 import com.maheshtechnicals.mitoolplus.data.model.CommunityApplyState
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
@@ -53,6 +54,7 @@ import com.maheshtechnicals.mitoolplus.universal.service.FlashForegroundService
 import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import com.maheshtechnicals.mitoolplus.usb.UsbDeviceManager
 import com.maheshtechnicals.mitoolplus.usb.UsbHub
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,6 +99,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _assistantState = MutableStateFlow(AssistantTaskState())
     val assistantState: StateFlow<AssistantTaskState> = _assistantState.asStateFlow()
+    private var eraseDecision: CompletableDeferred<Boolean>? = null
+    fun resolveAssistantErase(accept: Boolean) { eraseDecision?.complete(accept) }
 
     private val _communityState = MutableStateFlow(CommunityApplyState())
     val communityState: StateFlow<CommunityApplyState> = _communityState.asStateFlow()
@@ -1652,6 +1656,28 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         return@runExclusive
                     }
                     validateToken = verified.validateToken
+                    // The server's erase flag is a data-loss warning: pause and require an explicit decision for
+                    // THIS device and package (flag "0" = no erase; anything else, including unknown, asks).
+                    if (verified.eraseWarning) {
+                        val decision = CompletableDeferred<Boolean>()
+                        eraseDecision = decision
+                        _assistantState.update {
+                            it.copy(
+                                eraseConfirm = EraseConfirm(it.deviceCodename, it.selectedRomName, verified.eraseFlag.ifBlank { "unknown" }),
+                                statusMessage = "Waiting for your decision: this package may erase data"
+                            )
+                        }
+                        val accepted = try { decision.await() } finally {
+                            eraseDecision = null
+                            _assistantState.update { it.copy(eraseConfirm = null) }
+                        }
+                        if (!accepted) {
+                            appendAssistantLog("Sideload stopped: data-erase warning was declined.")
+                            _assistantState.update { it.copy(isRunning = false, errorMessage = "Cancelled - nothing was sent to the phone.") }
+                            return@runExclusive
+                        }
+                        appendAssistantLog("User accepted the data-erase warning.")
+                    }
                     appendAssistantLog("Server issued RSA Validate ticket (Erase=${verified.eraseFlag.ifBlank { "unknown" }}).")
                 }
 

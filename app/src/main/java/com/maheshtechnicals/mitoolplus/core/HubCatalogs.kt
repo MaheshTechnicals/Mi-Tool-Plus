@@ -13,14 +13,16 @@ private const val API_BASE = "https://mi-tool-plus-api.netlify.app"
 /** The APIs are regenerated daily, so a few hours of caching is plenty. */
 private const val TTL_MS = 3 * 60 * 60 * 1000L
 
-private fun fetchJson(context: Context, name: String, forceRefresh: Boolean): String =
-    fetchJsonFrom(context, name, listOf("$API_BASE/$name"), forceRefresh)
+private fun fetchJson(context: Context, name: String, forceRefresh: Boolean, valid: (String) -> Boolean): String =
+    fetchJsonFrom(context, name, listOf("$API_BASE/$name"), forceRefresh, valid)
 
 /** Tries each URL in turn, caches the first valid answer and falls back to the cached copy when offline. */
-private fun fetchJsonFrom(context: Context, name: String, urls: List<String>, forceRefresh: Boolean): String {
+private fun fetchJsonFrom(context: Context, name: String, urls: List<String>, forceRefresh: Boolean, valid: (String) -> Boolean): String {
     val cache = File(context.cacheDir, name)
     val fresh = cache.exists() && System.currentTimeMillis() - cache.lastModified() < TTL_MS
-    if (fresh && !forceRefresh) return cache.readText()
+    // A cache that cannot be read or no longer parses into a usable catalog is treated as absent.
+    val cached = runCatching { cache.readText() }.getOrNull()?.takeIf { runCatching { valid(it) }.getOrDefault(false) }
+    if (fresh && !forceRefresh && cached != null) return cached
     var error: Exception? = null
     for (u in urls) {
         try {
@@ -30,13 +32,16 @@ private fun fetchJsonFrom(context: Context, name: String, urls: List<String>, fo
             try {
                 if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
                 val text = conn.inputStream.bufferedReader().use { it.readText() }
-                JSONObject(text) // validate before caching
-                cache.writeText(text)
+                // The schema must produce real content before it may replace the last good copy.
+                if (text.length > 64L * 1024 * 1024 || !valid(text)) throw IllegalStateException("Unexpected catalog content")
+                val tmp = File(cache.parentFile, cache.name + ".tmp")
+                tmp.writeText(text)
+                java.nio.file.Files.move(tmp.toPath(), cache.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 return text
             } finally { conn.disconnect() }
         } catch (e: Exception) { error = e }
     }
-    if (cache.exists()) return cache.readText() // offline: use the last good copy
+    if (cached != null) return cached // offline: use the last good copy
     throw error ?: IllegalStateException("Could not load $name")
 }
 
@@ -81,7 +86,7 @@ object RecoveryCatalog {
 
     suspend fun load(context: Context, forceRefresh: Boolean = false): List<RecoveryDevice> = withContext(Dispatchers.IO) {
         memory?.takeIf { !forceRefresh }?.let { return@withContext it }
-        parse(fetchJson(context, "recoveries.json", forceRefresh)).also { memory = it }
+        parse(fetchJson(context, "recoveries.json", forceRefresh) { parse(it).isNotEmpty() }).also { memory = it }
     }
 
     fun parse(text: String): List<RecoveryDevice> {
@@ -183,7 +188,7 @@ object RootCatalog {
 
     suspend fun load(context: Context, forceRefresh: Boolean = false): List<RootManager> = withContext(Dispatchers.IO) {
         memory?.takeIf { !forceRefresh }?.let { return@withContext it }
-        parse(fetchJson(context, "root_managers.json", forceRefresh)).also { memory = it }
+        parse(fetchJson(context, "root_managers.json", forceRefresh) { parse(it).isNotEmpty() }).also { memory = it }
     }
 
     private fun release(o: JSONObject?): RootRelease? {
@@ -220,11 +225,31 @@ object RootCatalog {
         listOfNotNull(m.stable, m.prerelease).flatMap { r -> r.assets.map { m.item(r, it) } }
     }
 
-    /** Picks the APK that matches this phone's CPU: arm64-v8a > armeabi-v7a > x86_64 > x86 > universal; else the first one. */
-    fun bestAsset(assets: List<RootAsset>): RootAsset {
-        for (abi in Build.SUPPORTED_ABIS) assets.firstOrNull { it.name.contains(abi, true) }?.let { return it }
-        return assets.firstOrNull { it.name.contains("universal", true) }
-            ?: assets.firstOrNull { !it.name.contains("spoofed", true) } ?: assets.first()
+    /** ABI tokens an asset name declares (exact tokens, so "x86" never matches "x86_64"). */
+    internal fun abisOf(name: String): Set<String> {
+        val n = name.lowercase()
+        val out = HashSet<String>()
+        Regex("""(?<![a-z0-9])(arm64-v8a|arm64|aarch64|armeabi-v7a|armv7a?|arm32|x86_64|x86-64|amd64|x64|x86|i686)(?![a-z0-9])""").findAll(n).forEach {
+            out += when (it.value) {
+                "arm64-v8a", "arm64", "aarch64" -> "arm64-v8a"
+                "armeabi-v7a", "armv7", "armv7a", "arm32" -> "armeabi-v7a"
+                "x86_64", "x86-64", "amd64", "x64" -> "x86_64"
+                else -> "x86"
+            }
+        }
+        return out
+    }
+
+    /**
+     * Picks the APK for the given CPU ABIs (most preferred first). Only a build that explicitly names an ABI the phone
+     * supports, or is declared universal, is chosen; anything ambiguous returns null so the user picks manually.
+     */
+    fun bestAsset(assets: List<RootAsset>, supported: List<String> = Build.SUPPORTED_ABIS.toList()): RootAsset? {
+        val usable = assets.filter { !it.name.contains("spoofed", true) }
+        for (abi in supported) usable.firstOrNull { abi in abisOf(it.name) }?.let { return it }
+        usable.firstOrNull { it.name.contains("universal", true) }?.let { return it }
+        // A single APK with no ABI token at all is not ambiguous.
+        return usable.singleOrNull { abisOf(it.name).isEmpty() }
     }
 }
 
@@ -246,10 +271,10 @@ data class ModuleInfo(
     fun item(v: ModuleVersion) = DlItem(
         id = "mod:$id:${v.version}:${v.versionCode}", kind = DlKind.MODULE, title = name, subtitle = id,
         version = v.version.ifBlank { "v${v.versionCode}" }, channel = if (verified) "Verified" else "Community",
-        source = "Magisk Alt Repo", date = java.time.Instant.ofEpochSecond(v.timestamp).toString().take(10),
+        source = "Magisk Alt Repo", date = if (v.timestamp > 0) java.time.Instant.ofEpochSecond(v.timestamp).toString().take(10) else "",
         sizeBytes = if (v == latest) sizeBytes else 0L, link = v.zipUrl,
         // Keep the file's real name; the module id is the folder so equal names never collide.
-        fileName = java.net.URLDecoder.decode(v.zipUrl.substringAfterLast('/').substringBefore('?'), "UTF-8"),
+        fileName = urlFileName(v.zipUrl, "module-${v.versionCode}.zip"),
         subDir = "modules/" + id.replace(Regex("[^A-Za-z0-9._-]"), "_")
     )
 }
@@ -262,8 +287,11 @@ object ModuleCatalog {
 
     suspend fun load(context: Context, forceRefresh: Boolean = false): List<ModuleInfo> = withContext(Dispatchers.IO) {
         memory?.takeIf { !forceRefresh }?.let { return@withContext it }
-        parse(fetchJsonFrom(context, "modules.json", listOf(JSDELIVR, PAGES), forceRefresh)).also { memory = it }
+        parse(fetchJsonFrom(context, "modules.json", listOf(JSDELIVR, PAGES), forceRefresh) { parse(it).isNotEmpty() }).also { memory = it }
     }
+
+    /** Epoch seconds within a sane range (up to year 2100), else 0 = unknown. */
+    internal fun safeTime(d: Double): Long = d.takeIf { !it.isNaN() && it in 0.0..4_102_444_800.0 }?.toLong() ?: 0L
 
     private fun strings(a: org.json.JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getString(it) }
     private fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
@@ -272,24 +300,26 @@ object ModuleCatalog {
         val arr = JSONObject(text).optJSONArray("modules") ?: return emptyList()
         val out = ArrayList<ModuleInfo>(arr.length())
         for (i in 0 until arr.length()) {
+          try {
             val o = arr.getJSONObject(i)
             val va = o.optJSONArray("versions")
             val versions = (0 until (va?.length() ?: 0)).mapNotNull { j ->
                 val v = va!!.getJSONObject(j)
                 val zip = str(v, "zipUrl")
-                if (zip.isBlank()) null else ModuleVersion(str(v, "version"), v.optLong("versionCode"), zip, v.optDouble("timestamp", 0.0).toLong(), str(v, "changelog"))
+                if (!zip.startsWith("https://", true)) null else ModuleVersion(str(v, "version"), v.optLong("versionCode"), zip, safeTime(v.optDouble("timestamp", 0.0)), str(v, "changelog"))
             }.sortedByDescending { it.timestamp }
             if (versions.isEmpty()) continue
             out += ModuleInfo(
                 id = o.optString("id"), name = o.optString("name").ifBlank { o.optString("id") }, author = str(o, "author"),
                 description = str(o, "description").trim(), version = str(o, "version"), versionCode = o.optLong("versionCode"),
-                sizeBytes = o.optLong("size"), stars = o.optInt("stars"), updated = o.optDouble("timestamp", 0.0).toLong(),
-                added = o.optDouble("added", 0.0).toLong(), verified = o.optBoolean("verified"), license = str(o, "license"),
+                sizeBytes = o.optLong("size"), stars = o.optInt("stars"), updated = safeTime(o.optDouble("timestamp", 0.0)),
+                added = safeTime(o.optDouble("added", 0.0)), verified = o.optBoolean("verified"), license = str(o, "license"),
                 minApi = o.optInt("minApi"), maxApi = o.optInt("maxApi"),
                 features = (o.optJSONObject("features")?.keys()?.asSequence()?.filter { o.getJSONObject("features").optBoolean(it) }?.toList() ?: emptyList()),
                 categories = strings(o.optJSONArray("categories")), readme = str(o, "readme"), support = str(o, "support"),
                 donate = str(o, "donate"), homepage = str(o, "homepage"), versions = versions
             )
+          } catch (e: Exception) { /* one malformed record must not hide the rest of the catalog */ }
         }
         return out
     }
@@ -312,4 +342,20 @@ object ModuleCatalog {
             Sort.NAME -> list.sortedBy { it.name.lowercase() }
         }
     }
+}
+
+/** Last path segment of a URL, percent-decoded (a literal '+' stays a '+'), never throwing, always a single safe component. */
+internal fun urlFileName(url: String, fallback: String): String {
+    val raw = url.substringBefore('#').substringBefore('?').trimEnd('/').substringAfterLast('/')
+    val decoded = runCatching {
+        val bytes = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '%' && i + 2 < raw.length + 0 && raw.length - i >= 3) { bytes.write(raw.substring(i + 1, i + 3).toInt(16)); i += 3 }
+            else { bytes.write(c.toString().toByteArray()); i++ }
+        }
+        bytes.toString("UTF-8")
+    }.getOrDefault(raw)
+    return RomDownloader.safeName(decoded, fallback)
 }

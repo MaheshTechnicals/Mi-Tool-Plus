@@ -58,6 +58,7 @@ fun AssistantScreen(
     onRomSelected: (Uri, String) -> Unit,
     onStartSideload: () -> Unit,
     onCancelSideload: () -> Unit,
+    onResolveErase: (Boolean) -> Unit = {},
     onOpenRomDownload: () -> Unit = {},
     onRunUtilityCommand: (command: String, label: String) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -576,6 +577,25 @@ fun AssistantScreen(
                 }
             }
         }
+    }
+
+    state.eraseConfirm?.let { e ->
+        MiAlertDialog(
+            accent = StatusDanger,
+            onDismissRequest = { onResolveErase(false) },
+            icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
+            title = { Text("This update may erase your data") },
+            text = {
+                Text(
+                    "Xiaomi's server says installing ${e.romName.ifBlank { "this package" }} on ${e.deviceCodename.takeIf { it != "—" } ?: "this phone"} " +
+                        "may erase user data (server flag: ${e.eraseFlag}). Back up first. Nothing has been sent to the phone yet."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { onResolveErase(true) }, colors = ButtonDefaults.buttonColors(containerColor = StatusDanger)) { Text("Continue anyway") }
+            },
+            dismissButton = { TextButton(onClick = { onResolveErase(false) }) { Text("Cancel") } }
+        )
     }
 
     pendingConfirm?.let { item ->

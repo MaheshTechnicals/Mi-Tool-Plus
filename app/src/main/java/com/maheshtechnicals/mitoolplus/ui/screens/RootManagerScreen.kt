@@ -157,19 +157,20 @@ private fun RootCard(m: RootManager, tasks: List<DownloadTask>) {
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 InfoChip(Icons.Rounded.CalendarMonth, prettyDate(release.published.take(10)))
-                InfoChip(Icons.Rounded.Storage, formatSize(best.size))
+                if (best != null) InfoChip(Icons.Rounded.Storage, formatSize(best.size))
                 if (release.assets.sumOf { it.downloads } > 0) InfoChip(Icons.Rounded.Download, compact(release.assets.sumOf { it.downloads }))
                 if (release.assets.size > 1) InfoChip(Icons.Rounded.Memory, "${release.assets.size} builds")
             }
 
             if (task == null) {
                 Button(
-                    onClick = { pending = m.item(release, best) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
+                    onClick = { if (best != null) pending = m.item(release, best) else variants = true },
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Rounded.Download, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                    Text("Download · ${formatSize(best.size)}")
+                    Icon(if (best != null) Icons.Rounded.Download else Icons.Rounded.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                    Text(if (best != null) "Download · ${formatSize(best.size)}" else "Choose build for your phone")
                 }
-            } else TaskStrip(task, onRetry = { pending = m.item(release, best) })
+            } else TaskStrip(task, onRetry = { pending = task.item }) // retry keeps the exact build that was chosen
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (release.assets.size > 1) TextButton(onClick = { variants = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
@@ -180,7 +181,7 @@ private fun RootCard(m: RootManager, tasks: List<DownloadTask>) {
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page.ifBlank { m.homepage })).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    openLink(context, release.page.ifBlank { m.homepage })
                 }, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.OpenInNew, "Open on GitHub", Modifier.size(18.dp)) }
             }
         }
@@ -188,7 +189,7 @@ private fun RootCard(m: RootManager, tasks: List<DownloadTask>) {
 }
 
 @Composable
-private fun VariantDialog(m: RootManager, r: RootRelease, best: RootAsset, onDismiss: () -> Unit, onPick: (RootAsset) -> Unit) {
+private fun VariantDialog(m: RootManager, r: RootRelease, best: RootAsset?, onDismiss: () -> Unit, onPick: (RootAsset) -> Unit) {
     MiAlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.Memory, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },

@@ -1278,7 +1278,14 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                         resolveFileNameAndSize(fileUri).second.takeIf { it > 0L } ?: _singleSelectedFileSize.value.coerceAtLeast(0L)
                     }
 
-                    val isSuperWipe = partitionStem == "super_empty" || fileName.contains("super_empty", true)
+                    // The operation comes from the chosen destination only. A file NAME never turns a flash into a
+                    // super wipe, and a super_empty image aimed at another partition is refused (audit F03).
+                    val isSuperWipe = partitionStem == "super_empty"
+                    if (!isSuperWipe && fileName.contains("super_empty", true)) {
+                        succeeded = false
+                        flashExecutor.addLog("✗ \"$fileName\" is a super-wipe image but the target is \"$partitionStem\". Nothing was sent.")
+                        return@runExclusive
+                    }
                     if (isSuperWipe) {
                         if (FastbootCapabilities.supportsDynamicPartitions(activeDevice) == false) {
                             succeeded = false
@@ -1296,9 +1303,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                             }
                             if (dlResp.isSuccess) {
-                                var wipeResp = activeDevice.sendCommand("update-super:super:wipe")
-                                if (!wipeResp.isSuccess && !wipeResp.payload.contains("lock", true)) wipeResp = activeDevice.sendCommand("update-super:super")
-                                if (!wipeResp.isSuccess && !wipeResp.payload.contains("lock", true)) wipeResp = activeDevice.sendCommand("flash:super")
+                                // One reviewed command; no alternate destructive fallbacks.
+                                val wipeResp = activeDevice.sendCommand("update-super:super:wipe")
                                 if (wipeResp.isSuccess) flashExecutor.addLog("✓ Super partition wiped")
                                 else {
                                     succeeded = false

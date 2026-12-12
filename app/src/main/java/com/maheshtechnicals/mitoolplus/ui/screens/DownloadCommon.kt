@@ -196,7 +196,7 @@ internal fun DownloadCard(
     var confirmDelete by remember { mutableStateOf(false) }
 
     val (accent, pill, icon) = when (t.status) {
-        DlStatus.DONE -> Triple(if (t.verified == false) StatusDanger else StatusSuccess, if (t.verified == false) "CORRUPT?" else "READY", Icons.Rounded.CheckCircle)
+        DlStatus.DONE -> Triple(if (t.usable) StatusSuccess else StatusDanger, if (t.usable) "READY" else if (t.verified == false) "CHECK FAILED" else "NOT VERIFIED", if (t.usable) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline)
         DlStatus.FAILED -> Triple(StatusDanger, "FAILED", Icons.Rounded.ErrorOutline)
         DlStatus.PAUSED -> Triple(StatusWarning, "PAUSED", Icons.Rounded.PauseCircle)
         DlStatus.VERIFYING -> Triple(MiCyan, "VERIFYING", Icons.Rounded.Verified)
@@ -287,9 +287,10 @@ internal fun DownloadCard(
                     when (t.verified) {
                         false -> t.error ?: "${checksumName(t.item)} does not match - the file may be corrupted."
                         true -> "${checksumName(t.item)} verified · ${formatSize(t.total)} · ${readyHint(t.item)}"
-                        null -> "Downloaded · ${formatSize(t.total)} · ${readyHint(t.item)}"
+                        null -> if (RomDownloader.hasChecksum(t.item)) "${checksumName(t.item)} not checked yet - verify before using this file."
+                                else "Downloaded · ${formatSize(t.total)} · no checksum published · ${readyHint(t.item)}"
                     },
-                    style = MaterialTheme.typography.bodySmall, color = if (t.verified == false) StatusDanger else StatusSuccess
+                    style = MaterialTheme.typography.bodySmall, color = if (t.usable) StatusSuccess else StatusDanger
                 )
                 DlStatus.FAILED -> Text(
                     t.error ?: "Download failed", style = MaterialTheme.typography.bodySmall, color = StatusDanger
@@ -324,6 +325,14 @@ internal fun DownloadCard(
                     }
                 }
                 DlStatus.DONE -> when {
+                    !t.usable -> OutlinedButton(
+                        onClick = { if (t.needsVerification) RomDownloader.reverify(t.id) },
+                        enabled = t.needsVerification,
+                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Verified, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
+                        Text(if (t.needsVerification) "Verify ${checksumName(t.item)}" else "Do not use - delete and download again")
+                    }
                     t.item.isApk -> Button(
                         onClick = { installApk(context, t.file) },
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
@@ -442,7 +451,7 @@ internal fun PropertiesDialog(t: DownloadTask, onDismiss: () -> Unit) {
                 row("File", r.fileName, true)
                 row("Location", t.file.parent.orEmpty().substringAfter("/storage/emulated/0/"), true)
                 row("Saved", saved)
-                row("Status", when (t.verified) { true -> "MD5 verified"; false -> "MD5 mismatch"; null -> "Downloaded" })
+                row("Status", when (t.verified) { true -> "${checksumName(t.item)} verified"; false -> "${checksumName(t.item)} mismatch"; null -> if (RomDownloader.hasChecksum(t.item)) "Not verified yet" else "Downloaded (no checksum published)" })
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
@@ -580,11 +589,13 @@ internal fun TaskStrip(task: DownloadTask, onRetry: () -> Unit) {
         task.status == DlStatus.DONE -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Rounded.CheckCircle, null, tint = StatusSuccess, modifier = Modifier.size(18.dp))
             Text(
-                if (task.verified == false) "Downloaded · checksum mismatch" else "Downloaded${if (RomDownloader.hasChecksum(task.item)) " & verified" else ""}",
-                color = if (task.verified == false) StatusDanger else StatusSuccess,
+                if (task.verified == false) "Downloaded · checksum mismatch" else if (task.verified == true) "Downloaded & verified" else if (task.needsVerification) "Downloaded · not verified yet" else "Downloaded · no checksum published",
+                color = if (task.usable) StatusSuccess else StatusDanger,
                 style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f)
             )
-            if (task.item.isApk) Button(onClick = { installApk(context, task.file) }, shape = RoundedCornerShape(12.dp)) {
+            if (task.item.isApk && !task.usable) OutlinedButton(onClick = { if (task.needsVerification) RomDownloader.reverify(task.id) }, enabled = task.needsVerification, shape = RoundedCornerShape(12.dp)) {
+                Text("Verify")
+            } else if (task.item.isApk) Button(onClick = { installApk(context, task.file) }, shape = RoundedCornerShape(12.dp)) {
                 Icon(Icons.Rounded.InstallMobile, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Install")
             } else OutlinedButton(onClick = { shareFile(context, task.file) }, shape = RoundedCornerShape(12.dp)) {
                 Icon(Icons.Rounded.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Share")
@@ -606,5 +617,19 @@ internal fun TaskStrip(task: DownloadTask, onRetry: () -> Unit) {
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+/** One place for catalog links: HTTPS only, never throws, tells the user when nothing can open it. */
+internal fun openLink(context: android.content.Context, url: String?) {
+    val u = url?.trim().orEmpty()
+    val uri = runCatching { android.net.Uri.parse(u) }.getOrNull()
+    if (uri == null || !u.startsWith("https://", true) || uri.host.isNullOrBlank()) {
+        android.widget.Toast.makeText(context, "This link is not available", android.widget.Toast.LENGTH_SHORT).show(); return
+    }
+    try {
+        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (e: Exception) {
+        android.widget.Toast.makeText(context, "No app can open this link", android.widget.Toast.LENGTH_SHORT).show()
     }
 }

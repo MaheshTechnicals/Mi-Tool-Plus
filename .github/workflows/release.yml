@@ -21,14 +21,10 @@ on:
         description: 'Create the release as a draft (publish it manually later)'
         type: boolean
         default: false
-      replace_existing:
-        description: 'If a release/tag for this version already exists, delete it and publish again'
+      auto_remove:
+        description: 'Delete artifacts of OLD runs of this release workflow only (keep current + 1 previous)'
         type: boolean
         default: false
-      auto_remove:
-        description: 'Clean up old workflow runs and artifacts (keep current + 1 previous)'
-        type: boolean
-        default: true
 
 # contents: write is needed to create the tag and the release. actions: write is only
 # used by the optional cleanup step at the end.
@@ -96,11 +92,8 @@ jobs:
           fi
 
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1 || gh release view "$tag" >/dev/null 2>&1; then
-            if [ "${{ inputs.replace_existing }}" != "true" ]; then
-              echo "::error::Release or tag $tag already exists. Bump versionName/versionCode and add a CHANGELOG entry, or re-run with 'replace_existing' enabled."
-              exit 1
-            fi
-            echo "Existing $tag will be replaced after the build succeeds."
+            echo "::error::Release or tag $tag already exists. Releases are immutable: bump versionName/versionCode and add a CHANGELOG entry."
+            exit 1
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -204,15 +197,6 @@ jobs:
             echo "Requires Android 8.0 (API 26) or newer and a USB OTG cable for the flashing tools."
           } > release-notes.md
 
-      - name: Delete existing release and tag (replace_existing)
-        if: ${{ inputs.replace_existing }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          gh release delete "$TAG" --cleanup-tag --yes || true
-          git push origin ":refs/tags/$TAG" || true
-
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -235,50 +219,33 @@ jobs:
             echo "$(gh release view "$TAG" --json url --jq .url)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Keeps only the CURRENT run and ONE previous run (and their artifacts).
-      - name: Clean old workflow runs and artifacts (keep current + 1 previous)
+      # Optional and OFF by default. Only runs of THIS workflow on THIS branch are ever touched; if the run
+      # lookup fails nothing is deleted (fail closed). Artifacts are matched against that explicit run list.
+      - name: Clean artifacts of old release runs (keep current + 1 previous)
         if: ${{ success() && inputs.auto_remove }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           repo="${{ github.repository }}"
           current_run="${{ github.run_id }}"
           branch="${{ github.ref_name }}"
 
-          completed_runs=()
-          while read -r r_id; do
-            if [ -n "$r_id" ] && [ "$r_id" != "$current_run" ]; then
-              completed_runs+=("$r_id")
-            fi
-          done < <(gh api "repos/$repo/actions/workflows/release.yml/runs?status=completed&per_page=50&branch=$branch" --jq '.workflow_runs[] | .id' 2>/dev/null)
+          runs=$(gh api "repos/$repo/actions/workflows/release.yml/runs?status=completed&per_page=50&branch=$branch" --jq '.workflow_runs[].id') \
+            || { echo "::warning::Run lookup failed - nothing deleted."; exit 0; }
+          mapfile -t old_runs < <(printf '%s\n' "$runs" | grep -v "^$current_run$" | grep -E '^[0-9]+$' || true)
+          [ ${#old_runs[@]} -gt 1 ] || { echo "Nothing to clean."; exit 0; }
+          delete_runs=("${old_runs[@]:1}")   # keep the newest previous run
 
-          last_build_id=""
-          if [ ${#completed_runs[@]} -gt 0 ]; then
-            last_build_id="${completed_runs[0]}"
-            echo "Keeping 1 previous run: $last_build_id"
-          fi
-
-          if [ ${#completed_runs[@]} -gt 1 ]; then
-            for (( i=1; i<${#completed_runs[@]}; i++ )); do
-              old_run_id="${completed_runs[i]}"
-              gh api -X DELETE "repos/$repo/actions/runs/$old_run_id" --silent \
-                && echo "Deleted old run $old_run_id" || echo "Could not delete run $old_run_id"
-            done
-          fi
-
-          page=1
-          while : ; do
-            artifacts=$(gh api "repos/$repo/actions/artifacts?per_page=100&page=$page" --jq '.artifacts[] | "\(.id) \(.workflow_run.id) \(.name)"' 2>/dev/null)
-            [ -z "$artifacts" ] && break
-            while read -r art_id art_run_id art_name; do
-              [ -z "$art_id" ] && continue
-              if [ "$art_run_id" = "$current_run" ] || { [ -n "$last_build_id" ] && [ "$art_run_id" = "$last_build_id" ]; }; then
-                echo "Keeping artifact $art_id ($art_name)"
-              else
-                gh api -X DELETE "repos/$repo/actions/artifacts/$art_id" --silent \
-                  && echo "Deleted artifact $art_id ($art_name)" || echo "Could not delete artifact $art_id"
-              fi
-            done <<< "$artifacts"
-            page=$((page + 1))
+          # Collect every candidate first, then delete (deleting while paginating skips records).
+          candidates=()
+          for run_id in "${delete_runs[@]}"; do
+            while read -r art_id; do
+              [ -n "$art_id" ] && candidates+=("$art_id")
+            done < <(gh api "repos/$repo/actions/runs/$run_id/artifacts?per_page=100" --jq '.artifacts[].id')
+          done
+          for art_id in "${candidates[@]}"; do
+            gh api -X DELETE "repos/$repo/actions/artifacts/$art_id" --silent \
+              && echo "Deleted artifact $art_id" || echo "Could not delete artifact $art_id"
           done
           echo "Cleanup complete."

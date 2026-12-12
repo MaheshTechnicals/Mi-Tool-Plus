@@ -118,7 +118,8 @@
       for (const a of data.assets) {
         const name = a.name || '';
         for (const abi of ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86', 'universal']) {
-          if (name.includes(abi) && name.endsWith('.apk')) {
+          // Exact suffix: "-x86.apk" must never match the "-x86_64.apk" asset.
+          if (name.endsWith(`-${abi}.apk`)) {
             map[abi] = { name, size: a.size || 0, url: a.browser_download_url || RELEASES_PAGE };
           }
         }

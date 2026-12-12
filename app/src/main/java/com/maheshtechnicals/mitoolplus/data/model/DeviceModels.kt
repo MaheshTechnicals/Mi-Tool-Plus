@@ -239,7 +239,11 @@ enum class SideloadProtocolMode(val label: String, val subtitle: String) {
     )
 }
 
+/** The server said installing this package may erase data; the user must decide before any byte is sent. */
+data class EraseConfirm(val deviceCodename: String, val romName: String, val eraseFlag: String)
+
 data class AssistantTaskState(
+    val eraseConfirm: EraseConfirm? = null,
     val isRunning: Boolean = false,
     val isInspecting: Boolean = false,
     val isLoadingInfo: Boolean = false,

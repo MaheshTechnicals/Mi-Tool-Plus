@@ -269,7 +269,7 @@ private fun RomCard(rom: MiRom, task: DownloadTask?, onDownload: () -> Unit) {
                 }
                 task.status == DlStatus.DONE -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Rounded.CheckCircle, null, tint = StatusSuccess, modifier = Modifier.size(18.dp))
-                    Text("Downloaded & verified", color = StatusSuccess, style = MaterialTheme.typography.labelLarge)
+                    Text(if (task.verified == true) "Downloaded & verified" else if (task.usable) "Downloaded" else "Downloaded · not verified", color = if (task.usable) StatusSuccess else StatusDanger, style = MaterialTheme.typography.labelLarge)
                 }
                 task.status == DlStatus.FAILED -> OutlinedButton(
                     onClick = onDownload, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)

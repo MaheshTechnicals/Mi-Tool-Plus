@@ -352,7 +352,7 @@ object PayloadDumper {
                     StandardOpenOption.READ,
                     StandardOpenOption.TRUNCATE_EXISTING
                 )
-                if (part.size > 0L) ch.truncate(part.size)
+                if (part.size > 0L) ensureLogicalLength(ch, part.size)
                 channels[part.name] = ch
                 partReportedBytes[part.name] = 0L
                 partCompletedOps[part.name] = 0
@@ -706,7 +706,7 @@ object PayloadDumper {
             // Pre-allocate full partition size upfront.
             // On modern filesystems, all unwritten sectors are guaranteed to read back as zeros (sparse layout).
             if (part.size > 0) {
-                ch.truncate(part.size)
+                ensureLogicalLength(ch, part.size)
             }
 
             // Dedicated 1MB chunk buffer + reusable compressed-op scratch buffer per worker to avoid GC churn
@@ -1063,4 +1063,19 @@ object PayloadDumper {
             }
         }
     }
+}
+
+/**
+ * Gives a fresh output file its exact logical length. [FileChannel.truncate] can only shrink, so a size larger than
+ * the current length used to be a silent no-op and ZERO/DISCARD tails were missing from the image (audit E02).
+ * Writing one zero byte at the last position extends the file with a zero-filled (sparse) region.
+ */
+internal fun ensureLogicalLength(ch: java.nio.channels.FileChannel, size: Long) {
+    require(size >= 0) { "Negative partition size" }
+    if (size == 0L) return
+    if (ch.size() < size) {
+        val one = java.nio.ByteBuffer.wrap(byteArrayOf(0))
+        while (one.hasRemaining()) ch.write(one, size - 1 + one.position())
+    }
+    check(ch.size() == size) { "Output length ${ch.size()} != expected $size" }
 }

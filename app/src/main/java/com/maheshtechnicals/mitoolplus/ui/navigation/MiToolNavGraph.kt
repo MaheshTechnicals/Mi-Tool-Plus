@@ -93,7 +93,9 @@ fun MiToolApp(viewModel: MiToolViewModel) {
     }
 
     val romHandoff: (android.net.Uri, String, com.maheshtechnicals.mitoolplus.core.DlKind) -> Unit = { uri, name, kind ->
-                    if (kind == com.maheshtechnicals.mitoolplus.core.DlKind.RECOVERY_ROM) {
+                    // Consumption-time guard: only a file that passed its checksum may reach the flasher/Assistant.
+                    val ok = com.maheshtechnicals.mitoolplus.core.RomDownloader.tasks.value.any { it.file.name == name && it.usable }
+                    if (ok) if (kind == com.maheshtechnicals.mitoolplus.core.DlKind.RECOVERY_ROM) {
                         viewModel.selectRecoveryRom(uri, name)
                         navController.popBackStack()
                         if (navController.currentDestination?.route != Route.Assistant.path) navController.navigate(Route.Assistant.path) { launchSingleTop = true }
@@ -324,6 +326,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onRomSelected = viewModel::selectRecoveryRom,
                     onStartSideload = viewModel::startAssistantSideload,
                     onCancelSideload = viewModel::cancelAssistantSideload,
+                    onResolveErase = viewModel::resolveAssistantErase,
                     onOpenRomDownload = { navController.navigate(Route.RomDownload.go("Recovery")) { launchSingleTop = true } },
                     onRunUtilityCommand = viewModel::runAssistantUtilityCommand,
                     onShowMessage = viewModel::showMessage,

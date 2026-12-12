@@ -27,7 +27,7 @@ import com.maheshtechnicals.mitoolplus.universal.vm.UniversalViewModel
 import java.util.Locale
 
 private val criticalPartitions = setOf(
-    "xbl", "xbl_config", "abl", "sbl1", "tz", "rpm", "preloader", "lk", "hyp", "devcfg", "super"
+    "xbl", "xbl_config", "abl", "sbl1", "tz", "rpm", "preloader", "lk", "hyp", "devcfg", "super", "super_empty"
 )
 
 @Composable

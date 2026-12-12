@@ -69,10 +69,10 @@ fun DownloadHubScreen(
                 customRecovery = (c as? List<RecoveryDevice>)?.size, root = (m as? List<RootManager>)?.size,
                 modules = (mo as? List<ModuleInfo>)?.size
             )
-            (mo as? List<ModuleInfo>)?.let { RomDownloader.restore(context, ModuleCatalog.allItems(it)) }
-            (r as? List<MiRom>)?.let { RomDownloader.restore(context, it.map { x -> x.toItem() }) }
-            (c as? List<RecoveryDevice>)?.let { RomDownloader.restore(context, RecoveryCatalog.allItems(it)) }
-            (m as? List<RootManager>)?.let { RomDownloader.restore(context, RootCatalog.allItems(it)) }
+            runCatching { (mo as? List<ModuleInfo>)?.let { RomDownloader.restore(context, ModuleCatalog.allItems(it)) } }
+            runCatching { (r as? List<MiRom>)?.let { RomDownloader.restore(context, it.map { x -> x.toItem() }) } }
+            runCatching { (c as? List<RecoveryDevice>)?.let { RomDownloader.restore(context, RecoveryCatalog.allItems(it)) } }
+            runCatching { (m as? List<RootManager>)?.let { RomDownloader.restore(context, RootCatalog.allItems(it)) } }
         }
     }
 
