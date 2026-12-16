@@ -26,6 +26,20 @@ import androidx.navigation.compose.*
 import com.maheshtechnicals.mitoolplus.ui.screens.*
 import com.maheshtechnicals.mitoolplus.universal.ui.UniversalHostScreen
 import com.maheshtechnicals.mitoolplus.viewmodel.MiToolViewModel
+import androidx.compose.ui.res.stringResource
+import com.maheshtechnicals.mitoolplus.R
+
+@Composable
+private fun topLevelLabel(tab: Route): String = stringResource(
+    when (tab) {
+        Route.Dashboard -> R.string.nav_home
+        Route.Unlock -> R.string.nav_unlock
+        Route.Flash -> R.string.nav_flash
+        Route.Universal -> R.string.nav_universal
+        Route.Settings -> R.string.nav_settings
+        else -> R.string.app_name
+    }
+)
 
 sealed class Route(val path: String, val label: String, val icon: ImageVector) {
     data object Dashboard : Route("dashboard", "Home", Icons.Rounded.SpaceDashboard)
@@ -167,8 +181,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                             NavigationBarItem(
                                 selected = currentRoute == tab.path,
                                 onClick = { navigateToTab(tab.path) },
-                                icon = { Icon(tab.icon, contentDescription = tab.label, modifier = Modifier.size(22.dp)) },
-                                label = { Text(tab.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                                icon = { Icon(tab.icon, contentDescription = topLevelLabel(tab), modifier = Modifier.size(22.dp)) },
+                                label = { Text(topLevelLabel(tab), style = MaterialTheme.typography.labelMedium, maxLines = 1) },
                                 alwaysShowLabel = true,
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -194,8 +208,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     NavigationRailItem(
                         selected = currentRoute == tab.path,
                         onClick = { navigateToTab(tab.path) },
-                        icon = { Icon(tab.icon, contentDescription = tab.label, modifier = Modifier.size(22.dp)) },
-                        label = { Text(tab.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                        icon = { Icon(tab.icon, contentDescription = topLevelLabel(tab), modifier = Modifier.size(22.dp)) },
+                        label = { Text(topLevelLabel(tab), style = MaterialTheme.typography.labelMedium, maxLines = 1) },
                         alwaysShowLabel = false,
                         colors = NavigationRailItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -390,8 +404,10 @@ fun MiToolApp(viewModel: MiToolViewModel) {
             composable(Route.Settings.path) {
                 SettingsScreen(
                     themeMode = themeMode,
+                    appLanguage = viewModel.appLanguage.collectAsState().value,
                     account = account,
                     onThemeChange = viewModel::setThemeMode,
+                    onLanguageChange = viewModel::setAppLanguage,
                     onRegionChange = viewModel::updateRegion,
                     onOpenWebLogin = openXiaomiLogin,
                     onSignOut = viewModel::signOutMiAccount

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">언어</string>
+    <string name="language_subtitle">앱 언어를 선택하세요. 변경 사항을 적용하기 위해 인터페이스가 다시 로드됩니다.</string>
+    <string name="show_all_languages">모든 언어 표시</string>
+    <string name="show_fewer_languages">언어 간략히 보기</string>
+    <string name="settings">설정</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">语言</string>
+    <string name="language_subtitle">选择应用语言。界面将重新加载以应用更改。</string>
+    <string name="show_all_languages">显示全部语言</string>
+    <string name="show_fewer_languages">显示较少语言</string>
+    <string name="settings">设置</string>
+</resources>

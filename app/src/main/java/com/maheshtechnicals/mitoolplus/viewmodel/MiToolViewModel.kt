@@ -8,6 +8,8 @@ import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
+import com.maheshtechnicals.mitoolplus.core.AppLanguage
+import com.maheshtechnicals.mitoolplus.core.AppLocaleManager
 import com.maheshtechnicals.mitoolplus.core.MiAssistantClient
 import com.maheshtechnicals.mitoolplus.core.MiFlashRomManager
 import com.maheshtechnicals.mitoolplus.core.RecoveryRomInspector
@@ -88,6 +90,9 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private val _themeMode = MutableStateFlow(AppThemeMode.DARK)
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
 
+    private val _appLanguage = MutableStateFlow(AppLanguage.SYSTEM)
+    val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
+
     private val _account = MutableStateFlow(MiAccountSession())
     val account: StateFlow<MiAccountSession> = _account.asStateFlow()
 
@@ -130,6 +135,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             val saved = settingsRepo.settingsFlow.first()
             currentDeviceId = saved.deviceId.ifBlank { settingsRepo.ensureDeviceId() }
             _themeMode.value = saved.themeMode
+            _appLanguage.value = saved.appLanguage
+            AppLocaleManager.persist(application.applicationContext, saved.appLanguage)
             _account.value = saved.account.copy(deviceId = currentDeviceId)
             if (saved.account.isSignedIn) {
                 val effRegion = saved.account.effectiveUnlockRegion
@@ -233,6 +240,12 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     fun setThemeMode(mode: AppThemeMode) {
         _themeMode.value = mode
         viewModelScope.launch { settingsRepo.setThemeMode(mode) }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        _appLanguage.value = language
+        AppLocaleManager.persist(getApplication<Application>().applicationContext, language)
+        viewModelScope.launch { settingsRepo.setAppLanguage(language) }
     }
 
     fun scanUsbDevices() {

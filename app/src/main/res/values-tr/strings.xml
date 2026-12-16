@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">Dil</string>
+    <string name="language_subtitle">Uygulama dilini seçin. Değişikliği uygulamak için arayüz yeniden yüklenecek.</string>
+    <string name="show_all_languages">Tüm dilleri göster</string>
+    <string name="show_fewer_languages">Daha az dil göster</string>
+    <string name="settings">Ayarlar</string>
+</resources>

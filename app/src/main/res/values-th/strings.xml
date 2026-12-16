@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">ภาษา</string>
+    <string name="language_subtitle">เลือกภาษาของแอป อินเทอร์เฟซจะโหลดใหม่เพื่อใช้การเปลี่ยนแปลง</string>
+    <string name="show_all_languages">แสดงทุกภาษา</string>
+    <string name="show_fewer_languages">แสดงภาษาให้น้อยลง</string>
+    <string name="settings">การตั้งค่า</string>
+</resources>

@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Mi Tool Plus</string>
+    <string name="language">Language</string>
+    <string name="language_subtitle">Choose the app language. The app will restart its interface to apply the change.</string>
+    <string name="show_all_languages">Show all languages</string>
+    <string name="show_fewer_languages">Show fewer languages</string>
+    <string name="settings">Settings</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_unlock">Unlock</string>
+    <string name="nav_flash">Flash</string>
+    <string name="nav_universal">Universal</string>
+    <string name="nav_settings">Settings</string>
 </resources>
