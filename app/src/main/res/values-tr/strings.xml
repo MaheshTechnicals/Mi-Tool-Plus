@@ -6,4 +6,9 @@
     <string name="show_all_languages">Tüm dilleri göster</string>
     <string name="show_fewer_languages">Daha az dil göster</string>
     <string name="settings">Ayarlar</string>
+    <string name="nav_home">Ana Sayfa</string>
+    <string name="nav_unlock">Kilidi Aç</string>
+    <string name="nav_flash">Flash</string>
+    <string name="nav_universal">Genel</string>
+    <string name="nav_settings">Ayarlar</string>
 </resources>

@@ -6,4 +6,9 @@
     <string name="show_all_languages">عرض جميع اللغات</string>
     <string name="show_fewer_languages">عرض عدد أقل من اللغات</string>
     <string name="settings">الإعدادات</string>
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_unlock">فتح القفل</string>
+    <string name="nav_flash">تفليش</string>
+    <string name="nav_universal">عام</string>
+    <string name="nav_settings">الإعدادات</string>
 </resources>

@@ -6,4 +6,9 @@
     <string name="show_all_languages">すべての言語を表示</string>
     <string name="show_fewer_languages">表示数を減らす</string>
     <string name="settings">設定</string>
+    <string name="nav_home">ホーム</string>
+    <string name="nav_unlock">ロック解除</string>
+    <string name="nav_flash">フラッシュ</string>
+    <string name="nav_universal">共通</string>
+    <string name="nav_settings">設定</string>
 </resources>

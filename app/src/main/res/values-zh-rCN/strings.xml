@@ -6,4 +6,9 @@
     <string name="show_all_languages">显示全部语言</string>
     <string name="show_fewer_languages">显示较少语言</string>
     <string name="settings">设置</string>
+    <string name="nav_home">首页</string>
+    <string name="nav_unlock">解锁</string>
+    <string name="nav_flash">刷机</string>
+    <string name="nav_universal">通用</string>
+    <string name="nav_settings">设置</string>
 </resources>

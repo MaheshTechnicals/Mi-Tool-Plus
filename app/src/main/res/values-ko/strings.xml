@@ -6,4 +6,9 @@
     <string name="show_all_languages">모든 언어 표시</string>
     <string name="show_fewer_languages">언어 간략히 보기</string>
     <string name="settings">설정</string>
+    <string name="nav_home">홈</string>
+    <string name="nav_unlock">잠금 해제</string>
+    <string name="nav_flash">플래시</string>
+    <string name="nav_universal">범용</string>
+    <string name="nav_settings">설정</string>
 </resources>

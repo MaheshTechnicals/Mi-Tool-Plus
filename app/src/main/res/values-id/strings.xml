@@ -6,4 +6,9 @@
     <string name="show_all_languages">Tampilkan semua bahasa</string>
     <string name="show_fewer_languages">Tampilkan lebih sedikit bahasa</string>
     <string name="settings">Pengaturan</string>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_unlock">Buka Kunci</string>
+    <string name="nav_flash">Flash</string>
+    <string name="nav_universal">Universal</string>
+    <string name="nav_settings">Pengaturan</string>
 </resources>

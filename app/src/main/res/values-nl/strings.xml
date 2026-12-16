@@ -6,4 +6,9 @@
     <string name="show_all_languages">Alle talen tonen</string>
     <string name="show_fewer_languages">Minder talen tonen</string>
     <string name="settings">Instellingen</string>
+    <string name="nav_home">Start</string>
+    <string name="nav_unlock">Ontgrendelen</string>
+    <string name="nav_flash">Flashen</string>
+    <string name="nav_universal">Universeel</string>
+    <string name="nav_settings">Instellingen</string>
 </resources>

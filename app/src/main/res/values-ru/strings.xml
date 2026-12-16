@@ -6,4 +6,9 @@
     <string name="show_all_languages">Показать все языки</string>
     <string name="show_fewer_languages">Показать меньше языков</string>
     <string name="settings">Настройки</string>
+    <string name="nav_home">Главная</string>
+    <string name="nav_unlock">Разблокировка</string>
+    <string name="nav_flash">Прошивка</string>
+    <string name="nav_universal">Универсальное</string>
+    <string name="nav_settings">Настройки</string>
 </resources>

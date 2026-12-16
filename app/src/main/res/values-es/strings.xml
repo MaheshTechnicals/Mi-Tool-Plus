@@ -6,4 +6,9 @@
     <string name="show_all_languages">Mostrar todos los idiomas</string>
     <string name="show_fewer_languages">Mostrar menos idiomas</string>
     <string name="settings">Configuración</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_unlock">Desbloquear</string>
+    <string name="nav_flash">Flashear</string>
+    <string name="nav_universal">Universal</string>
+    <string name="nav_settings">Ajustes</string>
 </resources>

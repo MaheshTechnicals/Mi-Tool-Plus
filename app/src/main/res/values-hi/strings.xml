@@ -6,4 +6,9 @@
     <string name="show_all_languages">सभी भाषाएँ दिखाएँ</string>
     <string name="show_fewer_languages">कम भाषाएँ दिखाएँ</string>
     <string name="settings">सेटिंग्स</string>
+    <string name="nav_home">होम</string>
+    <string name="nav_unlock">अनलॉक</string>
+    <string name="nav_flash">फ्लैश</string>
+    <string name="nav_universal">यूनिवर्सल</string>
+    <string name="nav_settings">सेटिंग्स</string>
 </resources>
