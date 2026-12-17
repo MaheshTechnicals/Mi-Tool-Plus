@@ -47,9 +47,9 @@ Releases are created by the **Release** workflow (maintainers only).
 1. Bump `versionCode` and `versionName` in `app/build.gradle.kts`.
 2. Add a `## [x.y.z] - YYYY-MM-DD` section to `CHANGELOG.md` (the workflow publishes this text as the release notes).
 3. Merge to the default branch.
-4. Open **Actions → Release → Run workflow**.
+4. Create and push a matching version tag, for example `git tag vX.Y.Z && git push origin vX.Y.Z`. This automatically starts the **Release** workflow. You can still start it manually from **Actions → Release → Run workflow**.
 
-The workflow runs tests and lint, builds signed APKs for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` and `universal`, verifies the signatures, creates the tag `vX.Y.Z` and publishes a GitHub Release with the changelog, auto-generated "What's changed" list, APKs, `SHA256SUMS.txt`.
+The workflow runs tests and lint, builds signed APKs for `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` and `universal`, verifies the signatures, and publishes a GitHub Release with the changelog, auto-generated "What's changed" list, APKs, and `SHA256SUMS.txt`. The pushed tag must match `versionName`; the workflow will not overwrite an existing release.
 
 ### Required repository secrets
 
