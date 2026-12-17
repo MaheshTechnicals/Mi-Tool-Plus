@@ -1,6 +1,6 @@
 name: Release
 
-run-name: Release from ${{ github.ref_name }} (manual)
+run-name: Release from ${{ github.ref_name }}
 
 # Builds signed APKs for every architecture and publishes them as a GitHub Release.
 #
@@ -8,9 +8,13 @@ run-name: Release from ${{ github.ref_name }} (manual)
 #
 # The version comes from app/build.gradle.kts (versionName) and the release notes come from
 # the matching "## [x.y.z]" section of CHANGELOG.md, followed by GitHub's auto-generated
-# "What's changed" list. Run it from the Actions tab: Actions > Release > Run workflow.
+# "What's changed" list. Push a matching vX.Y.Z tag to publish automatically, or run it
+# manually from the Actions tab.
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       prerelease:
@@ -91,7 +95,21 @@ jobs:
             exit 1
           fi
 
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1 || gh release view "$tag" >/dev/null 2>&1; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match app version $tag."
+              exit 1
+            fi
+            tag_commit=$(git rev-list -n 1 "$tag")
+            if [ "$tag_commit" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag $tag does not point to the workflow commit."
+              exit 1
+            fi
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "::error::Release $tag already exists. Releases are immutable: bump versionName/versionCode and add a CHANGELOG entry."
+              exit 1
+            fi
+          elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1 || gh release view "$tag" >/dev/null 2>&1; then
             echo "::error::Release or tag $tag already exists. Releases are immutable: bump versionName/versionCode and add a CHANGELOG entry."
             exit 1
           fi

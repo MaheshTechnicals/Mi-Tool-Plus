@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">Taal</string>
+    <string name="language_subtitle">Kies de app-taal. De interface wordt opnieuw geladen om de wijziging toe te passen.</string>
+    <string name="show_all_languages">Alle talen tonen</string>
+    <string name="show_fewer_languages">Minder talen tonen</string>
+    <string name="settings">Instellingen</string>
+    <string name="nav_home">Start</string>
+    <string name="nav_unlock">Ontgrendelen</string>
+    <string name="nav_flash">Flashen</string>
+    <string name="nav_universal">Universeel</string>
+    <string name="nav_settings">Instellingen</string>
+</resources>

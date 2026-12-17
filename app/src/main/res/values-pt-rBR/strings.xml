@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">Idioma</string>
+    <string name="language_subtitle">Escolha o idioma do app. A interface será reiniciada para aplicar a alteração.</string>
+    <string name="show_all_languages">Mostrar todos os idiomas</string>
+    <string name="show_fewer_languages">Mostrar menos idiomas</string>
+    <string name="settings">Configurações</string>
+    <string name="nav_home">Início</string>
+    <string name="nav_unlock">Desbloquear</string>
+    <string name="nav_flash">Flash</string>
+    <string name="nav_universal">Universal</string>
+    <string name="nav_settings">Configurações</string>
+</resources>

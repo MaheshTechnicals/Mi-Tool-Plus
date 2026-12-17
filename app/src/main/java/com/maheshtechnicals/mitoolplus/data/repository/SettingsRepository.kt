@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.maheshtechnicals.mitoolplus.core.SecretCipher
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
+import com.maheshtechnicals.mitoolplus.core.AppLanguage
 import com.maheshtechnicals.mitoolplus.core.timing.BurstEngine
 import com.maheshtechnicals.mitoolplus.core.timing.TriggerPlanner
 import com.maheshtechnicals.mitoolplus.data.model.DataCenterRegion
@@ -26,6 +27,7 @@ private val Context.mitoolDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class PersistedSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val account: MiAccountSession = MiAccountSession(),
     val communityToken: String = "",
     val deviceId: String = "",
@@ -41,6 +43,7 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
         val ACCOUNT_SIGNED_IN = booleanPreferencesKey("account_signed_in")
         val ACCOUNT_USER_ID = stringPreferencesKey("account_user_id")
         val ACCOUNT_REGION = stringPreferencesKey("account_region")
@@ -70,6 +73,9 @@ class SettingsRepository(private val context: Context) {
         val theme = prefs[Keys.THEME_MODE]?.let { name ->
             runCatching { AppThemeMode.valueOf(name) }.getOrNull()
         } ?: AppThemeMode.DARK
+        val appLanguage = prefs[Keys.APP_LANGUAGE]?.let { code ->
+            AppLanguage.fromCode(code)
+        } ?: AppLanguage.SYSTEM
 
         val region = prefs[Keys.ACCOUNT_REGION]?.let { code ->
             DataCenterRegion.entries.firstOrNull { it.code == code }
@@ -112,6 +118,7 @@ class SettingsRepository(private val context: Context) {
 
         PersistedSettings(
             themeMode = theme,
+            appLanguage = appLanguage,
             account = MiAccountSession(
                 isSignedIn = signedIn && (userId.isNotBlank() || token.isNotBlank() || passToken.isNotBlank()),
                 userId = userId,
@@ -160,6 +167,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.mitoolDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAppLanguage(language: AppLanguage) {
+        context.mitoolDataStore.edit { it[Keys.APP_LANGUAGE] = language.code }
     }
 
     suspend fun saveAccountSession(

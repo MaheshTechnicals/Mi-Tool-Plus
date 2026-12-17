@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">Bahasa</string>
+    <string name="language_subtitle">Pilih bahasa aplikasi. Antarmuka akan dimuat ulang untuk menerapkan perubahan.</string>
+    <string name="show_all_languages">Tampilkan semua bahasa</string>
+    <string name="show_fewer_languages">Tampilkan lebih sedikit bahasa</string>
+    <string name="settings">Pengaturan</string>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_unlock">Buka Kunci</string>
+    <string name="nav_flash">Flash</string>
+    <string name="nav_universal">Universal</string>
+    <string name="nav_settings">Pengaturan</string>
+</resources>

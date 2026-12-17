@@ -25,10 +25,17 @@ import com.maheshtechnicals.mitoolplus.ui.screens.AndroidFlashingSplashScreen
 import com.maheshtechnicals.mitoolplus.ui.theme.MiToolTheme
 import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import com.maheshtechnicals.mitoolplus.viewmodel.MiToolViewModel
+import com.maheshtechnicals.mitoolplus.core.AppLocaleManager
+import androidx.compose.runtime.LaunchedEffect
+import android.content.Context
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MiToolViewModel by viewModels()
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleManager.attachBaseContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,6 +43,12 @@ class MainActivity : ComponentActivity() {
         UsbHub.attachActivity(this)
         setContent {
             val themeMode by viewModel.themeMode.collectAsState()
+            val appLanguage by viewModel.appLanguage.collectAsState()
+            LaunchedEffect(appLanguage) {
+                if (AppLocaleManager.shouldRecreate(applicationContext, appLanguage)) {
+                    recreate()
+                }
+            }
             val usbBusy by UsbHub.isBusy.collectAsState()
             DisposableEffect(usbBusy) {
                 if (usbBusy) {

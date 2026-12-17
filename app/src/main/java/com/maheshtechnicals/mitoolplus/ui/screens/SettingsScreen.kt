@@ -33,12 +33,16 @@ import com.maheshtechnicals.mitoolplus.ui.components.SectionHeader
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
 import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
+import com.maheshtechnicals.mitoolplus.core.AppLanguage
+import androidx.compose.ui.res.stringResource
 
 @Composable
 fun SettingsScreen(
     themeMode: AppThemeMode,
+    appLanguage: AppLanguage,
     account: MiAccountSession,
     onThemeChange: (AppThemeMode) -> Unit,
+    onLanguageChange: (AppLanguage) -> Unit,
     onRegionChange: (DataCenterRegion) -> Unit,
     onOpenWebLogin: () -> Unit,
     onSignOut: () -> Unit
@@ -54,9 +58,60 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         SectionHeader(
-            title = "Settings",
+            title = stringResource(R.string.settings),
             subtitle = "Appearance, server region & Xiaomi account session"
         )
+
+        // Language Card
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(stringResource(R.string.language), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(R.string.language_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                var expandedLanguages by remember { mutableStateOf(false) }
+                val primaryLanguages = listOf(
+                    AppLanguage.SYSTEM,
+                    AppLanguage.ENGLISH,
+                    AppLanguage.VIETNAMESE,
+                    AppLanguage.CHINESE,
+                    AppLanguage.SPANISH,
+                    AppLanguage.FRENCH,
+                    AppLanguage.HINDI,
+                    AppLanguage.ARABIC
+                )
+                val languages = if (expandedLanguages) AppLanguage.entries else primaryLanguages
+                languages.chunked(3).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        row.forEach { language ->
+                            FilterChip(
+                                selected = appLanguage == language,
+                                onClick = { onLanguageChange(language) },
+                                label = { Text(language.nativeName) }
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = { expandedLanguages = !expandedLanguages }) {
+                    Text(
+                        if (expandedLanguages) stringResource(R.string.show_fewer_languages)
+                        else stringResource(R.string.show_all_languages)
+                    )
+                }
+            }
+        }
 
         // Xiaomi Account Card
         Surface(

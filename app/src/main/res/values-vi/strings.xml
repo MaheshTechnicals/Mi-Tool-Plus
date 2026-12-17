@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Mi Tool Plus</string>
+    <string name="language">Ngôn ngữ</string>
+    <string name="language_subtitle">Chọn ngôn ngữ ứng dụng. Giao diện sẽ khởi động lại để áp dụng thay đổi.</string>
+    <string name="show_all_languages">Hiện tất cả ngôn ngữ</string>
+    <string name="show_fewer_languages">Hiện ít ngôn ngữ hơn</string>
+    <string name="settings">Cài đặt</string>
+    <string name="nav_home">Trang chủ</string>
+    <string name="nav_unlock">Mở khóa</string>
+    <string name="nav_flash">Nạp ROM</string>
+    <string name="nav_universal">Universal</string>
+    <string name="nav_settings">Cài đặt</string>
+</resources>

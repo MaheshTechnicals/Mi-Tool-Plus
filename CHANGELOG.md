@@ -9,6 +9,7 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 
 ### Added
 
+- Release workflow automatically builds, verifies, and publishes signed APKs when a matching `vX.Y.Z` tag is pushed.
 - **Universal Flasher:** open 7z, TAR, TAR.GZ/TGZ, TAR.XZ/TXZ, TAR.BZ2/TBZ2, TAR.ZST/TZST, and single-stream GZIP, XZ, BZIP2 and Zstandard packages, including nested ROM archives.
 - **Flash plans:** View Steps shows the exact order, target and phase. Destructive operations require review and confirmation. The extracted image list supports per-partition Skip, and unfamiliar attached images prompt for a target.
 - **Scripts:** expanded Windows batch and shell loops, variable wrappers, vendor logical-partition names, and explicit create, delete and resize commands. Packages with their own slot and wipe handling can use the provided script or built-in wizard.
@@ -21,6 +22,7 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 
 ### Fixed
 
+- Updated the legacy Android CI workflow to use JDK 17, required by Gradle 9.
 - **Universal Flasher:** Recovery after flash selects and sends the recovery reboot. Failed steps stop the flash and show the device error. Failure details can prompt a switch to FastbootD. Delayed loaded partition count logging until asynchronous plan verification completes.
 - **USB & reconnect safety:** serialized Fastboot verification, suppressed duplicate permission requests, made USB cooldown maps thread-safe, ensured cancelled USB probes close open handles, and verified device serial continuity across Bootloader/FastbootD/ADB reconnects.
 - **FastbootD & raw chunking:** ROM plans default to resizing the exact logical partition and slot immediately before flashing. Sparse images use their expanded size, and raw images use their exact file length (with bounded streaming fallback when provider metadata size is unavailable and preflight verification against `max-download-size` chunk padding). View Steps and confirmation show the resize. Image-only resizes use the confirmation button, while other destructive actions also require the acknowledgement checkbox.
