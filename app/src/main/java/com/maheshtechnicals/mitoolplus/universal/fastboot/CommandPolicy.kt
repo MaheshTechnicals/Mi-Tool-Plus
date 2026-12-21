@@ -8,8 +8,17 @@ package com.maheshtechnicals.mitoolplus.universal.fastboot
 object CommandPolicy {
     /** Partitions whose overwrite can brick a phone or erase the user's data. */
     val CRITICAL_PARTITIONS = setOf(
-        "xbl", "xbl_config", "abl", "sbl1", "tz", "rpm", "preloader", "preloader1", "preloader_raw", "tee", "lk", "hyp", "devcfg",
-        "super", "super_empty", "userdata", "metadata", "persist", "modem", "bootloader"
+        // boot chain
+        "xbl", "xbl_config", "xbl_ramdump", "abl", "sbl1", "tz", "rpm", "preloader", "preloader1", "preloader_raw", "tee", "lk", "hyp",
+        "devcfg", "aop", "uefi", "uefisecapp", "imagefv", "qupfw", "multiimgoem", "cmnlib", "cmnlib64", "keymaster", "keystore",
+        "storsec", "apdp", "msadp", "bootloader", "dsp", "bluetooth", "cpucp", "shrm", "featenabler",
+        // radio / identity data that cannot be restored from a ROM (IMEI, calibration, Wi-Fi/BT addresses)
+        "efs", "modemst1", "modemst2", "fsg", "fsc", "nvram", "nvdata", "nvcfg", "protect1", "protect2", "persist", "modem",
+        "devinfo", "proinfo", "seccfg", "frp", "misc", "persistent",
+        // verified boot: a wrong vbmeta is a bootloop
+        "vbmeta", "vbmeta_system", "vbmeta_vendor", "vbmeta_system_ext",
+        // layout and user data
+        "super", "super_empty", "userdata", "metadata"
     )
 
     private val DATA_TARGETS = setOf("userdata", "metadata", "data", "cache", "super")
@@ -32,10 +41,39 @@ object CommandPolicy {
         return tokens.drop(index).joinToString(" ")
     }
 
-    fun stripSlot(p: String) = p.removeSuffix("_a").removeSuffix("_b")
+    /** Drops `_a`, `_b` and Xiaomi's `_ab` (both slots) so `xbl_ab` is judged like `xbl`. */
+    fun stripSlot(p: String) = p.removeSuffix("_ab").removeSuffix("_a").removeSuffix("_b")
+
+    /** The partition a `flash` command writes: skips the `raw` of `flash:raw` and leading flags. */
+    internal fun flashTarget(tokens: List<String>): String =
+        tokens.drop(1).firstOrNull { it != "raw" && !it.startsWith("-") }.orEmpty()
+
+    private val ADB_DANGER = Regex(
+        """(^|[\s;&|`(])(rm|dd|mkfs(\.\w+)?|mke2fs|make_f2fs|wipe|format|resize2fs|fsck\.\w+|toybox\s+rm|busybox\s+rm|""" +
+            """setenforce|su|reboot\s+(edl|emergency|download)|recovery\s+--(wipe|factory)[a-z_]*|pm\s+(clear|uninstall|disable)|""" +
+            """sm\s+(partition|format)|vdc\s+\w*(format|wipe)|cmd\s+\w+\s+wipe)(\s|$)|>\s*/dev/(block|mmcblk|sd)"""
+    )
+
+    /** `adb ...` typed in the terminal: shell commands that delete, overwrite or reset need the same confirmation. */
+    internal fun isDestructiveAdb(raw: String): Boolean {
+        val c = raw.trim().lowercase().removePrefix("adb").trim()
+        val withoutSerial = if (c.startsWith("-s ")) c.drop(3).substringAfter(' ', "") else c
+        val sub = withoutSerial.substringBefore(' ')
+        val rest = withoutSerial.substringAfter(' ', "")
+        return when (sub) {
+            "shell", "exec-out" -> ADB_DANGER.containsMatchIn(rest)
+            "reboot" -> rest.trim() in setOf("edl", "emergency", "download")
+            "root", "remount", "disable-verity", "enable-verity", "uninstall", "unroot" -> true
+            "sideload" -> false
+            else -> false
+        }
+    }
 
     /** True when the command can erase data, change the partition layout, write a critical partition or (un)lock. */
     fun isDestructive(raw: String): Boolean {
+        if (raw.trim().startsWith("adb ", ignoreCase = true) || raw.trim().equals("adb", ignoreCase = true)) {
+            return isDestructiveAdb(raw)
+        }
         val c = normalize(raw)
         if (c.isEmpty()) return false
         val t = c.split(' ')
@@ -48,8 +86,8 @@ object CommandPolicy {
             head == "delete-logical-partition" || head == "resize-logical-partition" || head == "create-logical-partition" -> true
             head == "snapshot-update" -> true
             head == "flashing" && (arg.startsWith("lock") || arg.startsWith("unlock")) -> true
-            head == "oem" && (arg.contains("lock") || arg == "wipe" || arg == "format" || arg == "erase") -> true
-            head == "flash" -> stripSlot(arg) in CRITICAL_PARTITIONS
+            head == "oem" && (arg.contains("lock") || arg.contains("edl") || arg == "wipe" || arg == "format" || arg == "erase") -> true
+            head == "flash" -> stripSlot(flashTarget(t)) in CRITICAL_PARTITIONS
             head in setOf("reboot-edl", "reboot-emergency") || (head == "reboot" && arg in setOf("edl", "emergency")) -> true
             else -> false
         }
@@ -58,6 +96,7 @@ object CommandPolicy {
     fun touchesUserData(raw: String): Boolean {
         val c = normalize(raw); val t = c.split(' ')
         return c == "-w" || c == "--wipe" || c == "wipe" ||
-            ((t[0] == "erase" || t[0] == "format" || t[0] == "flash") && stripSlot(t.getOrNull(1).orEmpty()) in DATA_TARGETS)
+            ((t[0] == "erase" || t[0] == "format" || t[0] == "flash") &&
+                stripSlot(if (t[0] == "flash") flashTarget(t) else t.getOrNull(1).orEmpty()) in DATA_TARGETS)
     }
 }

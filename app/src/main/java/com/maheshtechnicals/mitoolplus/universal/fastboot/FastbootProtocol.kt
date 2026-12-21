@@ -9,7 +9,11 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -44,18 +48,17 @@ class FastbootUsbDevice(
         }
     }
 
-    private val mutex = Mutex()
+    private val wire = FastbootWire(AndroidBulkLink(connection, inEndpoint, outEndpoint))
+    private val mutex get() = wire.mutex
+    private var connected: Boolean
+        get() = wire.connected
+        set(value) { wire.connected = value }
+    private val activeBulkChunkSize: Int get() = wire.activeBulkChunkSize
+    private val lastUsbFailureDetail: String get() = wire.lastUsbFailureDetail
 
-    @Volatile
-    private var connected: Boolean = true
-
-    @Volatile
-    private var activeBulkChunkSize: Int = FastbootConstants.BULK_CHUNK_SIZE
-
-    @Volatile
-    private var lastUsbFailureDetail: String = ""
-
-    private var outScratchBuffer: ByteArray? = null
+    private fun sendCommandPacket(cmdBytes: ByteArray, timeoutMs: Int): Int = wire.sendCommandPacket(cmdBytes, timeoutMs)
+    private fun writeBulkBuffer(buffer: ByteArray, startOffset: Int, length: Int): Boolean = wire.writeBulkBuffer(buffer, startOffset, length)
+    private fun readFullyUpTo(stream: InputStream, dest: ByteArray, offset: Int, maxBytes: Int): Int = wire.readFullyUpTo(stream, dest, offset, maxBytes)
 
     override val isConnected: Boolean
         get() = connected
@@ -80,179 +83,15 @@ class FastbootUsbDevice(
             }
         }
 
-    /**
-     * Performs a 4-arg zero-offset `bulkTransfer` (copying into an internal scratch buffer only
-     * when `offset > 0`), avoiding 5-arg JNI offset bugs across custom ROMs and kernels.
-     */
-    private fun transferBulkOut(bytes: ByteArray, offset: Int, length: Int, timeoutMs: Int): Int {
-        if (offset == 0) {
-            return connection.bulkTransfer(outEndpoint, bytes, length, timeoutMs)
-        }
-        var scratch = outScratchBuffer
-        if (scratch == null || scratch.size < length) {
-            scratch = ByteArray(maxOf(length, FastbootConstants.BULK_CHUNK_SIZE))
-            outScratchBuffer = scratch
-        }
-        System.arraycopy(bytes, offset, scratch, 0, length)
-        return connection.bulkTransfer(outEndpoint, scratch, length, timeoutMs)
-    }
-
-    /**
-     * Writes a short control/command packet cleanly with one settle retry. Never calls raw
-     * `CLEAR_FEATURE(ENDPOINT_HALT)` via `controlTransfer`, which resets device DATA0 without
-     * resetting Linux xHCI host toggle (`USBDEVFS_CLEAR_HALT`) and corrupts the USB pipe.
-     */
-    private fun sendCommandPacket(cmdBytes: ByteArray, timeoutMs: Int): Int {
-        var sent = transferBulkOut(cmdBytes, 0, cmdBytes.size, timeoutMs)
-        if (sent < 0 && connected) {
-            try {
-                Thread.sleep(15)
-            } catch (_: InterruptedException) {}
-            sent = transferBulkOut(cmdBytes, 0, cmdBytes.size, timeoutMs)
-        }
-        if (sent < 0) {
-            lastUsbFailureDetail = "cmd bulkTransfer=$sent (len=${cmdBytes.size})"
-        }
-        return sent
-    }
-
-    /**
-     * Reads up to [maxBytes] into [dest] starting at [offset], looping over short InputStream reads
-     * so every USB packet transfer is packed up to full block alignment (preventing premature short packets).
-     */
-    private fun readFullyUpTo(stream: InputStream, dest: ByteArray, offset: Int, maxBytes: Int): Int {
-        var total = 0
-        while (total < maxBytes) {
-            val r = stream.read(dest, offset + total, maxBytes - total)
-            if (r <= 0) break
-            total += r
-        }
-        return total
-    }
-
-    /**
-     * Transmits [length] bytes from [buffer] starting at [startOffset] over [outEndpoint]
-     * using adaptive chunks (starting at AOSP 16 KB `MAX_USBFS_BUFFER_SIZE`) with automatic
-     * chunk downgrade + short settle retry on OTG write failures.
-     */
-    private fun writeBulkBuffer(buffer: ByteArray, startOffset: Int, length: Int): Boolean {
-        var pos = 0
-        var retries = 0
-        while (pos < length && connected) {
-            val chunkLen = minOf(activeBulkChunkSize, length - pos)
-            val written = transferBulkOut(
-                buffer,
-                startOffset + pos,
-                chunkLen,
-                FastbootConstants.BULK_WRITE_TIMEOUT_MS
-            )
-            if (written > 0) {
-                pos += written
-                retries = 0
-                continue
-            }
-
-            val nextChunk = nextFallbackChunkSize(activeBulkChunkSize, outEndpoint.maxPacketSize)
-            if (nextChunk != null) {
-                activeBulkChunkSize = nextChunk
-                try {
-                    Thread.sleep(15)
-                } catch (_: InterruptedException) {}
-                continue
-            }
-
-            if (retries < 1) {
-                retries++
-                try {
-                    Thread.sleep(40)
-                } catch (_: InterruptedException) {}
-                continue
-            }
-
-            lastUsbFailureDetail = "bulkTransfer=$written at $pos/$length (chunk=$activeBulkChunkSize, maxPkt=${outEndpoint.maxPacketSize})"
-            return false
-        }
-        return pos == length
-    }
-
     override suspend fun sendCommand(
         command: String,
         timeoutMs: Int,
         infoCallback: (String) -> Unit
     ): FastbootResponse = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (!connected) return@withContext FastbootResponse(ResponseType.ERROR, "Device not connected")
-
-            val cmdBytes = command.toByteArray(StandardCharsets.US_ASCII)
-            val sent = sendCommandPacket(cmdBytes, timeoutMs)
-            if (sent < 0) {
-                return@withContext FastbootResponse(
-                    ResponseType.ERROR,
-                    "USB write failed ($sent) for $command"
-                )
-            }
-
-            readResponse(timeoutMs, infoCallback)
+            val ctx = currentCoroutineContext()
+            wire.sendCommandLocked(command, timeoutMs, { !ctx.isActive }, infoCallback)
         }
-    }
-
-    private fun readResponse(
-        timeoutMs: Int,
-        infoCallback: (String) -> Unit
-    ): FastbootResponse {
-        val buffer = ByteArray(maxOf(inEndpoint.maxPacketSize, 512))
-        while (connected) {
-            val bytesRead = connection.bulkTransfer(inEndpoint, buffer, buffer.size, timeoutMs)
-            if (bytesRead < 0) {
-                return FastbootResponse(
-                    ResponseType.TIMEOUT,
-                    "USB read timeout (${timeoutMs}ms, code=$bytesRead)"
-                )
-            }
-            if (bytesRead == 0) {
-                continue // Zero-length packet or ping, read next
-            }
-
-            val prefix = String(buffer, 0, minOf(4, bytesRead), StandardCharsets.US_ASCII)
-            val payload = if (bytesRead > 4) {
-                String(buffer, 4, bytesRead - 4, StandardCharsets.UTF_8).trim()
-            } else ""
-
-            when (prefix) {
-                FastbootConstants.RESPONSE_INFO -> {
-                    infoCallback(payload)
-                    // Continue reading remaining response
-                }
-                FastbootConstants.RESPONSE_OKAY -> {
-                    return FastbootResponse(ResponseType.OKAY, payload)
-                }
-                FastbootConstants.RESPONSE_FAIL -> {
-                    return FastbootResponse(ResponseType.FAIL, payload)
-                }
-                FastbootConstants.RESPONSE_DATA -> {
-                    val hexSize = payload.take(8)
-                    val size = hexSize.toLongOrNull(16) ?: 0L
-                    return FastbootResponse(ResponseType.DATA, payload, size)
-                }
-                FastbootConstants.RESPONSE_TEXT -> {
-                    infoCallback(payload)
-                }
-                else -> {
-                    val raw = String(buffer, 0, bytesRead, StandardCharsets.UTF_8).trim()
-                    if (raw.startsWith(FastbootConstants.RESPONSE_OKAY)) {
-                        return FastbootResponse(ResponseType.OKAY, raw.removePrefix("OKAY").trim())
-                    } else if (raw.startsWith(FastbootConstants.RESPONSE_FAIL)) {
-                        return FastbootResponse(ResponseType.FAIL, raw.removePrefix("FAIL").trim())
-                    } else if (raw.startsWith(FastbootConstants.RESPONSE_DATA)) {
-                        val hexSize = raw.removePrefix("DATA").take(8)
-                        val size = hexSize.toLongOrNull(16) ?: 0L
-                        return FastbootResponse(ResponseType.DATA, hexSize, size)
-                    }
-                    return FastbootResponse(ResponseType.TEXT, raw)
-                }
-            }
-        }
-        return FastbootResponse(ResponseType.ERROR, "Device disconnected during read")
     }
 
     override suspend fun downloadData(
@@ -260,62 +99,7 @@ class FastbootUsbDevice(
         totalBytes: Long,
         progressCallback: (bytesSent: Long, totalBytes: Long) -> Unit
     ): FastbootResponse = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            if (!connected) return@withContext FastbootResponse(ResponseType.ERROR, "Device not connected")
-
-            val hexSize = String.format("%08x", totalBytes)
-            val downloadCmd = "${FastbootConstants.CMD_DOWNLOAD}$hexSize"
-            val cmdBytes = downloadCmd.toByteArray(StandardCharsets.US_ASCII)
-            val sent = sendCommandPacket(cmdBytes, FastbootConstants.DEFAULT_TIMEOUT_MS)
-            if (sent < 0) {
-                return@withContext FastbootResponse(ResponseType.ERROR, "USB download command failed ($sent)")
-            }
-
-            val response = readResponse(FastbootConstants.DEFAULT_TIMEOUT_MS) {}
-            if (response.type != ResponseType.DATA) {
-                return@withContext response
-            }
-
-            val bufferedStream = if (stream is BufferedInputStream) stream else BufferedInputStream(stream, FastbootConstants.STREAM_BUFFER_SIZE)
-            val buffer = ByteArray(FastbootConstants.BULK_CHUNK_SIZE)
-            var bytesUploaded = 0L
-            var lastProgressEmitMs = 0L
-
-            try {
-                while (bytesUploaded < totalBytes && connected) {
-                    val toRead = minOf(activeBulkChunkSize.toLong(), buffer.size.toLong(), totalBytes - bytesUploaded).toInt()
-                    val readNow = readFullyUpTo(bufferedStream, buffer, 0, toRead)
-                    if (readNow <= 0) break
-
-                    if (!writeBulkBuffer(buffer, 0, readNow)) {
-                        val detail = lastUsbFailureDetail.ifBlank { "transfer interrupted" }
-                        return@withContext FastbootResponse(
-                            ResponseType.ERROR,
-                            "USB write failed at $bytesUploaded/$totalBytes ($detail)"
-                        )
-                    }
-                    bytesUploaded += readNow
-
-                    val now = System.currentTimeMillis()
-                    if (now - lastProgressEmitMs >= 100L || bytesUploaded >= totalBytes) {
-                        lastProgressEmitMs = now
-                        progressCallback(bytesUploaded, totalBytes)
-                    }
-                }
-            } catch (e: Exception) {
-                return@withContext FastbootResponse(ResponseType.ERROR, "Exception during download: ${e.message}")
-            }
-
-            if (bytesUploaded < totalBytes) {
-                return@withContext FastbootResponse(
-                    ResponseType.ERROR,
-                    "File stream ended prematurely: sent $bytesUploaded of $totalBytes bytes"
-                )
-            }
-
-            // Wait for final response acknowledging the download
-            readResponse(FastbootConstants.DOWNLOAD_TIMEOUT_MS) {}
-        }
+        mutex.withLock { wire.downloadLocked(stream, totalBytes, progressCallback) }
     }
 
     override suspend fun flashPartition(
@@ -325,13 +109,15 @@ class FastbootUsbDevice(
         progressCallback: (bytesSent: Long, totalBytes: Long) -> Unit,
         infoCallback: (String) -> Unit
     ): FastbootResponse = withContext(Dispatchers.IO) {
-        val downloadResp = downloadData(stream, totalBytes, progressCallback)
-        if (!downloadResp.isSuccess) {
-            return@withContext downloadResp
+        // One lock for download + flash: nothing else may touch the device's download buffer in between (audit A10).
+        mutex.withLock {
+            val downloadResp = wire.downloadLocked(stream, totalBytes, progressCallback)
+            if (!downloadResp.isSuccess) {
+                return@withLock downloadResp
+            }
+            val ctx = currentCoroutineContext()
+            wire.sendCommandLocked("${FastbootConstants.CMD_FLASH}$partition", FastbootConstants.FLASH_TIMEOUT_MS, { !ctx.isActive }, infoCallback)
         }
-
-        val flashCmd = "${FastbootConstants.CMD_FLASH}$partition"
-        sendCommand(flashCmd, FastbootConstants.FLASH_TIMEOUT_MS, infoCallback)
     }
 
     override suspend fun flashPartitionChunked(
@@ -443,26 +229,22 @@ class FastbootUsbDevice(
                 val firstDataRead = if (firstDataToRead > 0) readFullyUpTo(bufferedStream, buffer, headerLen, firstDataToRead) else 0
                 val initialSendSize = headerLen + maxOf(0, firstDataRead)
 
+                val ctx = currentCoroutineContext()
+                val cancelled = { !ctx.isActive }
                 mutex.withLock {
                     if (!connected) {
                         return@withLock FastbootResponse(ResponseType.ERROR, "Device disconnected")
                     }
 
-                    // 1. Send download command for this chunk
-                    val hexSize = String.format("%08x", chunkTotalWireBytes)
-                    val cmdBytes = "${FastbootConstants.CMD_DOWNLOAD}$hexSize".toByteArray(StandardCharsets.US_ASCII)
-                    val sent = sendCommandPacket(cmdBytes, FastbootConstants.DEFAULT_TIMEOUT_MS)
-                    if (sent < 0) {
-                        return@withLock FastbootResponse(ResponseType.ERROR, "USB download command failed ($sent) for chunk ${sliceIndex + 1}")
-                    }
-
-                    val dlResp = readResponse(FastbootConstants.DEFAULT_TIMEOUT_MS) {}
+                    // 1. download:<size> for this chunk; the device must answer DATA for exactly that size
+                    val dlResp = wire.startDownloadLocked(chunkTotalWireBytes, cancelled)
                     if (dlResp.type != ResponseType.DATA) {
                         return@withLock dlResp
                     }
 
                     // 2. Upload coalesced initial buffer (header + first data)
                     if (!writeBulkBuffer(buffer, 0, initialSendSize)) {
+                        wire.abandonDataPhase()
                         val detail = lastUsbFailureDetail.ifBlank { "transfer interrupted" }
                         return@withLock FastbootResponse(ResponseType.ERROR, "Failed writing initial sparse block of chunk ${sliceIndex + 1} ($detail)")
                     }
@@ -478,11 +260,13 @@ class FastbootUsbDevice(
 
                     // 3. Upload remainder of slice data
                     while (bytesUploadedThisSlice < sliceDataBytes && connected) {
+                        ctx.ensureActive()
                         val toRead = minOf(buffer.size.toLong(), sliceDataBytes - bytesUploadedThisSlice).toInt()
                         val r = readFullyUpTo(bufferedStream, buffer, 0, toRead)
                         if (r <= 0) break
 
                         if (!writeBulkBuffer(buffer, 0, r)) {
+                            wire.abandonDataPhase()
                             return@withLock FastbootResponse(ResponseType.ERROR, "Failed streaming chunk ${sliceIndex + 1} to USB")
                         }
                         bytesUploadedThisSlice += r
@@ -498,6 +282,7 @@ class FastbootUsbDevice(
                     // A short read means the source ended early. Padding that gap with zeros would flash a
                     // truncated image as if it were complete (audit U02): only the alignment tail may be padded.
                     if (bytesUploadedThisSlice != sliceDataBytes) {
+                        wire.abandonDataPhase()
                         return@withLock FastbootResponse(ResponseType.ERROR,
                             "Source ended early in chunk ${sliceIndex + 1}: read $bytesUploadedThisSlice of $sliceDataBytes bytes - nothing was committed")
                     }
@@ -507,6 +292,7 @@ class FastbootUsbDevice(
                         while (bytesUploadedThisSlice < chunkAlignedDataBytes && connected) {
                             val toPad = minOf(zeroPad.size.toLong(), chunkAlignedDataBytes - bytesUploadedThisSlice).toInt()
                             if (!writeBulkBuffer(zeroPad, 0, toPad)) {
+                                wire.abandonDataPhase()
                                 return@withLock FastbootResponse(ResponseType.ERROR, "Failed streaming chunk padding ${sliceIndex + 1} to USB")
                             }
                             bytesUploadedThisSlice += toPad
@@ -514,13 +300,23 @@ class FastbootUsbDevice(
                     }
 
                     if (bytesUploadedThisSlice != chunkAlignedDataBytes) {
+                        wire.abandonDataPhase()
                         return@withLock FastbootResponse(ResponseType.ERROR, "Incomplete sparse slice ${sliceIndex + 1}")
                     }
 
-                    // 4. Acknowledge download
-                    readResponse(FastbootConstants.DOWNLOAD_TIMEOUT_MS) {}
+                    // 4. Acknowledge download, then flash it under the SAME lock: nothing may change the device's
+                    //    download buffer between the two commands (audit A10).
+                    val ack = wire.finishDownloadLocked(cancelled)
+                    if (!ack.isSuccess) {
+                        return@withLock ack
+                    }
+                    wire.sendCommandLocked("${FastbootConstants.CMD_FLASH}$partition", FastbootConstants.FLASH_TIMEOUT_MS, cancelled, infoCallback)
                 }
+            } catch (e: CancellationException) {
+                wire.abandonDataPhase()
+                throw e
             } catch (e: Exception) {
+                wire.abandonDataPhase()
                 FastbootResponse(ResponseType.ERROR, "Chunk ${sliceIndex + 1} error: ${e.message}")
             } finally {
                 try { inStream.close() } catch (_: Exception) {}
@@ -528,12 +324,6 @@ class FastbootUsbDevice(
 
             if (!dlAckResp.isSuccess) {
                 return@withContext dlAckResp
-            }
-
-            // 5. Flash chunk to partition
-            val flashResp = sendCommand("${FastbootConstants.CMD_FLASH}$partition", FastbootConstants.FLASH_TIMEOUT_MS, infoCallback)
-            if (!flashResp.isSuccess) {
-                return@withContext flashResp
             }
         }
 
@@ -626,22 +416,15 @@ class FastbootUsbDevice(
             val dlAckResp: FastbootResponse = try {
                 val bufferedStream = if (inStream is BufferedInputStream) inStream else BufferedInputStream(inStream, FastbootConstants.STREAM_BUFFER_SIZE)
 
+                val ctx = currentCoroutineContext()
+                val cancelled = { !ctx.isActive }
                 mutex.withLock {
                     if (!connected) {
                         return@withLock FastbootResponse(ResponseType.ERROR, "Device disconnected")
                     }
 
-                    // 1. Send download command for this slice
-                    val hexSize = String.format("%08x", slice.wireBytes)
-                    val cmdBytes = "${FastbootConstants.CMD_DOWNLOAD}$hexSize".toByteArray(StandardCharsets.US_ASCII)
-                    val sent = sendCommandPacket(cmdBytes, FastbootConstants.DEFAULT_TIMEOUT_MS)
-                    if (sent < 0) {
-                        val err = "USB download command failed ($sent) for chunk ${slice.sliceIndex + 1}"
-                        UniLogger.logError(err)
-                        return@withLock FastbootResponse(ResponseType.ERROR, err)
-                    }
-
-                    val dlResp = readResponse(FastbootConstants.DEFAULT_TIMEOUT_MS) {}
+                    // 1. download:<size> for this slice; the device must answer DATA for exactly that size
+                    val dlResp = wire.startDownloadLocked(slice.wireBytes, cancelled)
                     UniLogger.log("Slice ${slice.sliceIndex + 1} download response: [${dlResp.type}] ${dlResp.payload}")
                     if (dlResp.type != ResponseType.DATA) {
                         return@withLock dlResp
@@ -661,6 +444,7 @@ class FastbootUsbDevice(
                             }
                         },
                         writeBlock = { buf, off, len ->
+                            ctx.ensureActive()
                             writeBulkBuffer(buf, off, len)
                         }
                     )
@@ -716,12 +500,22 @@ class FastbootUsbDevice(
 
                     UniLogger.log("Slice ${slice.sliceIndex + 1} stream complete. Uploaded $sliceBytesSent wire bytes. Awaiting fastboot ack...")
 
-                    // 4. Acknowledge download
-                    val ackResp = readResponse(FastbootConstants.DOWNLOAD_TIMEOUT_MS) {}
+                    // 4. Acknowledge download, then flash it under the SAME lock (audit A10)
+                    val ackResp = wire.finishDownloadLocked(cancelled)
                     UniLogger.log("Slice ${slice.sliceIndex + 1} ack: [${ackResp.type}] ${ackResp.payload}")
-                    ackResp
+                    if (!ackResp.isSuccess) {
+                        return@withLock ackResp
+                    }
+                    UniLogger.log("CMD >> ${FastbootConstants.CMD_FLASH}$partition")
+                    val flashResp = wire.sendCommandLocked("${FastbootConstants.CMD_FLASH}$partition", FastbootConstants.FLASH_TIMEOUT_MS, cancelled, infoCallback)
+                    UniLogger.log("CMD << [${flashResp.type}] ${flashResp.payload}")
+                    flashResp
                 }
+            } catch (e: CancellationException) {
+                wire.abandonDataPhase()
+                throw e
             } catch (e: Exception) {
+                wire.abandonDataPhase()
                 val detail = lastUsbFailureDetail.ifBlank { e.message ?: "unknown" }
                 val errMsg = "Chunk ${slice.sliceIndex + 1} error: $detail"
                 UniLogger.logError(errMsg, e)
@@ -732,14 +526,6 @@ class FastbootUsbDevice(
 
             if (!dlAckResp.isSuccess) {
                 return@withContext dlAckResp
-            }
-
-            // 5. Flash chunk to partition
-            UniLogger.log("CMD >> ${FastbootConstants.CMD_FLASH}$partition")
-            val flashResp = sendCommand("${FastbootConstants.CMD_FLASH}$partition", FastbootConstants.FLASH_TIMEOUT_MS, infoCallback)
-            UniLogger.log("CMD << [${flashResp.type}] ${flashResp.payload}")
-            if (!flashResp.isSuccess) {
-                return@withContext flashResp
             }
         }
 
@@ -802,7 +588,8 @@ class FastbootUsbDevice(
                 serialNumber = serialNumber,
                 isVerifiedFastboot = false
             )
-            cachedDeviceInfo = unverified
+            // A slow refresh of an already verified device must not turn it into "disconnected" (audit A9).
+            if (cachedDeviceInfo?.isVerifiedFastboot != true) cachedDeviceInfo = unverified
             return@withContext unverified
         }
 
@@ -836,10 +623,26 @@ class FastbootUsbDevice(
     }
 
     override fun close() {
-        connected = false
-        try {
-            connection.releaseInterface(usbInterface)
-            connection.close()
-        } catch (_: Exception) {}
+        if (!wire.connected && closed) return
+        wire.connected = false
+        // Reads and writes are sliced (<= 0.5 s / one chunk), so the owner of the lock leaves quickly once `connected`
+        // is false. Release the native handle only after it has, never underneath a running bulkTransfer (audit A6).
+        Thread({
+            var waited = 0
+            while (!wire.mutex.tryLock() && waited < 3000) {
+                try { Thread.sleep(25) } catch (_: InterruptedException) { break }
+                waited += 25
+            }
+            try {
+                connection.releaseInterface(usbInterface)
+                connection.close()
+            } catch (_: Exception) {
+            } finally {
+                closed = true
+                if (wire.mutex.isLocked) try { wire.mutex.unlock() } catch (_: IllegalStateException) {}
+            }
+        }, "fastboot-close").apply { isDaemon = true }.start()
     }
+
+    @Volatile private var closed = false
 }

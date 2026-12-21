@@ -7,7 +7,6 @@ package com.maheshtechnicals.mitoolplus.universal.util
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.Environment
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -16,6 +15,8 @@ import java.io.File
 import java.io.FileWriter
 import java.io.PrintWriter
 import java.text.SimpleDateFormat
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -23,10 +24,14 @@ object UniLogger {
     private const val TAG = "UniLogger"
     private const val MAX_MEMORY_LINES = 10000
 
-    private val logBuffer = mutableListOf<String>()
+    private const val MAX_LOG_FILE_BYTES = 2L * 1024 * 1024
+
+    private val logBuffer = ArrayDeque<String>()
     private val lock = Any()
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-    private val fileDateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+    // DateTimeFormatter is immutable and thread-safe; SimpleDateFormat was shared by every logging thread (audit D18).
+    private val timeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+    private val fileDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.US)
+    private fun now(): String = LocalDateTime.now().format(timeFormat)
 
     @Volatile
     private var logFileWriter: PrintWriter? = null
@@ -41,8 +46,10 @@ object UniLogger {
                 val logDir = File(context.getExternalFilesDir(null) ?: context.cacheDir, "logs")
                 if (!logDir.exists()) logDir.mkdirs()
                 val file = File(logDir, "mitoolplus_latest.log")
+                // "latest" means latest: do not let the file grow across sessions forever (audit D19).
+                if (file.exists() && file.length() > MAX_LOG_FILE_BYTES) file.delete()
                 currentLogFile = file
-                logFileWriter = PrintWriter(FileWriter(file, true), true)
+                logFileWriter = PrintWriter(FileWriter(file, true), false)
                 log("UniLogger initialized. Session started at ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
                 log("Host Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}) [Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT}]")
             } catch (e: Exception) {
@@ -52,40 +59,38 @@ object UniLogger {
     }
 
     fun log(message: String) {
-        val timestamp = timeFormat.format(Date())
-        val entry = "[$timestamp] $message"
-        Log.i(TAG, message)
-
-        synchronized(lock) {
-            if (logBuffer.size >= MAX_MEMORY_LINES) {
-                logBuffer.removeAt(0)
-            }
-            logBuffer.add(entry)
-            try {
-                logFileWriter?.println(entry)
-            } catch (_: Exception) {}
+        try {
+            val entry = "[${now()}] $message"
+            if (BuildConfig.DEBUG) Log.i(TAG, message)
+            append(entry, flush = false)
+        } catch (_: Throwable) {
+            // Logging must never throw into a USB or UI thread.
         }
     }
 
     fun logError(message: String, throwable: Throwable? = null) {
-        val timestamp = timeFormat.format(Date())
-        val entry = "[$timestamp] ERROR: $message" + (throwable?.let { "\n" + Log.getStackTraceString(it) } ?: "")
-        Log.e(TAG, message, throwable)
+        try {
+            val entry = "[${now()}] ERROR: $message" + (throwable?.let { "\n" + Log.getStackTraceString(it) } ?: "")
+            Log.e(TAG, message, throwable)
+            append(entry, flush = true)
+        } catch (_: Throwable) {
+        }
+    }
 
+    private fun append(entry: String, flush: Boolean) {
         synchronized(lock) {
-            if (logBuffer.size >= MAX_MEMORY_LINES) {
-                logBuffer.removeAt(0)
-            }
-            logBuffer.add(entry)
+            if (logBuffer.size >= MAX_MEMORY_LINES) logBuffer.removeFirst()
+            logBuffer.addLast(entry)
             try {
                 logFileWriter?.println(entry)
+                if (flush) logFileWriter?.flush()
             } catch (_: Exception) {}
         }
     }
 
     fun getAllLogs(): List<String> {
         synchronized(lock) {
-            return ArrayList(logBuffer)
+            return logBuffer.toList()
         }
     }
 
@@ -100,11 +105,13 @@ object UniLogger {
 
     fun shareLogFile(context: Context) {
         try {
-            val timestamp = fileDateFormat.format(Date())
+            val timestamp = LocalDateTime.now().format(fileDateFormat)
             val exportDir = File(context.cacheDir, "shared_logs").apply { if (!exists()) mkdirs() }
+            exportDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(3)?.forEach { runCatching { it.delete() } }
             val exportFile = File(exportDir, "mitoolplus_log_$timestamp.txt")
 
-            val allLines = getAllLogs()
+            // Serial numbers, IMEI-like numbers and MAC addresses are masked before the log leaves the app.
+            val allLines = LogRedactor.redactAll(getAllLogs())
             val header = buildString {
                 appendLine("================================================================================")
                 appendLine("                    MI TOOL PLUS COMPREHENSIVE DIAGNOSTIC LOG                   ")
@@ -120,14 +127,6 @@ object UniLogger {
 
             val fullText = header + allLines.joinToString("\n")
             exportFile.writeText(fullText)
-
-            runCatching {
-                @Suppress("DEPRECATION")
-                val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (dl != null && dl.exists() && dl.isDirectory) {
-                    File(dl, exportFile.name).writeText(fullText)
-                }
-            }
 
             val uri = FileProvider.getUriForFile(
                 context,

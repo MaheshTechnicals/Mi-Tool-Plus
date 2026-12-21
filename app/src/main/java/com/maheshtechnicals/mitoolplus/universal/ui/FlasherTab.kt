@@ -80,6 +80,7 @@ fun FlasherTab(
     val extractedBytes by viewModel.extractedStorageBytes.collectAsState()
     var showRemoveRom by remember { mutableStateOf(false) }
     var showCleanup by remember { mutableStateOf(false) }
+    var showCancelFlash by remember { mutableStateOf(false) }
     var removeOverrideId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(scriptName, isZipExtracting, isFlashingActive) { viewModel.refreshExtractedStorage() }
 
@@ -594,7 +595,7 @@ fun FlasherTab(
                 zipProgressFlow = viewModel.zipProgress,
                 onPause = viewModel::pauseExecution,
                 onResume = viewModel::resumeExecution,
-                onCancel = viewModel::cancelExecution
+                onCancel = { showCancelFlash = true }
             )
             OutlinedButton(
                 onClick = { showLiveTasksDialog = true },
@@ -626,6 +627,19 @@ fun FlasherTab(
         )
     }
 
+    if (showCancelFlash) {
+        ConfirmRemoveDialog(
+            title = "Stop flashing?",
+            message = "The image being written right now stays partly written. The phone may not boot until the ROM is flashed again.",
+            confirmLabel = "Stop flashing",
+            dismissLabel = "Keep flashing",
+            onConfirm = {
+                showCancelFlash = false
+                viewModel.cancelExecution()
+            },
+            onDismiss = { showCancelFlash = false }
+        )
+    }
     if (showRemoveRom) {
         val romIsExtracted = sourceKind == "archive"
         ConfirmRemoveDialog(
@@ -741,10 +755,20 @@ fun FlasherTab(
     pendingFlashPlan?.let { reviewed ->
         DestructiveConfirmDialog(
             title = "Review Destructive Steps",
-            message = reviewed.filter { it.isDestructive }.joinToString("\n") { "${it.id}. ${it.rawCommandLine}" },
+            message = buildString {
+                append("Device: ").append(deviceInfo?.productName?.takeIf { it.isNotBlank() } ?: "unknown")
+                append(" • Slot ").append(selectedSlot.uppercase()).append("\n")
+                append(reviewed.size).append(" steps, ").append(reviewed.count { it.isDestructive }).append(" destructive\n")
+                if (reviewed.any { CommandPolicy.touchesUserData(it.rawCommandLine) }) {
+                    append("\nALL USER DATA ON THE PHONE WILL BE ERASED.\n")
+                }
+                append("\n")
+                append(reviewed.filter { it.isDestructive }.joinToString("\n") { "${it.id}. ${it.rawCommandLine}" })
+            },
             confirmLabel = "Confirm & Flash",
-            requireAcknowledgeCheck = reviewed.requiresRomAcknowledgement(),
-            acknowledgeLabel = "I reviewed these steps",
+            requireAcknowledgeCheck = reviewed.requiresRomAcknowledgement() ||
+                reviewed.any { CommandPolicy.touchesUserData(it.rawCommandLine) },
+            acknowledgeLabel = "I checked the device and these steps",
             onDismiss = { pendingFlashPlan = null },
             onConfirm = {
                 onStartServiceNotice("Flashing ROM (${reviewed.size} steps)")

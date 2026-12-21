@@ -41,12 +41,22 @@ internal data class ReconnectIdentity(
 internal enum class ReconnectMatch { MATCH, MISMATCH, AMBIGUOUS }
 
 internal object ReconnectIdentityMatcher {
+    private val PLACEHOLDER_SERIALS = setOf(
+        "unknown", "usb", "device", "null", "none", "n/a", "na", "0123456789abcdef", "1234567890abcdef",
+        "123456789abcdef", "0123456789", "1234567890", "fastboot", "android", "serialno", "serial"
+    )
+
+    /** True for values that are not a real serial: sentinels, all-same-character strings and well-known dummy serials. */
+    internal fun isPlaceholderSerial(raw: String?): Boolean {
+        val t = raw?.trim().orEmpty()
+        if (t.length < 4) return true
+        val lower = t.lowercase()
+        if (lower in PLACEHOLDER_SERIALS) return true
+        return t.all { it == t[0] }
+    }
+
     private fun cleanSerial(raw: String?): String? =
-        raw?.trim()?.takeIf {
-            it.isNotBlank() &&
-                !it.equals("Unknown", ignoreCase = true) &&
-                !it.equals("USB", ignoreCase = true)
-        }
+        raw?.trim()?.takeIf { !isPlaceholderSerial(it) }
 
     private fun cleanProduct(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
@@ -191,6 +201,9 @@ class FastbootUsbManager(private val context: Context) {
         onDiagnosticLog?.invoke(message)
     }
 
+    /** Devices whose permission request was denied; not asked again until unplugged or an explicit scan (audit A17). */
+    private val permissionDenied = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
     private val connectMutex = Mutex()
     private val reconnectMutex = Mutex()
     @Volatile private var isReconnectionWaitActive = false
@@ -214,8 +227,7 @@ class FastbootUsbManager(private val context: Context) {
                             }
 
                             val extraGranted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                            val targetDev = (if (device != null && isSupportedUsbDevice(device)) device else null)
-                                ?: usbManager.deviceList?.values?.firstOrNull { isSupportedUsbDevice(it) }
+                            val targetDev = if (device != null && isSupportedUsbDevice(device)) device else null
                             val isGranted = extraGranted || (targetDev != null && usbManager.hasPermission(targetDev))
                             Log.d(TAG, "USB permission callback: granted=$isGranted (extra=$extraGranted), device=${targetDev?.deviceName}")
 
@@ -226,6 +238,7 @@ class FastbootUsbManager(private val context: Context) {
                             } else if (isGranted) {
                                 scanForConnectedDevices(userTriggered = false)
                             } else {
+                                device?.let { permissionDenied.add(it.deviceId) }
                                 Log.w(TAG, "USB permission denied for ${device?.deviceName}")
                                 logDiag("Note: USB permission denied — tap status card to retry", force = true)
                             }
@@ -287,7 +300,9 @@ class FastbootUsbManager(private val context: Context) {
                         context,
                         usbReceiver,
                         filter,
-                        ContextCompat.RECEIVER_EXPORTED
+                        // Only the system (ATTACHED/DETACHED) and this app's own PendingIntent send these actions.
+                        // The 650 ms poller covers any OEM that does not deliver the system broadcasts (audit A12).
+                        ContextCompat.RECEIVER_NOT_EXPORTED
                     )
                     isReceiverRegistered = true
                 } catch (e: Exception) {
@@ -352,6 +367,19 @@ class FastbootUsbManager(private val context: Context) {
                             } else {
                                 missingPollCount = 0
                             }
+                        } else if (fbAlive) {
+                            // A missed DETACHED broadcast must not leave a dead fastboot session "connected" forever (audit A8)
+                            val fbId = (currentFb as? FastbootUsbDevice)?.usbDevice?.deviceId
+                            val stillAttached = fbId == null || deviceList?.values?.any { it.deviceId == fbId } == true
+                            if (!stillAttached) {
+                                missingPollCount++
+                                if (missingPollCount >= 2) {
+                                    missingPollCount = 0
+                                    disconnect()
+                                }
+                            } else {
+                                missingPollCount = 0
+                            }
                         } else {
                             missingPollCount = 0
                         }
@@ -369,6 +397,7 @@ class FastbootUsbManager(private val context: Context) {
         try {
             if (userTriggered) {
                 // Only manual scans reset cooldowns & stalled probes; passive onResume() must not cancel an active dialog
+                permissionDenied.clear()
                 permissionCooldownUntil.clear()
                 retryCooldownUntil.clear()
                 if (_modeFlow.value == FastbootMode.DISCONNECTED) {
@@ -418,12 +447,19 @@ class FastbootUsbManager(private val context: Context) {
         if (!isSupportedUsbDevice(device)) return
         val now = System.currentTimeMillis()
         if (!forcePermissionPrompt && now < (retryCooldownUntil[device.deviceId] ?: 0L)) return
+        if (!forcePermissionPrompt && device.deviceId in permissionDenied) return
 
         val currentFb = (_deviceFlow.value as? FastbootUsbDevice)?.usbDevice
         val currentAdb = _adbDeviceFlow.value?.usbDevice
         if ((currentFb != null && currentFb.deviceId == device.deviceId) ||
             (currentAdb != null && currentAdb.deviceId == device.deviceId)
         ) {
+            return
+        }
+        // A second phone must never replace the session that is in use (audit A2); it is picked up after the first is gone.
+        val activeLive = (_deviceFlow.value?.isConnected == true) || (_adbDeviceFlow.value?.isConnected == true)
+        if (UsbAttachPolicy.shouldIgnoreSecondDevice(activeLive, _modeFlow.value == FastbootMode.RECONNECTING, isReconnectionWaitActive)) {
+            logDiag("Note: a second USB device was ignored while another phone is connected")
             return
         }
 
@@ -438,6 +474,7 @@ class FastbootUsbManager(private val context: Context) {
         if (device != null) {
             permissionCooldownUntil.remove(device.deviceId)
             retryCooldownUntil.remove(device.deviceId)
+            permissionDenied.remove(device.deviceId)
             if (pendingProbeDeviceId == device.deviceId) {
                 connectionProbeJob?.cancel()
                 connectionProbeJob = null
@@ -732,6 +769,7 @@ class FastbootUsbManager(private val context: Context) {
                 retryCooldownUntil[device.deviceId] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
                 if (!keepReconnectingOnFail) {
                     logDiag("Note: Fastboot handshake timed out — retrying automatically")
+                    _deviceFlow.value?.takeIf { it !== fastbootUsb }?.close()
                     _deviceFlow.value = null
                     _adbDeviceFlow.value?.close()
                     _adbDeviceFlow.value = null
@@ -835,7 +873,9 @@ class FastbootUsbManager(private val context: Context) {
                     } else {
                         logDiag("Note: ADB handshake timed out — check Sideload/Recovery mode and tap Status card")
                     }
+                    _deviceFlow.value?.close()
                     _deviceFlow.value = null
+                    _adbDeviceFlow.value?.takeIf { it !== adbUsb }?.close()
                     _adbDeviceFlow.value = null
                     _deviceInfoFlow.value = null
                     _modeFlow.value = FastbootMode.DISCONNECTED
@@ -913,14 +953,28 @@ class FastbootUsbManager(private val context: Context) {
     suspend fun refreshDeviceInfo(): DeviceInfo? = withContext(Dispatchers.IO) {
         val current = _deviceFlow.value ?: return@withContext _deviceInfoFlow.value
         try {
-            val info = current.fetchDeviceInfo()
+            var info = current.fetchDeviceInfo()
+            var attempts = 0
+            // A busy bootloader (just finished a flash/erase) can miss one 3 s getvar: ask again before giving up.
+            while (!(info.isVerifiedFastboot && info.mode.isBootloaderOrFastbootd) && attempts < 2) {
+                delay(700)
+                info = current.fetchDeviceInfo()
+                attempts++
+            }
             if (info.isVerifiedFastboot && info.mode.isBootloaderOrFastbootd) {
                 _deviceInfoFlow.value = info
                 _modeFlow.value = info.mode
                 info
             } else {
-                disconnect()
-                null
+                val fbId = (current as? FastbootUsbDevice)?.usbDevice?.deviceId
+                val present = fbId == null || usbManager.deviceList?.values?.any { it.deviceId == fbId } == true
+                if (present && current.isConnected) {
+                    logDiag("Note: the device did not answer in time; keeping the connection")
+                    _deviceInfoFlow.value
+                } else {
+                    disconnect()
+                    null
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error refreshing device info: ${e.message}")

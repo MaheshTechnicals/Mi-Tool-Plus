@@ -264,7 +264,9 @@ object RomZipExtractor {
         val dataOffset: Long,
         val uncompressedSize: Long,
         val compressionMethod: Int,
-        val compressedSize: Long = 0L
+        val compressedSize: Long = 0L,
+        val crc32: Long = 0L,
+        val encrypted: Boolean = false
     )
 
     suspend fun extractRomZip(
@@ -746,8 +748,13 @@ object RomZipExtractor {
         val method: Int,
         val compressedSize: Long,
         val uncompressedSize: Long,
-        val localHdrOffset: Long
-    )
+        val localHdrOffset: Long,
+        val crc32: Long = 0L,
+        val flags: Int = 0
+    ) {
+        /** Bit 0 = encrypted, method 99 = AES: the bytes are ciphertext, never an image. */
+        val isEncrypted: Boolean get() = (flags and 1) != 0 || method == 99
+    }
 
     private class BoundedChannelInputStream(
         private val channel: FileChannel,
@@ -857,9 +864,11 @@ object RomZipExtractor {
                 if (cdBuf.remaining() < 46) break
                 if (cdBuf.getInt() != 0x02014B50) break
 
-                cdBuf.position(cdBuf.position() + 6) // skip versionMadeBy(2), versionNeeded(2), flags(2)
+                cdBuf.position(cdBuf.position() + 4) // skip versionMadeBy(2), versionNeeded(2)
+                val flags = cdBuf.getShort().toInt() and 0xFFFF
                 val method = cdBuf.getShort().toInt() and 0xFFFF
-                cdBuf.position(cdBuf.position() + 8) // skip modTime(2), modDate(2), crc32(4)
+                cdBuf.position(cdBuf.position() + 4) // skip modTime(2), modDate(2)
+                val crc32 = cdBuf.getInt().toLong() and 0xFFFFFFFFL
                 var compressedSize = cdBuf.getInt().toLong() and 0xFFFFFFFFL
                 var uncompressedSize = cdBuf.getInt().toLong() and 0xFFFFFFFFL
                 val nameLen = cdBuf.getShort().toInt() and 0xFFFF
@@ -897,7 +906,7 @@ object RomZipExtractor {
                         if (nextPos <= eb.limit()) eb.position(nextPos) else break
                     }
                 }
-                result.add(ZipCdRecord(entryName, method, compressedSize, uncompressedSize, localHdrOffset))
+                result.add(ZipCdRecord(entryName, method, compressedSize, uncompressedSize, localHdrOffset, crc32, flags))
             }
             return result
         }
@@ -913,7 +922,9 @@ object RomZipExtractor {
             headerBuf.flip()
             if (headerBuf.getInt(0) != 0x02014B50) break
 
+            val flags = headerBuf.getShort(8).toInt() and 0xFFFF
             val method = headerBuf.getShort(10).toInt() and 0xFFFF
+            val crc32 = headerBuf.getInt(16).toLong() and 0xFFFFFFFFL
             var compressedSize = headerBuf.getInt(20).toLong() and 0xFFFFFFFFL
             var uncompressedSize = headerBuf.getInt(24).toLong() and 0xFFFFFFFFL
             val nameLen = headerBuf.getShort(28).toInt() and 0xFFFF
@@ -960,7 +971,7 @@ object RomZipExtractor {
                 }
             }
 
-            result.add(ZipCdRecord(entryName, method, compressedSize, uncompressedSize, localHdrOffset))
+            result.add(ZipCdRecord(entryName, method, compressedSize, uncompressedSize, localHdrOffset, crc32, flags))
         }
         return result
     }
@@ -981,7 +992,9 @@ object RomZipExtractor {
             dataOffset = dataStart,
             uncompressedSize = record.uncompressedSize,
             compressionMethod = record.method,
-            compressedSize = record.compressedSize
+            compressedSize = record.compressedSize,
+            crc32 = record.crc32,
+            encrypted = record.isEncrypted
         )
     }
 
@@ -1477,6 +1490,7 @@ object RomZipExtractor {
             .toSet()
         val directSelections = selectedEntries.filter { it.origin == ZipPartitionOrigin.DIRECT_ZIP_ENTRY }
         val totalSelectedCount = selectedEntries.size
+        sweepStalePartFiles(outputDir)
         val totalExpectedBytes = selectedEntries.sumOf { maxOf(0L, it.sizeBytes) }.coerceAtLeast(1L)
         val startMs = System.currentTimeMillis()
         var highestPct = 0
@@ -1645,8 +1659,12 @@ object RomZipExtractor {
                         it.name.replace('\\', '/').substringAfterLast('/')
                             .equals(sel.outputFileName, ignoreCase = true)
                     }
-                    ?: continue
-                val loc = resolveZipEntryLocation(channel, cd) ?: continue
+                    ?: throw IllegalStateException("'${sel.outputFileName}' was not found in the archive")
+                val loc = resolveZipEntryLocation(channel, cd)
+                    ?: throw IllegalStateException("The ZIP entry of '${sel.outputFileName}' cannot be read (damaged local header)")
+                if (loc.encrypted) {
+                    throw IllegalStateException("'${sel.outputFileName}' is encrypted inside the ZIP and cannot be extracted")
+                }
 
                 var targetName = sel.outputFileName
                 if (targetName.lowercase(Locale.US) in usedNames) {
@@ -1659,6 +1677,9 @@ object RomZipExtractor {
                 usedNames.add(targetName.lowercase(Locale.US))
 
                 val outFile = File(outputDir, targetName)
+                // Written under a hidden name and renamed only after size and CRC-32 match, so a kill mid-copy never leaves
+                // a truncated image under its real name and a failed re-extract keeps the earlier good file (audit C1/C2).
+                val partFile = File(outputDir, ".$targetName.part")
                 var writtenEntryBytes = 0L
                 val entryExpected = maxOf(0L, loc.uncompressedSize)
                 var completedEntry = false
@@ -1719,17 +1740,26 @@ object RomZipExtractor {
                         }
                         else -> throw IllegalStateException("Unsupported ZIP compression method ${loc.compressionMethod}")
                     }
+                    val crc = java.util.zip.CRC32()
                     entryInput.use { inStream ->
-                        FileOutputStream(outFile).use { fos ->
+                        FileOutputStream(partFile).use { fos ->
                             var r: Int
                             while (inStream.read(buf).also { r = it } > 0) {
                                 if (isCancelled()) throw CancellationException("Extraction cancelled")
                                 fos.write(buf, 0, r)
+                                crc.update(buf, 0, r)
                                 writtenEntryBytes += r
                                 emitDirectProgress(force = false)
                             }
+                            fos.fd.sync()
                         }
                     }
+                    check(writtenEntryBytes == loc.uncompressedSize) {
+                        "$targetName is damaged: read $writtenEntryBytes of ${loc.uncompressedSize} bytes"
+                    }
+                    check(crc.value == loc.crc32) { "$targetName failed its CRC-32 check; the archive is damaged" }
+                    if (outFile.exists()) outFile.delete()
+                    check(partFile.renameTo(outFile)) { "Cannot save $targetName" }
                     completedEntry = true
                     cumulativeBytesDone += writtenEntryBytes
                     filesDoneCount++
@@ -1737,7 +1767,7 @@ object RomZipExtractor {
                     emitDirectProgress(force = true)
                 } finally {
                     if (!completedEntry) {
-                        try { outFile.delete() } catch (_: Exception) {}
+                        try { partFile.delete() } catch (_: Exception) {}
                     }
                 }
             }
@@ -1746,6 +1776,13 @@ object RomZipExtractor {
             outFiles.forEach { f -> try { f.delete() } catch (_: Exception) {} }
             throw ce
         }
+    }
+
+    /** Hidden `.name.part` files are copies a killed run never finished (audit C2/C7). */
+    internal fun sweepStalePartFiles(dir: File) {
+        dir.listFiles { f -> f.isFile && f.name.startsWith(".") && f.name.endsWith(".part") }
+            ?.forEach { try { it.delete() } catch (_: Exception) {} }
+        PayloadDumper.sweepStaleStaging(dir)
     }
 
     /**
@@ -1772,6 +1809,8 @@ object RomZipExtractor {
 
         val archiveFolderName = sanitizeArchiveFolderName(archiveDisplayName)
         val sessionId = UUID.randomUUID().toString().take(8)
+        // Only one selective extraction runs at a time, so anything left in here belongs to a killed earlier run (audit C7).
+        try { File(context.cacheDir, "uni_selective_tmp").deleteRecursively() } catch (_: Exception) {}
         val tempWorkDir = File(context.cacheDir, "uni_selective_tmp/$sessionId")
 
         try {
@@ -2234,6 +2273,10 @@ object RomZipExtractor {
 
     const val TEMPORARY_DESTINATION_LABEL = "App temporary storage"
 
+    private val UNSLOTTED_STEMS = setOf(
+        "userdata", "metadata", "cache", "misc", "frp", "persist", "devinfo", "efs", "modemst1", "modemst2", "fsg", "fsc"
+    )
+
     private fun appWorkRoot(context: Context): File = context.getExternalFilesDir(null) ?: context.cacheDir
 
     /** Folder the full-ROM extraction unpacks into (Android/data/<app>/files/uni_extracted_rom). */
@@ -2299,16 +2342,8 @@ object RomZipExtractor {
         ) + images.map { it.stem }.filter { it != "super" && FlashScriptParser.isKnownLogicalName(it) }.distinct()
         val orderedLogicalStems = logicalOrder.distinct()
 
-        // 1. Initial slot
-        tasks.add(
-            FlashTask(
-                id = id++,
-                type = TaskType.SET_ACTIVE,
-                rawCommandLine = "fastboot --set-active=$activeSlot",
-                slot = activeSlot,
-                phase = FlashingPhase.FIRMWARE_BOOTLOADER
-            )
-        )
+        // The active slot is switched ONCE, after every image has been written (step 5). Switching first would leave the
+        // phone pointing at a half-written slot if any later step failed, while the working slot sits unused (audit B4).
 
         // Helper to determine an image's explicit slot suffix, if any (_a or _b).
         fun explicitSlotOf(img: PartitionImageSource): String? =
@@ -2408,10 +2443,12 @@ object RomZipExtractor {
                 base != "super" &&
                 base != "super_empty" &&
                 base !in handledStems) {
-                for (slot in slotsToFlash) {
+                // Partitions that exist once per phone keep their plain name; `userdata_a` / `persist_a` do not exist (audit B5).
+                val perSlot: List<String?> = if (base in UNSLOTTED_STEMS) listOf(null) else slotsToFlash
+                for (slot in perSlot) {
                     val img = findImage(base, slot) ?: continue
                     handledStems.add(base)
-                    val partTarget = "${base}_$slot"
+                    val partTarget = if (slot == null) base else "${base}_$slot"
                     tasks.add(
                         FlashTask(
                             id = id++,

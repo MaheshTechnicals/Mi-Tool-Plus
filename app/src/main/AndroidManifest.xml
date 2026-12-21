@@ -12,6 +12,11 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- USB flashing is "interaction with an external device": connectedDevice has no time limit (dataSync is capped at
+         6 h per 24 h and shared with downloads). CHANGE_NETWORK_STATE is a normal permission that satisfies the type's
+         start prerequisite. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -54,7 +59,7 @@
         <service
             android:name=".universal.service.FlashForegroundService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="connectedDevice|dataSync" />
 
         <service
             android:name=".universal.service.DownloadForegroundService"

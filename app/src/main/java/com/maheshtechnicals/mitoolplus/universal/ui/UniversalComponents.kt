@@ -209,10 +209,14 @@ fun UniversalProgressCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (progress.totalSteps > 0)
-                        "Step ${progress.currentStep} of ${progress.totalSteps}"
-                    else
-                        progress.state.name,
+                    text = when (progress.state) {
+                        FlashExecutionState.FAILED -> "Failed at step ${progress.currentStep} of ${progress.totalSteps}"
+                        FlashExecutionState.CANCELLED -> "Cancelled at step ${progress.currentStep} of ${progress.totalSteps}"
+                        FlashExecutionState.COMPLETED -> "Completed"
+                        FlashExecutionState.PAUSED -> "Paused at step ${progress.currentStep} of ${progress.totalSteps}"
+                        FlashExecutionState.WAITING_FOR_RECONNECT -> "Waiting for the phone to reconnect"
+                        else -> if (progress.totalSteps > 0) "Step ${progress.currentStep} of ${progress.totalSteps}" else "Ready"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = statusColor
                 )
@@ -437,7 +441,12 @@ fun UniversalConsoleCard(
                     IconButton(
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("Mi Tool Plus Log", logs.joinToString("\n")))
+                            cm?.setPrimaryClip(
+                                ClipData.newPlainText("Mi Tool Plus Log", com.maheshtechnicals.mitoolplus.universal.util.LogRedactor.redactAll(logs).joinToString("\n")).apply {
+                                    // Android 13+ shows a copy preview; mark it sensitive so the log text is hidden there (audit E8).
+                                    description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                                }
+                            )
                             onMessage("Log copied to clipboard")
                         },
                         enabled = logs.isNotEmpty()

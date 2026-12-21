@@ -576,40 +576,8 @@ class FlashExecutor internal constructor(
                                 }
                             )
 
-                            // Preloader multi-target retry
-                            if (!followsImageResize && !resp.isSuccess && isPreloader && isBenignMissingPartition(resp.payload)) {
-                                val altPartitions = listOf("preloader_a", "preloader", "preloader1", "preloader_raw").filter { it != initialTarget }
-                                for (alt in altPartitions) {
-                                    checkConfirmation(task, "flash:$alt")
-                                    val altSource = resolveFileSource(task.fileName, alt, task.fileUri)
-                                        ?: resolveFileSource(task.fileName, task.partition, task.fileUri)
-                                    val altStream = altSource?.openStream?.invoke()
-                                    if (altSource != null && altStream != null) {
-                                        var lastAltEmitMs = 0L
-                                        resp = altStream.use { stream ->
-                                            activeDevice.flashPartition(
-                                                partition = alt,
-                                                stream = stream,
-                                                totalBytes = altSource.sizeBytes,
-                                                progressCallback = { sent, total ->
-                                                    val percent = if (total > 0) ((sent * 100) / total).toInt().coerceIn(0, 100) else 0
-                                                    val now = System.currentTimeMillis()
-                                                    if (percent >= 100 || sent >= total || now - lastAltEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
-                                                        lastAltEmitMs = now
-                                                        _progressFlow.value = _progressFlow.value.copy(
-                                                            stepPercent = percent,
-                                                            overallPercent = (((index * 100) + percent) / tasks.size).coerceIn(0, 99),
-                                                            bytesTransferred = sent,
-                                                            totalBytes = total
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        if (resp.isSuccess) break
-                                    }
-                                }
-                            }
+                            // A missing partition is reported as it is. Trying other names (preloader1, preloader_raw...) would write
+                            // to partitions the user never reviewed - the classic way to brick an MTK phone (audit B8).
 
                             // Preserve the original no-space error.
                             val noSpaceFailure = !resp.isSuccess && isLogical && (
@@ -1113,11 +1081,10 @@ class FlashExecutor internal constructor(
         if (targetSlot != null && fileSlot != null && targetSlot != fileSlot) return null
 
         // 1. Direct Uri if provided on task
+        // A task that was reviewed with a concrete file never silently falls back to a different one (audit B2).
         if (fileUri != null) {
             val size = resolveUriMetadataSize(fileUri)
-            if (size > 0) {
-                return ResolvedSource(size) { openStreamFromUri(fileUri) }
-            }
+            return if (size > 0) ResolvedSource(size) { openStreamFromUri(fileUri) } else null
         }
 
         // 2. Lookup in fileResolverMap with candidate keys (only same-slot or unslotted shared names)
@@ -1137,10 +1104,7 @@ class FlashExecutor internal constructor(
             cleanPart,
             "${cleanPart}.img",
             "${cleanPart}.bin",
-            "${cleanPart}.raw",
-            "${cleanPart}_raw.img",
-            "${cleanPart}_1.img",
-            "${cleanPart}_2.img"
+            "${cleanPart}.raw"
         ).apply {
             if (targetSlot != null) {
                 add("${cleanFile}_${targetSlot}.img")
@@ -1167,18 +1131,7 @@ class FlashExecutor internal constructor(
                 val matchingFile = extractedDir.walkTopDown().firstOrNull { f ->
                     if (!f.isFile || f.length() <= 0L) return@firstOrNull false
                     if (!isSlotCompatible(f.name, targetSlot)) return@firstOrNull false
-                    val fn = f.name.lowercase()
-                    val fnNoExt = f.nameWithoutExtension.lowercase()
-                    fn.equals(fileName, ignoreCase = true) ||
-                    fn.equals("${fileName}.img", ignoreCase = true) ||
-                    fnNoExt == cleanFile ||
-                    fn.equals("${partition}.img", ignoreCase = true) ||
-                    fn.equals("${cleanPart}.img", ignoreCase = true) ||
-                    fn.equals("${cleanPart}.bin", ignoreCase = true) ||
-                    fnNoExt == cleanPart ||
-                    (targetSlot != null && fnNoExt == "${cleanPart}_$targetSlot") ||
-                    fn.startsWith("${cleanPart}.") ||
-                    (fn.startsWith("${cleanPart}_") && !fnNoExt.endsWith("_a") && !fnNoExt.endsWith("_b"))
+                    extractedFileMatches(fileName, partition, f.name, targetSlot)
                 }
                 if (matchingFile != null) {
                     val size = matchingFile.length()
@@ -1189,4 +1142,23 @@ class FlashExecutor internal constructor(
 
         return null
     }
+}
+
+/**
+ * Whether [candidateName] (a file in the extracted ROM folder) is the image for [partition]. Exact names only: a prefix
+ * match used to let `vendor` take `vendor_boot.img` and `system` take `system_ext.img` (audit B2).
+ */
+internal fun extractedFileMatches(fileName: String, partition: String, candidateName: String, targetSlot: String?): Boolean {
+    val cleanPart = partition.lowercase().removeSuffix("_a").removeSuffix("_b")
+    val cleanFile = fileName.lowercase().removeSuffix(".img").removeSuffix(".bin").removeSuffix(".raw")
+    val fn = candidateName.lowercase()
+    val fnNoExt = candidateName.substringBeforeLast('.', candidateName).lowercase()
+    return fn.equals(fileName, ignoreCase = true) ||
+        fn.equals("$fileName.img", ignoreCase = true) ||
+        (cleanFile.isNotEmpty() && fnNoExt == cleanFile) ||
+        fn.equals("$partition.img", ignoreCase = true) ||
+        fn.equals("$cleanPart.img", ignoreCase = true) ||
+        fn.equals("$cleanPart.bin", ignoreCase = true) ||
+        fnNoExt == cleanPart ||
+        (targetSlot != null && fnNoExt == "${cleanPart}_$targetSlot")
 }

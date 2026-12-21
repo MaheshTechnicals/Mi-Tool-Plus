@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.maheshtechnicals.mitoolplus.ui.components.StatusBanner
 import com.maheshtechnicals.mitoolplus.ui.theme.MiCyan
 import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
 import com.maheshtechnicals.mitoolplus.universal.fastboot.CommandPolicy
@@ -68,6 +69,7 @@ fun PartitionTab(
     val isLogExpanded by viewModel.isLogExpanded.collectAsState()
 
     var showTargetPicker by remember { mutableStateOf(false) }
+    var showCancelSingle by remember { mutableStateOf(false) }
     var showImageFilePicker by remember { mutableStateOf(false) }
     var showZipFilePicker by remember { mutableStateOf(false) }
     var showCriticalConfirm by remember { mutableStateOf(false) }
@@ -311,9 +313,21 @@ fun PartitionTab(
                     ) { Text("View Steps for Resize & Flash") }
                 }
 
+                if (isFlashing) {
+                    OutlinedButton(
+                        onClick = { showCancelSingle = true },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusDanger),
+                        border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.6f))
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Cancel flash")
+                    }
+                }
                 Button(
                     onClick = {
-                        onStartServiceNotice("Flashing $partitionName")
                         if (needsCriticalConfirm) showCriticalConfirm = true
                         else viewModel.flashSinglePartition()
                     },
@@ -342,6 +356,20 @@ fun PartitionTab(
             onClearLogs = viewModel::clearLogs,
             onShareLog = viewModel::shareLogFile,
             onMessage = onMessage
+        )
+    }
+
+    if (showCancelSingle) {
+        ConfirmRemoveDialog(
+            title = "Stop this flash?",
+            message = "The partition is only partly written. Flash it again before rebooting, or the phone may not boot.",
+            confirmLabel = "Stop flashing",
+            dismissLabel = "Keep flashing",
+            onConfirm = {
+                showCancelSingle = false
+                viewModel.cancelSingleFlash()
+            },
+            onDismiss = { showCancelSingle = false }
         )
     }
 
@@ -413,7 +441,6 @@ fun PartitionTab(
                 acknowledgeLabel = "I reviewed these steps",
                 onDismiss = { confirmImageResize = false },
                 onConfirm = {
-                    onStartServiceNotice("Resize and flash ${review.tasks.last().partition}")
                     viewModel.startSingleImageResize(review)
                 }
             )

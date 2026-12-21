@@ -4,6 +4,7 @@ import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -46,6 +47,9 @@ fun UniversalHostScreen(
     val isSingleFlashing by universalViewModel.isSinglePartitionFlashing.collectAsState()
     val isSideloading by universalViewModel.isSideloading.collectAsState()
     val isGrabbingLogs by universalViewModel.isGrabbingLogs.collectAsState()
+    val isZipExtracting by universalViewModel.isZipExtracting.collectAsState()
+    val isSelectiveExtracting by universalViewModel.isSelectiveExtracting.collectAsState()
+    val isFormattingData by universalViewModel.isFormattingData.collectAsState()
     val execProgress by universalViewModel.executionProgress.collectAsState()
     val singleProgress by universalViewModel.singlePartitionProgressPercent.collectAsState()
     val sideloadProgress by universalViewModel.sideloadProgress.collectAsState()
@@ -71,17 +75,15 @@ fun UniversalHostScreen(
         }
     }
 
-    // Listen for Cancel button inside ForegroundService notification
-    LaunchedEffect(universalViewModel) {
-        FlashForegroundService.cancelRequests.collect {
-            universalViewModel.cancelExecution()
-            universalViewModel.cancelAdbSideload()
-            universalViewModel.cancelSelectiveZipExtraction()
-        }
-    }
+    // The notification's Cancel / time-limit events are handled once, inside the ViewModel (audit D21): it only acts on
+    // operations that are actually running.
 
-    // Sync active transfer state with FlashForegroundService
-    val anyActiveTransfer = isFlashingActive || isSingleFlashing || isSideloading || isGrabbingLogs
+    // Sync active transfer state with FlashForegroundService. The service is started here, when an operation really
+    // is running, and stopped only by the screen that started it (audit D4/D6/E3): a click that is cancelled in a dialog or
+    // rejected by a guard never leaves a notification, a wake lock or an "interrupted" marker behind.
+    val anyActiveTransfer = isFlashingActive || isSingleFlashing || isSideloading || isGrabbingLogs ||
+        isZipExtracting || isSelectiveExtracting || isFormattingData
+    var serviceOwned by remember { mutableStateOf(false) }
     LaunchedEffect(
         anyActiveTransfer,
         execProgress.overallPercent,
@@ -99,27 +101,47 @@ fun UniversalHostScreen(
                 isGrabbingLogs -> grabLogsPercent
                 else -> -1
             }
-            val title = busyReason ?: "USB Operation Running"
+            val title = busyReason ?: when {
+                isZipExtracting -> "Unpacking ROM"
+                isSelectiveExtracting -> "Extracting images"
+                isFormattingData -> "Formatting data"
+                else -> "USB Operation Running"
+            }
             val detail = when {
                 isFlashingActive -> execProgress.currentTaskName.ifBlank { "Step ${execProgress.currentStep}/${execProgress.totalSteps}" }
                 isSideloading -> sideloadProgress.statusMessage
                 isGrabbingLogs -> grabLogsStatus.ifBlank { "Collecting diagnostic logs..." }
+                isZipExtracting -> "Do not close the app"
                 else -> "Do not unplug the USB cable"
             }
-            FlashForegroundService.update(context, title, detail, pct)
-        } else {
+            if (!serviceOwned) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                FlashForegroundService.start(context, title, detail, pct)
+                serviceOwned = true
+            } else {
+                FlashForegroundService.update(context, title, detail, pct)
+            }
+        } else if (serviceOwned) {
             FlashForegroundService.stop(context)
+            serviceOwned = false
         }
     }
 
-    val startForegroundServiceSafely: (String) -> Unit = { title ->
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        FlashForegroundService.start(context, title, "Do not unplug the USB cable", 0)
+    // While anything is running, Back must not tear the screen down: that clears the ViewModel and cancels a USB write
+    // in the middle of a partition (audit E1/D2).
+    BackHandler(enabled = anyActiveTransfer || isGlobalBusy) {
+        universalViewModel.showWorkspaceBanner(
+            false,
+            "An operation is still running. Wait for it to finish, or use Cancel, before leaving this screen."
+        )
     }
+
+    // Tabs call this when the user taps Flash/Start; the service itself follows the real operation state above.
+    val startForegroundServiceSafely: (String) -> Unit = { _ -> }
 
     val tabTitles = listOf("Flasher", "Partition", "Sideload", "Tools")
 

@@ -414,7 +414,7 @@ fun ExtractedPartitionsDialog(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(filtered, key = { "${it.stem}:${it.fileName}" }) { item ->
+                        items(filtered.withIndex().toList(), key = { (index, it) -> "$index:${it.stem}:${it.fileName}" }) { (_, item) ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)

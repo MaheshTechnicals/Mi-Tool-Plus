@@ -62,7 +62,7 @@ object SparseChunkHelper {
         val blockSize = buffer.int.toLong() and 0xFFFFFFFFL
         val totalBlocks = buffer.int.toLong() and 0xFFFFFFFFL
         val chunks = buffer.int.toLong() and 0xFFFFFFFFL
-        require(majorVersion == 1 && fileSize >= 28 && chunkSize >= 12 && blockSize % 4 == 0L) {
+        require(majorVersion == 1 && fileSize >= 28 && chunkSize == 12 && blockSize % 4 == 0L) {
             "Invalid Android sparse header: unsupported version or header sizes"
         }
         require(blockSize > 0 && totalBlocks > 0) { "Invalid Android sparse header: expanded image size is zero" }
@@ -234,12 +234,12 @@ object SparseChunkHelper {
                 val cBlocks = cbb.int.toLong() and 0xFFFFFFFFL
                 val cTotalSz = cbb.int.toLong() and 0xFFFFFFFFL
 
-                if (cTotalSz < chunkHdrSz) return null
+                if (cTotalSz < chunkHdrSz || chunkHdrSz != 12) return null   // libsparse always writes 12-byte chunk headers (audit A18)
 
                 val dataLen = cTotalSz - chunkHdrSz
                 // Each chunk type has an exact payload size; anything else is a corrupt container (audit U03).
                 val okShape = when (cType) {
-                    CHUNK_TYPE_RAW -> dataLen == cBlocks * blkSz
+                    CHUNK_TYPE_RAW -> cBlocks <= Long.MAX_VALUE / blkSz && dataLen == cBlocks * blkSz
                     CHUNK_TYPE_FILL -> dataLen == 4L
                     CHUNK_TYPE_DONT_CARE -> dataLen == 0L
                     CHUNK_TYPE_CRC32 -> dataLen == 4L && cBlocks == 0L

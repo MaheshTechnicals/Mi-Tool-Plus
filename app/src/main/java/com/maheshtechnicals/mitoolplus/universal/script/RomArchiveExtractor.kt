@@ -259,7 +259,9 @@ internal object RomArchiveExtractor {
                     entries.fold(written) { total, item -> checkedTotal(total, item.size) }
                     for (item in entries) zip.getInputStream(item).use { entry(item.name, item.size, it, depth, item.crc) }
                 }
-                Kind.SEVEN_Z -> SevenZFile.builder().setFile(file).get().use { archive ->
+                Kind.SEVEN_Z -> SevenZFile.builder().setFile(file)
+                    // A 7z may declare a multi-GB LZMA2 dictionary; refuse it with a clear error instead of an OutOfMemoryError (audit C12).
+                    .setMaxMemoryLimitKiB(sevenZipMemoryLimitKb()).get().use { archive ->
                     archive.entries.filterNot { it.isDirectory }.fold(written) { total, item ->
                         checkedTotal(total, item.size)
                     }
@@ -305,4 +307,8 @@ internal object RomArchiveExtractor {
             }
         }
     }
+
+    /** Half of the Java heap (at most 512 MiB) may be used for one LZMA/LZMA2 dictionary. */
+    internal fun sevenZipMemoryLimitKb(maxHeapBytes: Long = Runtime.getRuntime().maxMemory()): Int =
+        (maxHeapBytes / 2 / 1024).coerceIn(32L * 1024, 512L * 1024).toInt()
 }

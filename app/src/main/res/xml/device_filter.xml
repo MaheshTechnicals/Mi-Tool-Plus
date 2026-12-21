@@ -4,6 +4,7 @@
     <!-- Excludes Qualcomm EDL (9008), MediaTek BROM/Preloader, CDC, and MTP -->
     <usb-device class="255" subclass="66" protocol="3" />
     <usb-device class="255" subclass="66" protocol="1" />
-    <!-- Extra Xiaomi VID entry for Mi-Assistant recovery devices whose interface class differs -->
-    <usb-device vendor-id="10007" />
+    <!-- Xiaomi recovery / Mi-Assistant interface (vendor-specific, ADB-family subclass). A vendor-only entry used to make
+         Android offer this app for every Xiaomi phone in MTP or charging mode. The app finds devices by itself anyway. -->
+    <usb-device vendor-id="10007" class="255" subclass="66" />
 </resources>

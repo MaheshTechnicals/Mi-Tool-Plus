@@ -48,13 +48,16 @@ fun SideloadTab(
 
     var showZipPicker by remember { mutableStateOf(false) }
     var showClearZip by remember { mutableStateOf(false) }
+    var showStartConfirm by remember { mutableStateOf(false) }
+    var showCancelConfirm by remember { mutableStateOf(false) }
+    val isGlobalBusy by viewModel.isGlobalBusy.collectAsState()
 
     val safZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let { viewModel.setSideloadZip(it) }
     }
 
     val isSideloadReady = fastbootMode == FastbootMode.ADB_SIDELOAD
-    val canSwitch = (fastbootMode.isAdbConnected || fastbootMode.isBootloaderOrFastbootd) && !isSideloading
+    val canSwitch = (fastbootMode.isAdbConnected || fastbootMode.isBootloaderOrFastbootd) && !isSideloading && !isGlobalBusy
 
     Column(
         modifier = modifier
@@ -214,7 +217,7 @@ fun SideloadTab(
                 ) {
                     if (isSideloading) {
                         OutlinedButton(
-                            onClick = viewModel::cancelAdbSideload,
+                            onClick = { showCancelConfirm = true },
                             modifier = Modifier.fillMaxWidth().height(44.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusDanger),
@@ -226,10 +229,7 @@ fun SideloadTab(
                         }
                     } else {
                         Button(
-                            onClick = {
-                                onStartServiceNotice("ADB Sideload (${zipName.ifBlank { "ZIP" }})")
-                                viewModel.startAdbSideload()
-                            },
+                            onClick = { showStartConfirm = true },
                             enabled = zipUri != null && isSideloadReady,
                             modifier = Modifier.fillMaxWidth().height(44.dp),
                             shape = RoundedCornerShape(12.dp),
@@ -254,6 +254,35 @@ fun SideloadTab(
             onClearLogs = viewModel::clearLogs,
             onShareLog = viewModel::shareLogFile,
             onMessage = onMessage
+        )
+    }
+
+    if (showStartConfirm) {
+        ConfirmRemoveDialog(
+            title = "Start ADB sideload?",
+            message = "\"${zipName.ifBlank { "Selected ZIP" }}\" (${viewModel.formatBytes(zipSize)}) will be sent to the phone in recovery. " +
+                "Do not unplug the cable until it finishes. A package that does not match the phone's build can fail part-way " +
+                "or require a data wipe.",
+            confirmLabel = "Start sideload",
+            dismissLabel = "Not now",
+            onConfirm = {
+                showStartConfirm = false
+                viewModel.startAdbSideload()
+            },
+            onDismiss = { showStartConfirm = false }
+        )
+    }
+    if (showCancelConfirm) {
+        ConfirmRemoveDialog(
+            title = "Stop the sideload?",
+            message = "The package is only partly installed. Stopping now can leave the phone needing a new sideload or a factory reset.",
+            confirmLabel = "Stop sideload",
+            dismissLabel = "Keep going",
+            onConfirm = {
+                showCancelConfirm = false
+                viewModel.cancelAdbSideload()
+            },
+            onDismiss = { showCancelConfirm = false }
         )
     }
 

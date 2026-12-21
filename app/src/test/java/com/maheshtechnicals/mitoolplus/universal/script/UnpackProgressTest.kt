@@ -63,6 +63,8 @@ class UnpackProgressTest {
 
             val infoOut = ByteArrayOutputStream().also {
                 writeFieldVarint(it, 1, rawBytes.size.toLong())
+                // AOSP full OTAs always carry the partition hash; the extractor now requires it.
+                writeFieldBytes(it, 2, java.security.MessageDigest.getInstance("SHA-256").digest(rawBytes))
             }.toByteArray()
 
             val partOut = ByteArrayOutputStream().also {

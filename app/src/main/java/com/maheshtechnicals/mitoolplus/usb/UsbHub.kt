@@ -200,7 +200,9 @@ object UsbHub {
                     // Lock state: any fastboot device can answer it. Keep the last known value across the
                     // Bootloader <-> FastbootD switch of the same phone, then confirm it with a fresh probe.
                     val serialKey = info?.serialNumber?.takeIf { it.isNotBlank() } ?: fbDev?.serialNumber.orEmpty()
-                    cachedUnlocked = lastKnownLock[serialKey]
+                    // A placeholder serial ("Device", 0123456789ABCDEF...) is shared by different phones: never carry state by it.
+                    val serialIsReal = !com.maheshtechnicals.mitoolplus.universal.fastboot.ReconnectIdentityMatcher.isPlaceholderSerial(serialKey)
+                    cachedUnlocked = if (serialIsReal) lastKnownLock[serialKey] else null
                     if (fbDev != null) scheduleLockProbe(fbDev, devId, userspace, serialKey)
                     // Only query Xiaomi bootloader-only vars (anti/board/soc) on Xiaomi VID & non-userspace;
                     // `oem get_token` stays lazy until Mi Unlock explicitly requests it.
@@ -285,7 +287,9 @@ object UsbHub {
                 if (state != null) {
                     if (lastMiQueryDeviceId != deviceId) return@launch
                     cachedUnlocked = state
-                    if (serialKey.isNotBlank()) lastKnownLock[serialKey] = state
+                    if (serialKey.isNotBlank() &&
+                        !com.maheshtechnicals.mitoolplus.universal.fastboot.ReconnectIdentityMatcher.isPlaceholderSerial(serialKey)
+                    ) lastKnownLock[serialKey] = state
                     _miDeviceState.value = _miDeviceState.value.let {
                         if (it.mode == ConnectionMode.FASTBOOT) it.copy(bootloaderUnlocked = state) else it
                     }

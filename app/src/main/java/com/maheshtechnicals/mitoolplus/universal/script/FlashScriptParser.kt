@@ -27,7 +27,7 @@ object FlashScriptParser {
             .substringBeforeLast('.')
             .lowercase()
             .trim()
-        val stem = noExt.removeSuffix("_a").removeSuffix("_b")
+        val stem = noExt.removeSuffix("_ab").removeSuffix("_a").removeSuffix("_b")   // Xiaomi "_ab" = both slots
         return when {
             stem == "super_empty" || stem.startsWith("super_empty") || stem.endsWith("_super_empty") -> "super_empty"
             stem == "preloader_raw" || stem.startsWith("preloader") -> "preloader"
@@ -197,16 +197,88 @@ object FlashScriptParser {
             if (task != null) {
                 tasks.add(task)
                 taskId++
+                if (fastbootMentions(entry.text) > 1) {
+                    blockingIssues.add("Line ${entry.lineNumber}: several fastboot commands on one line (&&, ||, ;) are not supported; only the first is in the plan")
+                }
+            } else if (looksLikeFastbootWrite(entry.text)) {
+                blockingIssues.add("Line ${entry.lineNumber}: could not understand '${entry.text.trim().take(80)}'; it is NOT in the plan")
             }
         }
 
-        classifyPhases(tasks)
+        val slotted = normalizeFlashSlots(tasks, blockingIssues)
+        classifyPhases(slotted)
         val expectedProduct = extractExpectedProduct(scriptContent)
         return ScriptParseResult(
-            tasks = tasks,
+            tasks = slotted,
             blockingIssues = blockingIssues.distinct(),
             expectedProduct = expectedProduct
         )
+    }
+
+    private val FASTBOOT_WORD = Regex("""(?<![\w-])(?:termux-)?fastboot(?![\w-])""", RegexOption.IGNORE_CASE)
+    private val NOT_A_COMMAND = Regex("""^\s*(?:@?echo|printf|print|rem|@rem|::|#|//)\b|^\s*(?:#|::)""", RegexOption.IGNORE_CASE)
+    private val FASTBOOT_WRITE = Regex(
+        """\b(?:flash|flash:raw|flashall|update|erase|format|wipe-super|delete-logical-partition|create-logical-partition|""" +
+            """resize-logical-partition|set_active|--set-active|oem|flashing|boot|snapshot-update|-w)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun fastbootMentions(text: String): Int =
+        if (NOT_A_COMMAND.containsMatchIn(text)) 0 else FASTBOOT_WORD.findAll(text).count()
+
+    /** A line that calls fastboot with a writing verb but produced no task: it must not vanish from the plan silently. */
+    private fun looksLikeFastbootWrite(text: String): Boolean =
+        !NOT_A_COMMAND.containsMatchIn(text) && FASTBOOT_WORD.containsMatchIn(text) &&
+            FASTBOOT_WRITE.containsMatchIn(text.substringAfter(FASTBOOT_WORD.find(text)!!.value))
+
+    /** Partitions that exist once per device; `--slot=` does not suffix them (AOSP fastboot checks `has-slot:`). */
+    private val SLOTLESS_PARTITIONS = setOf(
+        "super", "super_empty", "userdata", "metadata", "cache", "misc", "frp", "persist", "devinfo", "efs", "modemst1", "modemst2", "fsg", "fsc"
+    )
+
+    /**
+     * Makes `--slot=` visible and real: the executor only sends the partition name, so `--slot=all` used to write one slot
+     * and `--slot=b` the active one while the plan showed neither (audit B1). A slot of a or b becomes `<part>_a/_b`,
+     * `all` becomes one task per slot, and anything that cannot be resolved without the phone (`other`, `current`,
+     * unresolved variables) is reported as a blocking issue instead of being guessed.
+     */
+    internal fun normalizeFlashSlots(tasks: List<FlashTask>, issues: MutableList<String>): List<FlashTask> {
+        val out = mutableListOf<FlashTask>()
+        for (task in tasks) {
+            val slot = task.slot?.trim()?.lowercase()
+            if (task.type != TaskType.FLASH || slot.isNullOrEmpty()) {
+                out += task
+                continue
+            }
+            val base = task.partition
+            val explicit = when {
+                base.endsWith("_a") -> "a"
+                base.endsWith("_b") -> "b"
+                else -> null
+            }
+            fun named(target: String): FlashTask {
+                val name = if (explicit != null || CommandPolicy.stripSlot(base) in SLOTLESS_PARTITIONS) base else "${base}_$target"
+                return task.copy(
+                    partition = name,
+                    slot = target,
+                    rawCommandLine = listOf("fastboot", "flash", name, task.fileName).filter { it.isNotBlank() }.joinToString(" ")
+                )
+            }
+            when (slot) {
+                "a", "b" -> {
+                    if (explicit != null && explicit != slot) {
+                        issues += "Line ${task.sourceLine}: --slot=$slot conflicts with the partition name '$base'"
+                    } else out += named(slot)
+                }
+                "all" -> if (explicit != null) out += named(explicit) else {
+                    val unslotted = CommandPolicy.stripSlot(base) in SLOTLESS_PARTITIONS
+                    out += named("a")
+                    if (!unslotted) out += named("b")
+                }
+                else -> issues += "Line ${task.sourceLine}: --slot=$slot cannot be resolved without the phone; choose a or b explicitly"
+            }
+        }
+        return out.mapIndexed { index, t -> t.copy(id = index + 1) }
     }
 
     private fun extractExpectedProduct(scriptContent: String): String? {
@@ -572,8 +644,15 @@ object FlashScriptParser {
                     }
                     continue
                 }
-                val items = substituteVars(values).trim().trim('"', '\'').split(separator)
-                    .filter { it.matches(Regex("""[A-Za-z0-9_.-]+""")) }
+                val rawItems = substituteVars(values).trim().trim('"', '\'').split(separator).filter { it.isNotBlank() }
+                val items = rawItems.filter { it.matches(Regex("""[A-Za-z0-9_.-]+""")) }
+                // A list that is dynamic ($(cat x), *.img, an unresolved variable) is only partly known: dropping the rest
+                // silently would flash a subset of the ROM and call it the whole plan (audit B7).
+                if ((items.size != rawItems.size || values.contains("$(") || values.contains('`') || values.contains('*')) &&
+                    containsFastbootWrite(body)
+                ) {
+                    blockingIssues.add("Line ${item.lineNumber}: Loop list '${values.trim()}' cannot be fully expanded; its fastboot commands are not in the plan")
+                }
                 for (loopVal in items) {
                     for (instruction in body) {
                         val instText = if (batch != null) {

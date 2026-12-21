@@ -102,18 +102,23 @@ class FlashScriptParserTest {
         """.trimIndent()
 
         val tasks = FlashScriptParser.parseScript(batScript)
-        assertEquals(6, tasks.size)
-        assertEquals("boot", tasks[0].partition)
+        // `--slot=all` is now explicit: one task per slot (audit B1), so 9 steps instead of 6.
+        assertEquals(9, tasks.size)
+        assertEquals("boot_a", tasks[0].partition)
         assertEquals("boot.img", tasks[0].fileName)
-        assertEquals("all", tasks[0].slot)
+        assertEquals("a", tasks[0].slot)
         assertEquals(FlashingPhase.FIRMWARE_BOOTLOADER, tasks[0].phase)
+        assertEquals("boot_b", tasks[1].partition)
+        assertEquals("b", tasks[1].slot)
 
-        assertEquals(TaskType.REBOOT_FASTBOOT, tasks[3].type)
-        assertEquals(FlashingPhase.FASTBOOTD_TRANSITION, tasks[3].phase)
+        assertEquals("vbmeta", tasks[4].partition)
+        assertEquals(TaskType.REBOOT_FASTBOOT, tasks[5].type)
+        assertEquals(FlashingPhase.FASTBOOTD_TRANSITION, tasks[5].phase)
 
-        assertEquals("system", tasks[4].partition)
-        assertEquals("system.img", tasks[4].fileName)
-        assertEquals(FlashingPhase.LOGICAL_DYNAMIC, tasks[4].phase)
+        assertEquals("system_a", tasks[6].partition)
+        assertEquals("system.img", tasks[6].fileName)
+        assertEquals(FlashingPhase.LOGICAL_DYNAMIC, tasks[6].phase)
+        assertEquals("system_b", tasks[7].partition)
     }
 
     @Test
@@ -884,6 +889,8 @@ class FlashScriptParserTest {
 
             val infoOut = java.io.ByteArrayOutputStream().also {
                 writeFieldVarint(it, 1, rawBytes.size.toLong())
+                // AOSP full OTAs always carry the partition hash; the extractor now requires it.
+                writeFieldBytes(it, 2, java.security.MessageDigest.getInstance("SHA-256").digest(rawBytes))
             }.toByteArray()
 
             val partOut = java.io.ByteArrayOutputStream().also {

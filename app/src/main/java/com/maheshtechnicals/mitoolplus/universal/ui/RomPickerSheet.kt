@@ -270,7 +270,14 @@ fun UniversalFilePickerDialog(
                                                 )
                                             )
                                         }.onFailure {
-                                            context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                            // Some OEM / TV / work-profile builds have neither screen: fall back to the system
+                                            // pickers instead of crashing (audit E11).
+                                            runCatching {
+                                                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                            }.onFailure {
+                                                onDismiss()
+                                                onFallbackSafDocument()
+                                            }
                                         }
                                     } else {
                                         legacyPermissionLauncher.launch(
@@ -595,7 +602,7 @@ private fun TargetChip(name: String, selected: Boolean, onClick: () -> Unit) {
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             color = if (selected) MiCyan else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 9.dp)

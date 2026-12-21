@@ -30,6 +30,10 @@ import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
 
 object AdbConstants {
+    /** A recovery that sends nothing for this long during a Mi-Assistant sideload is treated as gone. */
+    const val SIDELOAD_IDLE_LIMIT_MS = 15 * 60_000L
+    /** adbd negotiates at most 1 MiB of payload; anything larger is a corrupt header (was 16 MiB). */
+    const val MAX_INBOUND_PAYLOAD = 4 * 1024 * 1024
     const val A_SYNC = 0x434e5953
     const val A_CNXN = 0x4e584e43
     const val A_OPEN = 0x4e45504f
@@ -140,7 +144,7 @@ data class AdbMessage(
             val dataCheck = buffer.int
             val magic = buffer.int
 
-            if (command xor -0x1 != magic || dataLength < 0 || dataLength > 16 * 1024 * 1024) return null
+            if (command xor -0x1 != magic || dataLength < 0 || dataLength > AdbConstants.MAX_INBOUND_PAYLOAD) return null
             return AdbMessage(command, arg0, arg1, dataLength, dataCheck, magic)
         }
 
@@ -1325,13 +1329,18 @@ class AdbUsbDevice(
                 var phase = 1
                 var finalMessage = ""
                 var remoteId = 0
+                var idleMs = 0L
                 val readBuf = ByteBuffer.allocate(chunkSize)
                 val packetBuf = ByteArray(maxChunk)
 
                 while (!closed && !isCancelled()) {
                     val pkt = when (val outcome = readPacketOutcome(60_000)) {
-                        is ReadOutcome.Packet -> outcome.message
-                        is ReadOutcome.Timeout -> continue
+                        is ReadOutcome.Packet -> { idleMs = 0L; outcome.message }
+                        is ReadOutcome.Timeout -> {
+                            idleMs += 60_000L
+                            if (idleMs >= AdbConstants.SIDELOAD_IDLE_LIMIT_MS) error("Recovery stopped responding during the Mi-Assistant sideload")
+                            continue
+                        }
                         is ReadOutcome.IoError -> error("USB connection lost during Mi-Assistant sideload")
                     }
                     if (pkt.arg1 != localId) continue
@@ -1369,7 +1378,12 @@ class AdbUsbDevice(
                         break
                     }
 
-                    val blockIndex = msg.trim().toLongOrNull() ?: 0L
+                    // A short non-numeric message is not a block request; never answer it with block 0.
+                    val blockIndex = msg.trim().toLongOrNull()
+                    if (blockIndex == null || blockIndex < 0L) {
+                        sendOkay(localId, remoteId)
+                        continue
+                    }
                     val offset = blockIndex * chunkSize.toLong()
                     if (offset >= totalBytes) {
                         sendClose(localId, remoteId)
@@ -1407,6 +1421,12 @@ class AdbUsbDevice(
                     }
                 }
                 if (isCancelled()) error("Sideload cancelled by user")
+                // Success is only DONEDONE (returned above) or a clean close after the device has read every block.
+                // A USB drop or an early CLSE must never be reported as a finished sideload (audit A7).
+                if (closed) error("USB connection lost during Mi-Assistant sideload")
+                if (pass1Blocks.size < totalBlocks) {
+                    error("Recovery closed the sideload before the package was fully read (${pass1Blocks.size}/$totalBlocks blocks)")
+                }
                 if (finalMessage.contains("fail", ignoreCase = true) ||
                     finalMessage.contains("error", ignoreCase = true) ||
                     finalMessage.contains("abort", ignoreCase = true)

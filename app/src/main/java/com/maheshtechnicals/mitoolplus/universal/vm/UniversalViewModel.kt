@@ -51,6 +51,7 @@ import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -347,6 +348,18 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private var romExtractJob: Job? = null
+    private var romLoadJob: Job? = null
+    private var singleFlashJob: Job? = null
+    private var cleanupJob: Job? = null
+
+    /** A ROM may only be swapped while nothing reads from the current one (audit D7). */
+    private fun canStartRomLoad(): Boolean {
+        if (isFlashingActive.value || UsbHub.isBusy.value || _zipProgress.value.isExtracting || _isSinglePartitionFlashing.value) {
+            showWorkspaceBanner(false, "Wait for the running operation to finish before loading another ROM.")
+            return false
+        }
+        return true
+    }
     @Volatile private var isSelectiveCancelled = false
 
     private val _sideloadZipUri = MutableStateFlow<Uri?>(null)
@@ -389,6 +402,16 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
 
+    /**
+     * Last line of defence for every background task: an exception from the device layer, a ContentResolver or a parser
+     * becomes a log line and a banner instead of killing the app in the middle of an operation (audit D9).
+     */
+    private val vmHandler = CoroutineExceptionHandler { _, t ->
+        UniLogger.logError("Unhandled error in a background task", t)
+        flashExecutor.addLog("✗ Unexpected error: ${t.message ?: t.javaClass.simpleName}")
+        showWorkspaceBanner(false, t.message ?: "Unexpected error")
+    }
+
     init {
         UsbHub.start(context)
         flashExecutor.addLog("Universal Flasher ready")
@@ -405,18 +428,32 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     internal fun handleForegroundServiceTermination(isTimeout: Boolean) {
+        val anythingRunning = isFlashingActive.value || isSideloading.value || _isGrabbingLogs.value ||
+            _isSinglePartitionFlashing.value || _zipProgress.value.isExtracting || isSelectiveExtracting.value
+        if (!anythingRunning) return          // a stale notification must not rewrite the state of a finished run (audit D21)
         if (isFlashingActive.value) flashExecutor.cancel()
         if (isSideloading.value) cancelAdbSideload()
         if (_isGrabbingLogs.value) cancelGrabDeviceLogs()
+        if (_zipProgress.value.isExtracting) cancelRomExtraction()
+        if (isSelectiveExtracting.value) cancelSelectiveZipExtraction()
         if (_isSinglePartitionFlashing.value) {
-            flashExecutor.cancel()
-            _isSinglePartitionFlashing.value = false
-            _singlePartitionStatusText.value = if (isTimeout) "Stopped: service time limit reached" else "Cancelled"
+            // Cancel the job that owns the USB write. The flag is cleared by that job when the write has really ended;
+            // clearing it here would claim "Cancelled" while bytes are still being written (audit D3).
+            singleFlashJob?.cancel()
+            _singlePartitionStatusText.value = if (isTimeout) "Stopping: service time limit reached" else "Cancelling..."
         }
         if (isTimeout) {
             flashExecutor.addLog("✗ Stopped: foreground service time budget reached")
             showWorkspaceBanner(false, "Foreground service time limit reached — transfer stopped safely.")
         }
+    }
+
+    /** Cancel for a single-partition flash (the Partition tab asks for confirmation first). */
+    fun cancelSingleFlash() {
+        if (!_isSinglePartitionFlashing.value) return
+        singleFlashJob?.cancel()
+        _singlePartitionStatusText.value = "Cancelling..."
+        flashExecutor.addLog("Cancelling the partition flash...")
     }
 
     fun shareLogFile() = UniLogger.shareLogFile(context)
@@ -430,7 +467,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun dismissWorkspaceBanner() {
-        _workspaceBanner.value = _workspaceBanner.value.copy(visible = false)
+        _workspaceBanner.update { it.copy(visible = false) }
     }
 
     fun scanDevices(force: Boolean = false) {
@@ -521,7 +558,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addOrReplacePartitionFiles(uris: List<Uri>) {
         if (uris.isEmpty() || isFlashingActive.value || UsbHub.isBusy.value) return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             overrideMutex.withLock {
                 val selected = uris.map { uri ->
                     val name = resolveFileNameAndSize(uri).first.substringAfterLast('/').substringAfterLast('\\')
@@ -541,7 +578,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         if (isFlashingActive.value || UsbHub.isBusy.value) return
         val chosen = newTarget?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9_]+")) }?.lowercase()
         if (newTarget != null && chosen == null) return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             overrideMutex.withLock {
                 if (unknownPartitionImages.value.firstOrNull() != candidate) return@withLock
                 unknownPartitionImages.update { it.drop(1) }
@@ -588,47 +625,64 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** Replacement files may only change while nothing reads them: a flash resolves its images from these folders (audit B12/D27). */
+    private fun overridesMayChange(): Boolean {
+        if (isFlashingActive.value || UsbHub.isBusy.value || _isSinglePartitionFlashing.value || _zipProgress.value.isExtracting) {
+            showWorkspaceBanner(false, "Wait for the running operation to finish before changing replacement files.")
+            return false
+        }
+        return true
+    }
+
     fun remapPartitionOverride(overrideId: String, newTargetStem: String) {
         val cleanStem = FlashScriptParser.normalizePartitionStem(newTargetStem)
-        if (cleanStem.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val current = _partitionOverrides.value.toMutableList()
-            val targetIdx = current.indexOfFirst { it.id == overrideId }
-            if (targetIdx < 0) return@launch
+        if (cleanStem.isBlank() || !overridesMayChange()) return
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            overrideMutex.withLock {
+                val current = _partitionOverrides.value.toMutableList()
+                val targetIdx = current.indexOfFirst { it.id == overrideId }
+                if (targetIdx < 0) return@withLock
 
-            val targetItem = current[targetIdx].copy(targetStem = cleanStem)
-            current.forEachIndexed { idx, item ->
-                if (idx != targetIdx && item.targetStem == cleanStem) runCatching { item.cachedFile.delete() }
+                val targetItem = current[targetIdx].copy(targetStem = cleanStem)
+                current.forEachIndexed { idx, item ->
+                    if (idx != targetIdx && item.targetStem == cleanStem) runCatching { item.cachedFile.delete() }
+                }
+                current.removeAll { it.id != overrideId && it.targetStem == cleanStem }
+                val updatedIdx = current.indexOfFirst { it.id == overrideId }
+                if (updatedIdx >= 0) current[updatedIdx] = targetItem
+
+                _partitionOverrides.value = current
+                syncOverridesToWorkspaceAndMap()
+                rebuildActiveTasks()
             }
-            current.removeAll { it.id != overrideId && it.targetStem == cleanStem }
-            val updatedIdx = current.indexOfFirst { it.id == overrideId }
-            if (updatedIdx >= 0) current[updatedIdx] = targetItem
-
-            _partitionOverrides.value = current
-            syncOverridesToWorkspaceAndMap()
-            rebuildActiveTasks()
         }
     }
 
     fun removePartitionOverride(overrideId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val current = _partitionOverrides.value.toMutableList()
-            val removed = current.firstOrNull { it.id == overrideId } ?: return@launch
-            runCatching { removed.cachedFile.delete() }
-            current.removeAll { it.id == overrideId }
-            _partitionOverrides.value = current
-            syncOverridesToWorkspaceAndMap()
-            rebuildActiveTasks()
+        if (!overridesMayChange()) return
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            overrideMutex.withLock {
+                val current = _partitionOverrides.value.toMutableList()
+                val removed = current.firstOrNull { it.id == overrideId } ?: return@withLock
+                runCatching { removed.cachedFile.delete() }
+                current.removeAll { it.id == overrideId }
+                _partitionOverrides.value = current
+                syncOverridesToWorkspaceAndMap()
+                rebuildActiveTasks()
+            }
         }
     }
 
     fun clearPartitionOverrides() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _partitionOverrides.value.forEach { runCatching { it.cachedFile.delete() } }
-            _partitionOverrides.value = emptyList()
-            File(context.cacheDir, "custom_overrides").deleteRecursively()
-            syncOverridesToWorkspaceAndMap()
-            rebuildActiveTasks()
+        if (!overridesMayChange()) return
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            overrideMutex.withLock {
+                _partitionOverrides.value.forEach { runCatching { it.cachedFile.delete() } }
+                _partitionOverrides.value = emptyList()
+                File(context.cacheDir, "custom_overrides").deleteRecursively()
+                syncOverridesToWorkspaceAndMap()
+                rebuildActiveTasks()
+            }
         }
     }
 
@@ -968,7 +1022,13 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** @param deleteExtractedFiles also removes the unpacked images from app storage (Android/data/.../uni_extracted_rom). */
     fun clearLoadedRom(deleteExtractedFiles: Boolean = false) {
-        if (deleteExtractedFiles) RomZipExtractor.cleanupExtractedDirectory(context)
+        // Deleting gigabytes must not block the UI thread; a following extraction waits for this job (audit D11).
+        if (deleteExtractedFiles) {
+            cleanupJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
+                RomZipExtractor.cleanupExtractedDirectory(context)
+                refreshExtractedStorage()
+            }
+        }
         _loadedScriptName.value = ""
         _loadedSourceKind.value = ""
         publishPlan(emptyList())
@@ -1000,10 +1060,12 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     fun cleanExtractedFiles() {
         if (_zipProgress.value.isExtracting || isFlashingActive.value || isSelectiveExtracting.value) return
         if (_loadedSourceKind.value == "archive") clearLoadedRom(deleteExtractedFiles = true)
-        else RomZipExtractor.cleanupExtractedDirectory(context)
         deleteTemporaryImages()
-        flashExecutor.addLog("✓ Extracted files cleaned up")
-        refreshExtractedStorage()
+        cleanupJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            RomZipExtractor.cleanupExtractedDirectory(context)
+            flashExecutor.addLog("✓ Extracted files cleaned up")
+            refreshExtractedStorage()
+        }
     }
 
     /** Deletes images extracted with "save to storage" off, and unloads them from the single-image flasher. */
@@ -1020,8 +1082,10 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         if (_lastSelectiveExtractResult.value?.destinationDisplayPath == RomZipExtractor.TEMPORARY_DESTINATION_LABEL) {
             _lastSelectiveExtractResult.value = null
         }
-        RomZipExtractor.deleteTemporaryImages(context)
-        refreshExtractedStorage()
+        cleanupJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            RomZipExtractor.deleteTemporaryImages(context)
+            refreshExtractedStorage()
+        }
     }
 
     // ---- ROM Loaders ----
@@ -1031,8 +1095,9 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         clearLoadedRom()
         _isLogExpanded.value = true
         _zipProgress.value = ZipExtractionProgress(isExtracting = true, statusMessage = "Reading ROM package...")
-        romExtractJob = viewModelScope.launch(Dispatchers.IO) {
+        romExtractJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
           try {
+            cleanupJob?.join()
             flashExecutor.resetProgress()
             File(context.cacheDir, "custom_overrides_backup").deleteRecursively()
             val fileName = resolveFileNameAndSize(zipUri).first
@@ -1086,7 +1151,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     fun cancelRomExtraction() {
         val job = romExtractJob ?: return
         if (!_zipProgress.value.isExtracting) return
-        _zipProgress.value = _zipProgress.value.copy(statusMessage = "Cancelling…")
+        _zipProgress.update { it.copy(statusMessage = "Cancelling…") }
         job.cancel()
     }
 
@@ -1115,8 +1180,10 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun loadRomFolder(uri: Uri) {
+        if (!canStartRomLoad()) return
         flashExecutor.resetProgress()
-        viewModelScope.launch(Dispatchers.IO) {
+        romLoadJob?.cancel()
+        romLoadJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             try {
                 val folder = DocumentFile.fromTreeUri(context, uri)
                 if (folder == null || !folder.isDirectory) {
@@ -1158,8 +1225,10 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun loadRomFromDirectory(dir: File) {
+        if (!canStartRomLoad()) return
         flashExecutor.resetProgress()
-        viewModelScope.launch(Dispatchers.IO) {
+        romLoadJob?.cancel()
+        romLoadJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             try {
                 if (!dir.exists() || !dir.isDirectory) {
                     flashExecutor.addLog("✗ Invalid ROM folder path")
@@ -1199,7 +1268,9 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadRomFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!canStartRomLoad()) return
+        romLoadJob?.cancel()
+        romLoadJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             try {
                 flashExecutor.resetProgress()
                 val fileMap = mutableMapOf<String, Uri>()
@@ -1269,7 +1340,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             val files = activeFileMap.toMap()
-            resizePlanJob = viewModelScope.launch {
+            resizePlanJob = viewModelScope.launch(vmHandler) {
                 val result = try {
                     Result.success(withContext(Dispatchers.IO) {
                         val preparing = coroutineContext
@@ -1381,6 +1452,10 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             showWorkspaceBanner(false, "Bootloader or FastbootD not detected")
             return
         }
+        productMismatch(scriptExpectedProduct, deviceInfo.value?.productName)?.let {
+            showWorkspaceBanner(false, it)
+            return
+        }
         if (UsbHub.isBusy.value) {
             showWorkspaceBanner(false, "Another operation is running (${UsbHub.busyReason.value ?: "busy"})")
             return
@@ -1394,7 +1469,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         val avbLabel = if (_disableVbmetaVerity.value) "Disabled (Port ROM)" else "Default (Verified)"
         flashExecutor.addLog("Plan: $wipeLabel • Slot ${_selectedRomSlot.value.uppercase()} • dm-verity: $avbLabel")
 
-        viewModelScope.launch {
+        viewModelScope.launch(vmHandler) {
             val res = UsbHub.runExclusive("Universal ROM Flash") {
                 if (_parsedTasks.value !== tasks || _preparingResizePlan.value || _resizePlanError.value != null) {
                     return@runExclusive false
@@ -1407,16 +1482,37 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 showWorkspaceBanner(false, it.message ?: "Another operation is running")
             }.onSuccess { success ->
                 if (success) {
-                    RomZipExtractor.cleanupExtractedDirectory(context)
+                    val slotLabel = _selectedRomSlot.value.uppercase()
+                    val wasArchive = _loadedSourceKind.value == "archive"
+                    withContext(Dispatchers.IO) {
+                        RomZipExtractor.cleanupExtractedDirectory(context)
+                        File(context.cacheDir, "custom_overrides_backup").deleteRecursively()
+                    }
+                    // The unpacked images are gone, so the plan that points at them must go too; otherwise a second
+                    // "Start" would write the first reachable images and fail half way (audit D10).
+                    if (wasArchive) clearLoadedRom()
                     refreshExtractedStorage()
-                    File(context.cacheDir, "custom_overrides_backup").deleteRecursively()
-                    showWorkspaceBanner(true, "ROM Flashing completed (${_selectedRomSlot.value.uppercase()})")
+                    showWorkspaceBanner(true, "ROM Flashing completed ($slotLabel)" +
+                        if (wasArchive) ". The unpacked files were removed - choose the ROM again to flash it once more." else "")
                 } else {
                     val errTxt = flashExecutor.progressFlow.value.statusMessage.ifBlank { "ROM Flashing failed" }
                     showWorkspaceBanner(false, errTxt)
                 }
             }
         }
+    }
+
+    /**
+     * The device the script was written for must be the device that is connected, checked again right before the first
+     * write: the phone can be connected after the ROM was loaded, or swapped (audit B10). Null means "fine".
+     */
+    internal fun productMismatch(expected: String?, connected: String?): String? {
+        if (expected.isNullOrBlank()) return null
+        val actual = connected?.trim().orEmpty()
+        if (actual.isBlank() || actual.equals("Unknown", true)) {
+            return "This ROM is for '$expected' but the phone's product name could not be read. Reconnect it and try again."
+        }
+        return if (actual.equals(expected, true)) null else "This ROM is for '$expected', but the connected phone is '$actual'. Nothing was flashed."
     }
 
     fun pauseExecution() = flashExecutor.pause()
@@ -1471,7 +1567,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             ?.takeIf { it.isNotBlank() } ?: "rom_package.zip"
         _inspectedZipName.value = initialName
 
-        inspectZipJob = viewModelScope.launch(Dispatchers.IO) {
+        inspectZipJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             try {
                 val (resolvedName, _) = resolveFileNameAndSize(zipUri)
                 if (inspectRequestToken.get() != token) return@launch
@@ -1535,6 +1631,13 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setSelectiveOutputTreeUri(treeUri: Uri?) {
         if (treeUri == null) {
+            _selectiveOutputTreeUri.value?.let { old ->
+                runCatching {
+                    context.contentResolver.releasePersistableUriPermission(
+                        old, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                }
+            }
             _selectiveOutputTreeUri.value = null
             val archiveName = _inspectedZipName.value
             _selectiveOutputFolderLabel.value = if (archiveName.isNotBlank()) {
@@ -1544,10 +1647,12 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
-        runCatching {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+        val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        // Each persisted grant counts against a per-app limit; give back the one the previous choice held (audit D23).
+        _selectiveOutputTreeUri.value?.takeIf { it != treeUri }?.let { old ->
+            runCatching { context.contentResolver.releasePersistableUriPermission(old, grantFlags) }
         }
+        runCatching { context.contentResolver.takePersistableUriPermission(treeUri, grantFlags) }
         val docName = DocumentFile.fromTreeUri(context, treeUri)?.name?.takeIf { it.isNotBlank() } ?: "Selected Folder"
         _selectiveOutputTreeUri.value = treeUri
         _selectiveOutputFolderLabel.value = docName
@@ -1571,7 +1676,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             percent = 1
         )
 
-        selectiveExtractJob = viewModelScope.launch(Dispatchers.IO) {
+        selectiveExtractJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             try {
                 flashExecutor.addLog("Extracting ${selected.size} image(s) from $archiveName...")
                 val result = RomZipExtractor.extractSelectedPartitionsFromZip(
@@ -1613,7 +1718,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cancelSelectiveZipExtraction() {
         isSelectiveCancelled = true
-        _selectiveExtractProgress.value = _selectiveExtractProgress.value.copy(statusMessage = "Cancelling extraction...")
+        _selectiveExtractProgress.update { it.copy(statusMessage = "Cancelling extraction...") }
         flashExecutor.addLog("Cancelling image extraction...")
     }
 
@@ -1640,7 +1745,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         val uri = _singleSelectedFileUri.value ?: return
         val selection = _singlePartitionName.value.trim().lowercase()
         val fileName = _singleSelectedFileName.value
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             UsbHub.runExclusive("Read image resize target") {
                 val device = requireFastbootDevice("Resize") ?: return@runExclusive
                 val size = flashExecutor.readImageResizeSize(uri)
@@ -1673,7 +1778,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     internal fun startSingleImageResize(review: SingleImageResizeReview) {
         if (_singleImageResizeReview.value !== review) return
         dismissSingleImageResize()
-        viewModelScope.launch {
+        viewModelScope.launch(vmHandler) {
             val result = UsbHub.runExclusive("Resize and flash image") {
                 val image = review.tasks.last()
                 if (_singleSelectedFileUri.value != image.fileUri ||
@@ -1703,6 +1808,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** Never guess a slot: writing boot/vbmeta to the wrong slot is silent and can leave the phone unbootable (audit D13). */
+    private fun slotUnknown(stem: String): Nothing = throw IllegalStateException(
+        "Cannot read the active slot of the phone. Choose the exact slot as the target, for example ${stem}_a or ${stem}_b."
+    )
+
     fun flashSinglePartition(confirmedUri: Uri? = null, confirmedTarget: String? = null) {
         if (_isSinglePartitionFlashing.value) return
         val fileUri = _singleSelectedFileUri.value ?: return
@@ -1723,7 +1833,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        singleFlashJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             UsbHub.runExclusive("Partition Flash ($partitionStem)") {
                 var activeDevice = requireFastbootDevice("Flash") ?: return@runExclusive
                 _isLogExpanded.value = true
@@ -1817,14 +1927,13 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                         rawPartition.lowercase()
                     } else {
                         when (activeDevice.getVariable("has-slot:$partitionStem")?.lowercase()) {
-                            "yes" -> "${partitionStem}_${currentSlot ?: "a"}"
+                            "yes" -> "${partitionStem}_${currentSlot ?: slotUnknown(partitionStem)}"
                             "no" -> partitionStem
                             else -> if (currentSlot != null) {
                                 fallbackPart = partitionStem
                                 "${partitionStem}_$currentSlot"
                             } else {
-                                fallbackPart = "${partitionStem}_a"
-                                partitionStem
+                                slotUnknown(partitionStem)
                             }
                         }
                     }
@@ -1914,7 +2023,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setSideloadZip(uri: Uri) {
         if (isSideloading.value) return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             val (rawName, size) = resolveFileNameAndSize(uri)
             val safeName = if (rawName.isNotBlank() && rawName != "unknown.img") rawName else "sideload_package.zip"
             _sideloadZipUri.value = uri
@@ -1943,13 +2052,23 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cancelAdbSideload() {
         isSideloadCancelled = true
-        _sideloadProgress.value = _sideloadProgress.value.copy(statusMessage = "Cancelling ADB sideload...")
+        // Do not overwrite a run that has just finished: only an unfinished transfer shows "Cancelling" (audit D20).
+        _sideloadProgress.update {
+            if (it.state == AdbSideloadState.COMPLETED || it.state == AdbSideloadState.FAILED || it.state == AdbSideloadState.CANCELLED) it
+            else it.copy(statusMessage = "Cancelling ADB sideload...")
+        }
         flashExecutor.addLog("Cancelling ADB sideload...")
     }
 
     fun enterAdbSideloadMode() {
         if (isSideloading.value) return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            // Same lease as every other short USB action: a reboot must never land between two commands of a flash (audit D1).
+            if (!UsbHub.tryAcquire("Enter sideload mode")) {
+                showWorkspaceBanner(false, "Another operation is running (${UsbHub.busyReason.value ?: "busy"}). Wait for it to finish first.")
+                return@launch
+            }
+            try {
             val mode = usbManager.modeFlow.value
             val adb = usbManager.adbDeviceFlow.value
             if (mode == FastbootMode.ADB_SIDELOAD) {
@@ -1975,6 +2094,9 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 showWorkspaceBanner(false, "Connect device in ADB, Recovery, or Fastboot first")
             }
+            } finally {
+                UsbHub.release()
+            }
         }
     }
 
@@ -1996,7 +2118,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
         _isLogExpanded.value = true
         isSideloadCancelled = false
-        sideloadJob = viewModelScope.launch(Dispatchers.IO) {
+        sideloadJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             UsbHub.runExclusive("ADB Sideload ($fileName)") {
                 executeSideloadInternal(zipUri, fileName, _sideloadZipSize.value, adb)
             }.onFailure {
@@ -2036,7 +2158,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             if (!useDirectSeekablePfd) {
-                _sideloadProgress.value = _sideloadProgress.value.copy(statusMessage = "Buffering package for sideload...")
+                _sideloadProgress.update { it.copy(statusMessage = "Buffering package for sideload...") }
                 val cacheDir = File(context.cacheDir, "sideload_tmp").apply { if (!exists()) mkdirs() }
                 // Abandoned spool files from a killed run must never be mistaken for this selection (audit A05).
                 cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
@@ -2101,23 +2223,23 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             )
 
             return if (isSideloadCancelled) {
-                _sideloadProgress.value = _sideloadProgress.value.copy(state = AdbSideloadState.CANCELLED, statusMessage = "Sideload cancelled")
+                _sideloadProgress.update { it.copy(state = AdbSideloadState.CANCELLED, statusMessage = "Sideload cancelled") }
                 showWorkspaceBanner(false, "ADB Sideload cancelled")
                 false
             } else if (ok) {
-                _sideloadProgress.value = _sideloadProgress.value.copy(state = AdbSideloadState.COMPLETED, percent = 100, uniqueBytesSent = effectiveBytes, totalBytes = effectiveBytes, statusMessage = msg)
+                _sideloadProgress.update { it.copy(state = AdbSideloadState.COMPLETED, percent = 100, uniqueBytesSent = effectiveBytes, totalBytes = effectiveBytes, statusMessage = msg) }
                 flashExecutor.addLog("✓ $msg ($fileName)")
                 showWorkspaceBanner(true, "ADB Sideload completed ($fileName)")
                 true
             } else {
-                _sideloadProgress.value = _sideloadProgress.value.copy(state = AdbSideloadState.FAILED, statusMessage = msg)
+                _sideloadProgress.update { it.copy(state = AdbSideloadState.FAILED, statusMessage = msg) }
                 flashExecutor.addLog("✗ Sideload failed: $msg")
                 showWorkspaceBanner(false, msg.ifBlank { "ADB Sideload failed" })
                 false
             }
         } catch (e: Exception) {
             val err = e.message ?: "Sideload error"
-            _sideloadProgress.value = _sideloadProgress.value.copy(state = AdbSideloadState.FAILED, statusMessage = err)
+            _sideloadProgress.update { it.copy(state = AdbSideloadState.FAILED, statusMessage = err) }
             flashExecutor.addLog("✗ Sideload error: $err")
             showWorkspaceBanner(false, err)
             return false
@@ -2135,7 +2257,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             showWorkspaceBanner(false, "Another operation is running (${UsbHub.busyReason.value ?: "busy"})")
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             UsbHub.runExclusive("Format Data") {
                 val dev = requireFastbootDevice("Format data") ?: run {
                     showWorkspaceBanner(false, "Connect in Bootloader mode to format userdata")
@@ -2187,7 +2309,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         _grabLogsProgressPercent.value = 2
         _grabLogsStatusText.value = "Starting diagnostic log capture..."
 
-        grabLogsJob = viewModelScope.launch(Dispatchers.IO) {
+        grabLogsJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             UsbHub.runExclusive("Grab Device Logs") {
                 try {
                     val res = DeviceLogCollector.collectAndPackageLogs(
@@ -2267,7 +2389,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             showWorkspaceBanner(false, "Confirm the EDL reboot first.")
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             if (!UsbHub.tryAcquire("Reboot")) {
                 showWorkspaceBanner(false, "Another operation is running (${UsbHub.busyReason.value ?: "busy"}) - try again when it finishes")
                 return@launch
@@ -2344,7 +2466,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setActiveSlot(slot: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             if (!UsbHub.tryAcquire("Slot switch")) {
                 showWorkspaceBanner(false, "Another operation is running (${UsbHub.busyReason.value ?: "busy"}) - try again when it finishes")
                 return@launch
@@ -2402,13 +2524,12 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun appendTerminalLine(line: String) {
         flashExecutor.addLog(line)
-        val cur = _commandRunnerState.value
-        _commandRunnerState.value = cur.copy(terminalLines = (cur.terminalLines + line).takeLast(300))
+        _commandRunnerState.update { it.copy(terminalLines = (it.terminalLines + line).takeLast(300)) }
     }
 
     /** [confirmedDestructive] must be true only when the user accepted the destructive-command dialog for THIS text. */
     fun executeCustomCommand(raw: String, confirmedDestructive: Boolean = false) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
             if (!UsbHub.tryAcquire("Terminal command")) {
                 appendTerminalLine("✗ Another operation is running (${UsbHub.busyReason.value ?: "busy"}). Nothing was sent.")
                 return@launch
@@ -2420,7 +2541,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 // Second line of defence behind the UI dialog: the same policy, checked right before dispatch (audit F14).
                 if (CommandPolicy.isDestructive(rawTrim) && !confirmedDestructive) {
                     appendTerminalLine("✗ '$rawTrim' can erase data or change the partition layout. It needs explicit confirmation - nothing was sent.")
-                    _commandRunnerState.value = _commandRunnerState.value.copy(status = CommandRunStatus.FAILED, statusText = "Confirmation required")
+                    _commandRunnerState.update { it.copy(status = CommandRunStatus.FAILED, statusText = "Confirmation required") }
                     return@launch
                 }
     
@@ -2435,12 +2556,12 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 )
     
                 fun markSuccess(text: String) {
-                    _commandRunnerState.value = _commandRunnerState.value.copy(status = CommandRunStatus.SUCCESS, statusText = text)
+                    _commandRunnerState.update { it.copy(status = CommandRunStatus.SUCCESS, statusText = text) }
                     showWorkspaceBanner(true, text)
                 }
     
                 fun markFailed(text: String) {
-                    _commandRunnerState.value = _commandRunnerState.value.copy(status = CommandRunStatus.FAILED, statusText = text)
+                    _commandRunnerState.update { it.copy(status = CommandRunStatus.FAILED, statusText = text) }
                     showWorkspaceBanner(false, text)
                 }
     

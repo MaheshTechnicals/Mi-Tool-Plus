@@ -33,9 +33,7 @@ class DownloadForegroundService : Service() {
             if (!started) {
                 val placeholder = NotificationCompat.Builder(this, CHANNEL)
                     .setSmallIcon(R.mipmap.ic_launcher).setContentTitle("Downloads").build()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                    startForeground(ID, placeholder, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                else startForeground(ID, placeholder)
+                enterForeground(placeholder)
             }
             release()
             started = false
@@ -45,10 +43,15 @@ class DownloadForegroundService : Service() {
         }
         val notification = build(active)
         if (!started) {
+            if (!enterForeground(notification)) {
+                // Android refused (for example the 6 h dataSync budget is used up): downloads keep running while the app is
+                // open and resume from their saved map; do not retry in a loop (audit D12).
+                timedOut = true
+                release()
+                stopSelf()
+                return START_NOT_STICKY
+            }
             started = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            else startForeground(ID, notification)
         } else getSystemService(NotificationManager::class.java)?.notify(ID, notification)
         acquire()
         return START_NOT_STICKY
@@ -56,8 +59,22 @@ class DownloadForegroundService : Service() {
 
     /** Downloads resume from their saved map, so a timeout just stops the service cleanly (audit U09). */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        // Starting dataSync again before the user returns to the app throws; remember it so refresh() does not try.
+        timedOut = true
+        started = false
+        release()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun enterForeground(notification: Notification): Boolean = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else startForeground(ID, notification)
+        true
+    } catch (e: Exception) {
+        com.maheshtechnicals.mitoolplus.universal.util.UniLogger.logError("Download service could not enter the foreground: ${e.message}")
+        false
     }
 
     override fun onDestroy() { started = false; release(); super.onDestroy() }
@@ -115,13 +132,19 @@ class DownloadForegroundService : Service() {
         private const val CHANNEL = "mitoolplus_rom_downloads"
         private const val ID = 4202
         @Volatile private var started = false
+        /** True after the system stopped or refused the service; cleared by the next user-initiated refresh. */
+        @Volatile private var timedOut = false
         @Volatile private var appContext: Context? = null
         @Volatile private var lastUpdate = 0L
 
         /** Start / update / stop the service to match the current downloads. Safe to call often. */
         fun refresh(context: Context?) {
-            if (context != null) appContext = context.applicationContext
+            if (context != null) {
+                appContext = context.applicationContext
+                timedOut = false   // a user action means the app is in the foreground again
+            }
             val c = appContext ?: return
+            if (timedOut && RomDownloader.tasks.value.any { it.isActive }) return
             val now = System.currentTimeMillis()
             if (context == null && now - lastUpdate < 1000) return
             lastUpdate = now

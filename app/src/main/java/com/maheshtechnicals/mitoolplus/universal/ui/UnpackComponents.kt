@@ -216,7 +216,8 @@ fun ConfirmRemoveDialog(
     onDismiss: () -> Unit,
     confirmLabel: String = "Remove",
     checkboxLabel: String? = null,
-    checkboxInitial: Boolean = true
+    checkboxInitial: Boolean = true,
+    dismissLabel: String = "Cancel"
 ) {
     var checked by remember { mutableStateOf(checkboxInitial) }
     MiAlertDialog(
@@ -240,6 +241,6 @@ fun ConfirmRemoveDialog(
         confirmButton = {
             TextButton(onClick = { onConfirm(checked) }) { Text(confirmLabel, color = StatusDanger) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismissLabel) } }
     )
 }

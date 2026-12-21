@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -24,6 +26,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 class FlashForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var isForeground = false
+    private val handler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -35,8 +39,15 @@ class FlashForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
+                // Ask the operation to stop but keep the foreground protection until its owner reports that it has ended
+                // (the screen then calls stop()). A USB write may still be finishing; dropping the notification and the
+                // wake lock now would expose exactly that moment (audit D3). The delayed stop is only a fail-safe.
                 _cancelRequests.tryEmit(Unit)
-                stopForegroundAndSelf()
+                getSystemService(NotificationManager::class.java)?.notify(
+                    NOTIFICATION_ID, buildNotification("Cancelling...", "Waiting for the current step to end", -1, true)
+                )
+                handler.removeCallbacksAndMessages(null)
+                handler.postDelayed({ stopForegroundAndSelf() }, CANCEL_FAILSAFE_MS)
                 return START_NOT_STICKY
             }
 
@@ -56,19 +67,16 @@ class FlashForegroundService : Service() {
                 markOperationInProgress(this, title)
 
                 val notification = buildNotification(title, detail, percent, indeterminate)
-                if (intent.action == ACTION_START) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        startForeground(
-                            NOTIFICATION_ID,
-                            notification,
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                        )
-                    } else {
-                        startForeground(NOTIFICATION_ID, notification)
+                handler.removeCallbacksAndMessages(null)
+                // An update without a prior start (or after a stop) must still become a real foreground service, otherwise
+                // it is a background service whose notification can never be removed (audit D5).
+                if (intent.action == ACTION_START || !isForeground) {
+                    if (!enterForeground(notification)) {
+                        _serviceFailures.tryEmit("Android refused to keep the transfer in the foreground. Keep the app open until it finishes.")
+                        stopForegroundAndSelf()
                     }
                 } else {
-                    val manager = getSystemService(NotificationManager::class.java)
-                    manager?.notify(NOTIFICATION_ID, notification)
+                    getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
                 }
             }
         }
@@ -88,9 +96,34 @@ class FlashForegroundService : Service() {
         super.onDestroy()
     }
 
+    /**
+     * `connectedDevice` is the documented type for talking to a USB device and has no time limit; `dataSync` (limited to
+     * 6 h per 24 h and shared with downloads) is only the fallback. Never throws: a refusal is reported to the caller.
+     */
+    private fun enterForeground(notification: Notification): Boolean {
+        val types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else listOf(0)
+        for (type in types) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIFICATION_ID, notification, type)
+                else startForeground(NOTIFICATION_ID, notification)
+                isForeground = true
+                return true
+            } catch (e: Exception) {
+                com.maheshtechnicals.mitoolplus.universal.util.UniLogger.logError("startForeground(type=$type) refused: ${e.message}")
+            }
+        }
+        return false
+    }
+
     private fun stopForegroundAndSelf() {
+        handler.removeCallbacksAndMessages(null)
         releaseWakeLock()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        isForeground = false
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        // Also remove a notification that was posted without startForeground.
+        getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         stopSelf()
     }
 
@@ -183,6 +216,12 @@ class FlashForegroundService : Service() {
 
         private val _cancelRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
         val cancelRequests = _cancelRequests.asSharedFlow()
+
+        private const val CANCEL_FAILSAFE_MS = 120_000L
+
+        private val _serviceFailures = MutableSharedFlow<String>(extraBufferCapacity = 2)
+        /** Emits when Android refused to start the foreground service, so the UI can say the transfer is unprotected. */
+        val serviceFailures = _serviceFailures.asSharedFlow()
 
         private val _timeoutRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
         val timeoutRequests = _timeoutRequests.asSharedFlow()
