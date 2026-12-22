@@ -233,7 +233,8 @@ fun FlasherTab(
             val packageNameLower = scriptName.lowercase()
             val looksNamedForCodename = devProduct.isNotBlank() &&
                 !devProduct.equals("Unknown", ignoreCase = true) &&
-                !packageNameLower.contains(devProduct.lowercase()) &&
+                // Whole words only: product "ice" must not match "device" in a package name (audit E5).
+                devProduct.lowercase() !in packageNameLower.split(Regex("[^a-z0-9]+")) &&
                 (packageNameLower.contains("_images_") || packageNameLower.contains("fastboot"))
             if (looksNamedForCodename) {
                 StatusBanner(
@@ -552,7 +553,7 @@ fun FlasherTab(
                                 enabled = canStartPlan && fastbootMode.isBootloaderOrFastbootd,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(44.dp),
+                                    .heightIn(min = 44.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                             ) {

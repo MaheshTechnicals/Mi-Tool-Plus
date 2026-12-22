@@ -704,9 +704,11 @@ class FastbootUsbManager(private val context: Context) {
         }
     }
 
+    /** [accept] runs on the verified handshake BEFORE the device is published: rejecting keeps another phone out of every flow (audit A3). */
     private suspend fun connectAndVerifyDevice(
         device: UsbDevice,
-        keepReconnectingOnFail: Boolean = false
+        keepReconnectingOnFail: Boolean = false,
+        accept: ((DeviceInfo) -> Boolean)? = null
     ): FastbootUsbDevice? = connectMutex.withLock {
         if (isReconnectionWaitActive && !keepReconnectingOnFail) return@withLock null
         val connected = _deviceFlow.value as? FastbootUsbDevice
@@ -778,6 +780,12 @@ class FastbootUsbManager(private val context: Context) {
                     _modeFlow.value = FastbootMode.DISCONNECTED
                 }
                 return@withLock null
+            }
+
+            if (accept != null && !accept(info)) {
+                logDiag("Ignored a different phone during reconnect", force = true)
+                retryCooldownUntil[device.deviceId] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
+                return@withLock null   // closed by the finally block, never published
             }
 
             synchronized(lock) {
@@ -855,7 +863,8 @@ class FastbootUsbManager(private val context: Context) {
 
         var handedOff = false
         try {
-            val waitMs = if (keepReconnectingOnFail) 6_000L else 8_000L
+            // A person needs longer than 8 s to unlock the phone and tap "Allow USB debugging"; re-handshaking re-prompts (audit A16).
+            val waitMs = if (keepReconnectingOnFail) 6_000L else 45_000L
             val banner = adbUsb.connectHandshake(waitForUserAuthMs = waitMs) { awaiting ->
                 _adbAwaitingAuthFlow.value = awaiting
                 if (awaiting && !keepReconnectingOnFail) {
@@ -1049,7 +1058,13 @@ class FastbootUsbManager(private val context: Context) {
                                     } else true
                                     if (!preMatch) continue
 
-                                    val verified = connectAndVerifyDevice(device, keepReconnectingOnFail = true)
+                                    val verified = connectAndVerifyDevice(device, keepReconnectingOnFail = true) { found ->
+                                        ReconnectIdentityMatcher.evaluate(
+                                            expectedIdentity,
+                                            ReconnectIdentity(found.serialNumber, devUsbSerial, found.productName, device.vendorId),
+                                            candidateCount
+                                        ) != ReconnectMatch.MISMATCH
+                                    }
                                     if (verified != null) {
                                         var info = _deviceInfoFlow.value ?: verified.fetchDeviceInfo()
                                         // If expecting FASTBOOTD / BOOTLOADER transition, poll briefly until target state settles
@@ -1162,7 +1177,13 @@ class FastbootUsbManager(private val context: Context) {
                                 } else null
                                 if (!preferAdb && isFastbootDevice(device)) {
                                     if (usbManager.hasPermission(device)) {
-                                        val verified = connectAndVerifyDevice(device, keepReconnectingOnFail = true)
+                                        val verified = connectAndVerifyDevice(device, keepReconnectingOnFail = true) { found ->
+                                            ReconnectIdentityMatcher.evaluate(
+                                                expectedIdentity,
+                                                ReconnectIdentity(found.serialNumber, devUsbSerial, found.productName, device.vendorId),
+                                                candidateCount
+                                            ) != ReconnectMatch.MISMATCH
+                                        }
                                         if (verified != null) {
                                             var info = _deviceInfoFlow.value ?: verified.fetchDeviceInfo()
                                             if (expectedMode != null && expectedMode.isBootloaderOrFastbootd && info.mode != expectedMode) {

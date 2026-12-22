@@ -97,7 +97,7 @@ fun ZipPartitionExtractorDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.88f),
+                .fillMaxHeight(if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500) 1f else 0.88f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface
         ) {
@@ -218,7 +218,7 @@ fun ZipPartitionExtractorDialog(
                             if (rootPresetIds.isNotEmpty()) {
                                 AssistChip(
                                     onClick = { selectedIds = rootPresetIds },
-                                    label = { Text("Root Preset (boot)") },
+                                    label = { Text("Root preset (boot + init_boot)") },
                                     leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) }
                                 )
                             }
@@ -351,7 +351,7 @@ fun ExtractedPartitionsDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.84f),
+                .fillMaxHeight(if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500) 1f else 0.84f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface
         ) {
@@ -617,7 +617,7 @@ fun LiveTaskPipelineDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.84f),
+                .fillMaxHeight(if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500) 1f else 0.84f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface
         ) {

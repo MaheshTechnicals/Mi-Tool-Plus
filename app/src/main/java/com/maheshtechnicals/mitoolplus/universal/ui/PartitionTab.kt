@@ -50,6 +50,7 @@ fun PartitionTab(
     val selectedFileSize by viewModel.singleSelectedFileSize.collectAsState()
     val disableVerity by viewModel.singleDisableVerity.collectAsState()
     val fastbootMode by viewModel.fastbootMode.collectAsState()
+    val isGlobalBusy by viewModel.isGlobalBusy.collectAsState()
     val isFlashing by viewModel.isSinglePartitionFlashing.collectAsState()
     val flashPercent by viewModel.singlePartitionProgressPercent.collectAsState()
     val flashStatus by viewModel.singlePartitionStatusText.collectAsState()
@@ -209,20 +210,15 @@ fun PartitionTab(
                                 color = StatusSuccess,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            val firstImg = summary.savedFiles.firstOrNull()
-                            if (firstImg != null) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { viewModel.loadExtractedImageForSingleFlash(firstImg) }) {
-                                        Text("Load ${firstImg.fileName} to Flasher")
-                                    }
-                                    if (isTemporaryResult) {
-                                        TextButton(onClick = viewModel::deleteTemporaryImages) { Text("Delete") }
-                                    } else {
-                                        TextButton(onClick = viewModel::clearLastSelectiveExtractResult) {
-                                            Text("Dismiss")
-                                        }
-                                    }
+                            summary.savedFiles.take(8).forEach { image ->
+                                TextButton(onClick = { viewModel.loadExtractedImageForSingleFlash(image) }) {
+                                    Text("Load ${image.fileName} to Flasher")
                                 }
+                            }
+                            if (isTemporaryResult) {
+                                TextButton(onClick = viewModel::deleteTemporaryImages) { Text("Delete temporary images") }
+                            } else {
+                                TextButton(onClick = viewModel::clearLastSelectiveExtractResult) { Text("Dismiss") }
                             }
                         }
                     }
@@ -308,7 +304,7 @@ fun PartitionTab(
                 ) {
                     OutlinedButton(
                         onClick = viewModel::prepareSingleImageResize,
-                        enabled = selectedUri != null && fastbootMode.isBootloaderOrFastbootd && !isFlashing,
+                        enabled = selectedUri != null && fastbootMode.isBootloaderOrFastbootd && !isFlashing && !isGlobalBusy,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("View Steps for Resize & Flash") }
                 }
@@ -316,7 +312,7 @@ fun PartitionTab(
                 if (isFlashing) {
                     OutlinedButton(
                         onClick = { showCancelSingle = true },
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusDanger),
                         border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.6f))
@@ -331,10 +327,10 @@ fun PartitionTab(
                         if (needsCriticalConfirm) showCriticalConfirm = true
                         else viewModel.flashSinglePartition()
                     },
-                    enabled = selectedUri != null && fastbootMode.isBootloaderOrFastbootd && !isFlashing,
+                    enabled = selectedUri != null && fastbootMode.isBootloaderOrFastbootd && !isFlashing && !isGlobalBusy,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp),
+                        .heightIn(min = 44.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                 ) {

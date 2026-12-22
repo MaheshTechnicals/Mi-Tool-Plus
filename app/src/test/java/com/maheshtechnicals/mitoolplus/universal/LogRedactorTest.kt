@@ -12,6 +12,7 @@ class LogRedactorTest {
         assertEquals("ro.serialno: ****9F3A", LogRedactor.redact("ro.serialno: 8A7B6C5D9F3A"))
         assertEquals("Serial: ****1234", LogRedactor.redact("Serial: ABCDEF1234"))
         assertEquals("serialno=****5678", LogRedactor.redact("serialno=ZZ995678"))
+        assertEquals("[ro.serialno]: [****9F3A]", LogRedactor.redact("[ro.serialno]: [8A7B6C5D9F3A]"))
     }
 
     @Test fun imeiLikeNumbersAndMacAddressesAreMasked() {

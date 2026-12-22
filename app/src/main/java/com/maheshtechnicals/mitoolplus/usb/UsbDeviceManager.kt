@@ -253,8 +253,23 @@ class UsbDeviceManager(private val context: Context) {
         )
         val tempFile = java.io.File.createTempFile("sideload_buf_", ".zip", context.cacheDir)
         try {
+            // A multi-GB package copy must fail early when it cannot fit, and stop when the user cancels (audit A22).
+            val free = context.cacheDir.usableSpace
+            if (totalBytes > 0L && free in 1 until totalBytes + 64L * 1024 * 1024) {
+                return@withContext Result.failure(RuntimeException(
+                    "Not enough free space to buffer the package: ${totalBytes / (1024 * 1024)} MB needed, ${free / (1024 * 1024)} MB free"
+                ))
+            }
             streamProvider().use { inp ->
-                tempFile.outputStream().use { out -> inp.copyTo(out) }
+                tempFile.outputStream().use { out ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        if (isCancelled()) return@withContext Result.failure(RuntimeException("Sideload cancelled by user"))
+                        val n = inp.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                }
             }
             java.io.RandomAccessFile(tempFile, "r").use { raf ->
                 val pair = adb.sideloadZip(

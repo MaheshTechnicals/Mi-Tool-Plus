@@ -200,6 +200,8 @@ object AdbRsaKeyManager {
     private const val BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
     fun loadOrCreateKeyPair(storageDir: File?): KeyPair {
+        // A read error must not replace the key: that silently revokes "Always allow" on every phone (audit A15).
+        var keepExistingFiles = false
         if (storageDir != null) {
             try {
                 if (!storageDir.exists()) storageDir.mkdirs()
@@ -211,21 +213,34 @@ object AdbRsaKeyManager {
                     val pub = kf.generatePublic(X509EncodedKeySpec(pubFile.readBytes()))
                     return KeyPair(pub, priv)
                 }
-            } catch (_: Exception) {}
+            } catch (_: java.io.IOException) {
+                keepExistingFiles = true
+            } catch (_: Exception) {
+                // The stored bytes are not a key: replacing them is the only way forward.
+            }
         }
 
         val gen = KeyPairGenerator.getInstance("RSA")
         gen.initialize(2048)
         val kp = gen.generateKeyPair()
 
-        if (storageDir != null) {
+        if (storageDir != null && !keepExistingFiles) {
             try {
                 if (!storageDir.exists()) storageDir.mkdirs()
-                File(storageDir, "leaf_adb_private.pk8").writeBytes(kp.private.encoded)
-                File(storageDir, "leaf_adb_public.x509").writeBytes(kp.public.encoded)
+                writeAtomically(File(storageDir, "leaf_adb_private.pk8"), kp.private.encoded)
+                writeAtomically(File(storageDir, "leaf_adb_public.x509"), kp.public.encoded)
             } catch (_: Exception) {}
         }
         return kp
+    }
+
+    private fun writeAtomically(target: File, bytes: ByteArray) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
     }
 
     /**
@@ -771,29 +786,48 @@ class AdbUsbDevice(
             }
 
             var remoteId = 0
-            val out = StringBuilder()
+            var opened = false
+            var finished = false
+            var lost = false
+            val out = java.io.ByteArrayOutputStream()
             val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1500L)
 
             while (System.currentTimeMillis() < deadline && !closed) {
-                val pkt = readPacket(1500) ?: break
+                val pkt = when (val outcome = readPacketOutcome(1500)) {
+                    is ReadOutcome.Packet -> outcome.message
+                    is ReadOutcome.Timeout -> continue
+                    is ReadOutcome.IoError -> { lost = true; break }
+                }
+                if (pkt.arg1 != localId) continue   // left-over packets of an earlier stream (audit A14)
                 when (pkt.command) {
                     AdbConstants.A_OKAY -> {
+                        opened = true
                         if (remoteId == 0) remoteId = pkt.arg0
                     }
                     AdbConstants.A_WRTE -> {
+                        opened = true
                         if (remoteId == 0) remoteId = pkt.arg0
-                        if (pkt.payload.isNotEmpty()) {
-                            out.append(String(pkt.payload, Charsets.UTF_8))
-                        }
+                        out.write(pkt.payload)
                         if (remoteId != 0) sendOkay(localId, remoteId)
                     }
                     AdbConstants.A_CLSE -> {
+                        finished = true
                         if (remoteId != 0) sendClose(localId, remoteId)
                         break
                     }
                 }
             }
-            Pair(true, out.toString().trim().ifEmpty { "Command completed" })
+            // Decode once, so a multi-byte character split across two packets survives.
+            val text = String(out.toByteArray(), Charsets.UTF_8).trim()
+            when {
+                finished && opened -> Pair(true, text.ifEmpty { "Command completed" })
+                finished -> Pair(false, "Command rejected by the device")
+                lost || closed -> Pair(false, text.ifEmpty { "Command failed: USB connection lost" })
+                else -> {
+                    if (remoteId != 0) sendClose(localId, remoteId)
+                    Pair(false, text.ifEmpty { "Command timed out" })
+                }
+            }
         }
     }
 

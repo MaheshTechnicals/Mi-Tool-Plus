@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,7 +52,8 @@ fun ToolsTab(
     val deviceInfo by viewModel.deviceInfo.collectAsState()
     val cmdState by viewModel.commandRunnerState.collectAsState()
 
-    var commandText by remember { mutableStateOf("") }
+    var commandText by rememberSaveable { mutableStateOf("") }
+    val isGlobalBusy by viewModel.isGlobalBusy.collectAsState()
     var showAttachPicker by remember { mutableStateOf(false) }
     var pendingDangerCmd by remember { mutableStateOf<String?>(null) }
     var showEdlConfirm by remember { mutableStateOf(false) }
@@ -68,7 +70,8 @@ fun ToolsTab(
 
     fun dispatchCommand(raw: String) {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return
+        // Keyboard Send and the preset chips must not queue a second command behind a running one (audit E15).
+        if (trimmed.isEmpty() || cmdState.status == CommandRunStatus.RUNNING) return
         if (com.maheshtechnicals.mitoolplus.universal.fastboot.CommandPolicy.isDestructive(trimmed)) {
             pendingDangerCmd = trimmed
         } else {
@@ -119,6 +122,15 @@ fun ToolsTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (cmdState.status == CommandRunStatus.RUNNING) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = MiOrange)
+                    OutlinedButton(
+                        onClick = viewModel::cancelTerminalCommand,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Cancel command") }
+                }
 
                 Row(
                     modifier = Modifier
@@ -200,7 +212,7 @@ fun ToolsTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Power & Reboot Modes", style = MaterialTheme.typography.titleMedium)
-                val rebootEnabled = fastbootMode.isBootloaderOrFastbootd || fastbootMode.isAdbConnected
+                val rebootEnabled = (fastbootMode.isBootloaderOrFastbootd || fastbootMode.isAdbConnected) && !isGlobalBusy
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -261,7 +273,7 @@ fun ToolsTab(
                 ) {
                     FilledTonalButton(
                         onClick = { pendingSlotSwitch = "a" },
-                        enabled = fastbootMode.isBootloaderOrFastbootd,
+                        enabled = fastbootMode.isBootloaderOrFastbootd && !isGlobalBusy,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -269,7 +281,7 @@ fun ToolsTab(
                     }
                     FilledTonalButton(
                         onClick = { pendingSlotSwitch = "b" },
-                        enabled = fastbootMode.isBootloaderOrFastbootd,
+                        enabled = fastbootMode.isBootloaderOrFastbootd && !isGlobalBusy,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -296,7 +308,7 @@ fun ToolsTab(
                 }
                 OutlinedButton(
                     onClick = { showFormatConfirm = true },
-                    enabled = fastbootMode.isBootloaderOrFastbootd && !isFormattingData,
+                    enabled = fastbootMode.isBootloaderOrFastbootd && !isFormattingData && !isGlobalBusy,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusDanger),
@@ -428,7 +440,7 @@ fun ToolsTab(
     if (showEdlConfirm) {
         DestructiveConfirmDialog(
             title = "Confirm EDL Reboot",
-            message = "This sends reboot edl and enters Emergency Download Mode.",
+            message = "The phone's screen will go black and it can look dead. This app cannot talk to EDL (9008): getting out needs a PC tool or the right button combination. Continue only if you know how to recover.",
             confirmLabel = "Reboot to EDL",
             requireAcknowledgeCheck = true,
             onDismiss = { showEdlConfirm = false },

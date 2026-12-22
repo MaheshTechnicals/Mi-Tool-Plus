@@ -218,7 +218,7 @@ fun SideloadTab(
                     if (isSideloading) {
                         OutlinedButton(
                             onClick = { showCancelConfirm = true },
-                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusDanger),
                             border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.6f))
@@ -231,7 +231,7 @@ fun SideloadTab(
                         Button(
                             onClick = { showStartConfirm = true },
                             enabled = zipUri != null && isSideloadReady,
-                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
                         ) {

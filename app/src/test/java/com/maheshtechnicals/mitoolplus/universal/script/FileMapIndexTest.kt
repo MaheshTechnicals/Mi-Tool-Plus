@@ -25,4 +25,13 @@ class FileMapIndexTest {
         assertEquals("src:boot_a.img", m["boot"])
         assertFalse(m.containsKey("boot_b")); assertFalse(m.containsKey("boot_b.img"))
     }
+
+    @Test fun caseVariantsKeepTheirOwnKeysInBothOrders() {
+        for (order in listOf(arrayOf("Boot.img", "boot.img"), arrayOf("boot.img", "Boot.img"))) {
+            val m = build(*order)
+            assertEquals("src:boot.img", m["boot.img"])
+            assertEquals("src:Boot.img", m["Boot.img"])
+            assertEquals("src:boot.img", m["boot"])
+        }
+    }
 }

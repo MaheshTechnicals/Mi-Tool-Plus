@@ -8,6 +8,10 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 ## [Unreleased]
 
 ### Security
+- **USB, more:** a different phone seen while reconnecting is rejected before it is shown anywhere; erasing gets 15 minutes; an ADB command reports failure when it is rejected, cut off or times out; a read error no longer replaces the ADB key; you now have 45 seconds to tap "Allow USB debugging".
+- **Flash plans, more:** a resize that would be refused after `wipe-super` is now refused before anything is written; a script's `set_active` follows the chosen slot; a file named for one slot replaces only that slot's step; unresolved slot variables are blocking; the confirmation also covers slot and dm-verity flags; `metadata`/`cache` may be missing during a wipe.
+- **Extraction, more:** copies to a chosen folder are written under a temporary name and renamed; a failed check is no longer retried through slower paths; every selected image must be produced; `payload.bin` is matched by its exact name; ZIP files with long comments or Windows path separators open; incremental payload versions are refused.
+- **Log bundle:** serial numbers, IMEI-like numbers and MAC addresses are masked in collected device logs.
 - **USB / fastboot (Universal Flasher):** the fastboot wire protocol moved into its own tested layer (`FastbootWire`, 10 tests against a fake device).
   - A failed or timed-out USB write inside a download is never re-sent (Android cannot say how many bytes the phone already took, so a retry could duplicate bytes inside a flashed image).
   - The phone must answer `DATA` for exactly the requested size, and a download above 4 GiB is refused before anything is sent.
@@ -46,6 +50,8 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 - **Privacy:** "Share log" no longer writes a second copy into the public Downloads folder. Serial numbers, IMEI-like numbers, MAC addresses and tokens are masked in shared and copied logs, and the copied log is marked sensitive on Android 13+. The log file is capped across sessions and logging can no longer throw into a USB thread. The USB device filter no longer matches every Xiaomi phone in MTP or charging mode.
 
 ### Fixed
+- **Cancel:** a running typed command can be cancelled; a slow image is no longer sent twice after a timeout; a sideload never starts from a partly buffered package and checks free space first.
+- **Screens, more:** messages can be dismissed; buttons stay disabled while something else runs and grow with large text; every extracted image can be loaded; Back in the file picker goes up a folder; the device card no longer asks you to connect a phone that is connected; the log console keeps following new lines; the EDL warning says the screen will go black; you are told when notifications are off.
 - **Back during an operation** no longer closes the Universal Flasher and cancels a running flash; a message explains how to stop it safely.
 - **Foreground service:** it now starts only when an operation is really running (not on a button click that is then cancelled), stops when that operation ends, and is also used for ROM unpacking, extraction and format. Notification Cancel keeps the protection until the step has ended. The service no longer crashes if Android refuses `startForeground`, and the download service no longer restarts itself in a loop after its time budget. A false "interrupted operation" banner on the next launch is gone.
 - **Enter sideload mode** now takes the USB lease and cannot reboot the phone between two commands of a flash. A single-partition flash can be cancelled (notification, time limit or the new Cancel button).

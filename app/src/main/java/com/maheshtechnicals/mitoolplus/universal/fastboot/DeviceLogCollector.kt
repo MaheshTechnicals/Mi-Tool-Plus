@@ -48,6 +48,8 @@ object DeviceLogCollector {
 
     private fun cleanLog(text: String): String = text.lineSequence()
         .filterNot { it.contains("inaccessible or not found", true) || credentialLine.containsMatchIn(it) }
+        // The bundle is shared with other people: mask serials, IMEI-like numbers and MAC addresses (audit A20).
+        .map { com.maheshtechnicals.mitoolplus.universal.util.LogRedactor.redact(it) }
         .joinToString("\n").trim()
 
 
@@ -93,9 +95,10 @@ object DeviceLogCollector {
             if (checkCancelled()) return null
             val adb = adbDevice ?: return null
             onProgress(progressLabel, percent)
-            val (_, out) = adb.executeCommand("shell:$cmd", timeoutMs = timeoutMs)
+            val (ok, out) = adb.executeCommand("shell:$cmd", timeoutMs = timeoutMs)
             val clean = cleanLog(out)
-            if (clean.isNotEmpty() && clean != "Command completed") {
+            val statusOnly = clean == "Command completed" || (!ok && clean.startsWith("Command "))
+            if (clean.isNotEmpty() && !statusOnly) {
                 entries[fileName] = clean + "\n"
                 capturedNames.add(fileName)
                 capturedOk++

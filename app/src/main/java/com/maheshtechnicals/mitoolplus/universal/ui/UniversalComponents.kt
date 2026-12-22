@@ -123,7 +123,9 @@ fun UniversalDeviceStatusCard(
                         Text(
                             text = when {
                                 adbAwaitingAuth -> "Accept RSA USB Debugging prompt on target phone"
-                                headline == modeTitle -> "Connect a device via USB OTG"
+                                fastbootMode == FastbootMode.DISCONNECTED -> "Connect a device via USB OTG"
+                                fastbootMode == FastbootMode.RECONNECTING -> "Keep the cable attached"
+                                headline == modeTitle -> "Reading device information..."
                                 else -> modeTitle
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -372,6 +374,9 @@ fun UniversalProgressCard(
     }
 }
 
+private val LOG_FAILURE = Regex("""\bFAIL(ED)?\b""", RegexOption.IGNORE_CASE)
+private val LOG_SUCCESS = Regex("""\bCOMPLETED?\b""", RegexOption.IGNORE_CASE)
+
 @Composable
 fun UniversalConsoleCard(
     logsFlow: StateFlow<List<String>>,
@@ -392,7 +397,8 @@ fun UniversalConsoleCard(
         label = "consoleChevron"
     )
 
-    LaunchedEffect(logs.size, isExpanded) {
+    // Keyed on the last line too: once the buffer is full its size stops changing (audit E18).
+    LaunchedEffect(logs.size, logs.lastOrNull(), isExpanded) {
         if (isExpanded && logs.isNotEmpty()) {
             listState.scrollToItem(logs.lastIndex)
         }
@@ -492,9 +498,9 @@ fun UniversalConsoleCard(
                         ) {
                             itemsIndexed(logs) { _, line ->
                                 val color = when {
-                                    line.contains("[ERROR]", true) || line.contains("FAIL", true) -> StatusDanger
+                                    line.startsWith("✗") || line.contains("[ERROR]", true) || LOG_FAILURE.containsMatchIn(line) -> StatusDanger
                                     line.contains("[WARN]", true) || line.contains("SKIPPED", true) -> StatusWarning
-                                    line.contains("[OK]", true) || line.contains("COMPLETE", true) -> StatusSuccess
+                                    line.startsWith("✓") || line.contains("[OK]", true) || LOG_SUCCESS.containsMatchIn(line) -> StatusSuccess
                                     line.contains("[CMD]", true) || line.contains(">>>") -> MiCyan
                                     else -> MaterialTheme.colorScheme.onSurface
                                 }
@@ -626,10 +632,7 @@ fun FeatureHelpIconButton(
     topic: UniversalHelpTopic,
     onSelectTopic: (UniversalHelpTopic) -> Unit
 ) {
-    IconButton(
-        onClick = { onSelectTopic(topic) },
-        modifier = Modifier.size(32.dp)
-    ) {
+    IconButton(onClick = { onSelectTopic(topic) }) {
         Icon(
             imageVector = Icons.Rounded.Info,
             contentDescription = "Info: ${topic.title}",

@@ -153,6 +153,11 @@ class FlashExecutor internal constructor(
     }
 
     fun cancel() {
+        // A cancel that arrives when nothing runs (stale notification, double tap) must not overwrite a finished result.
+        val st = _progressFlow.value.state
+        if (st == FlashExecutionState.COMPLETED || st == FlashExecutionState.FAILED ||
+            st == FlashExecutionState.CANCELLED || st == FlashExecutionState.IDLE
+        ) return
         isCancelled = true
         executionJob?.cancel()
         _progressFlow.value = _progressFlow.value.copy(
@@ -166,9 +171,10 @@ class FlashExecutor internal constructor(
         isPaused = true
         _progressFlow.value = _progressFlow.value.copy(
             state = FlashExecutionState.PAUSED,
-            statusMessage = "Paused"
+            // Pause takes effect between steps: the image that is being written finishes first (audit B20).
+            statusMessage = "Pausing - the current step finishes first"
         )
-        addLog("Flashing paused")
+        addLog("Pause requested: the current step finishes first")
     }
 
     fun resume() {
@@ -343,6 +349,32 @@ class FlashExecutor internal constructor(
                     }
                 }
             }
+
+            // Device-level preflight (audit B3): a resize of an unsuffixed logical partition is refused later, at the resize
+            // step, which can be AFTER wipe-super already ran. Ask the phone now and stop before the first write.
+            val planError: String? = run {
+                // Only needed when something is written BEFORE that resize; otherwise the resize step's own check comes first.
+                val writes = setOf(TaskType.FLASH, TaskType.ERASE, TaskType.WIPE, TaskType.DELETE_LOGICAL, TaskType.CREATE_LOGICAL, TaskType.RESIZE_LOGICAL)
+                val lateResizes = tasks.filterIndexed { i, t ->
+                    t.resizeForNextImage && partitionSlot(t.partition) == null && tasks.subList(0, i).any { it.type in writes }
+                }
+                for (name in lateResizes.map { it.partition }.distinct()) {
+                    if (activeDevice.getVariable("has-slot:$name").equals("yes", true)) {
+                        return@run "Choose an explicit slot for $name (for example ${name}_a or ${name}_b) and review the plan again. Nothing was written."
+                    }
+                }
+                null
+            }
+            if (planError != null) {
+                addLog("✗ $planError")
+                _lastFailureDiagnostic.value = FlashFailureDiagnostic(Kind.ERROR, "Plan not valid for this phone", planError)
+                _progressFlow.value = _progressFlow.value.copy(state = FlashExecutionState.FAILED, statusMessage = planError)
+                onComplete(false)
+                return@launch
+            }
+
+            // The executor keeps its own state on the reviewed tasks; start every run from a clean slate (audit B20).
+            tasks.forEach { it.status = TaskStatus.PENDING; it.errorMessage = null; it.progressBytes = 0L; it.progressPercent = 0 }
 
             _progressFlow.value = ExecutionProgress(
                 currentStep = 0,
@@ -785,7 +817,8 @@ class FlashExecutor internal constructor(
                             for (partition in listOf("userdata", "metadata", "cache")) {
                                 checkConfirmation(task, "erase:$partition")
                                 val result = activeDevice.erasePartition(partition)
-                                check(result.isSuccess || (partition == "cache" && isBenignMissingPartition(result.payload))) {
+                                // Like `fastboot -w`: only userdata is mandatory; metadata and cache are wiped when the phone has them (audit B19).
+                                check(result.isSuccess || (partition != "userdata" && isBenignMissingPartition(result.payload))) {
                                     result.payload.ifBlank { "Could not erase $partition" }
                                 }
                             }

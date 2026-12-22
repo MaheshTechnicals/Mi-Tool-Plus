@@ -968,8 +968,9 @@ object PayloadDumper {
                 if (bytesToWrite > 0) {
                     val buf = ByteBuffer.wrap(decompressed, dataOffset, bytesToWrite)
                     writeBufferFully(ch, buf, writePos)
-                    dataOffset += bytesToWrite
                 }
+                // Advance by the whole extent, not by what was clipped, so later extents read the right bytes (audit C25).
+                dataOffset = minOf(dataOffset.toLong() + ext.numBlocks * blockSize, decompressed.size.toLong()).toInt()
             }
         }
     }
@@ -1179,6 +1180,10 @@ object PayloadDumper {
             val (fieldNum, wireType) = reader.readTag()
             when (fieldNum) {
                 3 -> blockSize = reader.readVarint() // uint32 block_size
+                12 -> { // uint32 minor_version: 0 = full OTA, anything else needs the previous build (audit C21)
+                    val minor = reader.readVarint()
+                    if (minor != 0L) throw IllegalStateException("Unsupported payload: minor_version $minor is an incremental OTA. Use a full OTA.")
+                }
                 13 -> { // repeated PartitionUpdate partitions
                     val partBytes = reader.readBytes()
                     val partInfo = parsePartitionUpdate(partBytes)

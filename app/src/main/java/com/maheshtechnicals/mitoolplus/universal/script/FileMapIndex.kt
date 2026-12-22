@@ -20,10 +20,13 @@ class FileMapIndex<T> {
         fun clean(n: String) = stem(n).lowercase().removeSuffix("_a").removeSuffix("_b")
         fun isSlotted(n: String) = stem(n).lowercase().let { it.endsWith("_a") || it.endsWith("_b") }
 
-        // 1. exact keys
+        // 1. exact keys. Lower-case aliases go in first, in name order, so that for `Boot.img` next to `boot.img` the file
+        //    whose own spelling matches a key always wins it, whatever order they were added (audit C23).
+        for ((name, src) in entries.sortedBy { it.first }) {
+            out.putIfAbsent(name.lowercase(), src); out.putIfAbsent(stem(name).lowercase(), src)
+        }
         for ((name, src) in entries) {
-            out[name] = src; out[name.lowercase()] = src
-            val s = stem(name); out[s] = src; out[s.lowercase()] = src
+            out[name] = src; out[stem(name)] = src
         }
         val byClean = entries.groupBy { clean(it.first) }
         for ((c, files) in byClean) {

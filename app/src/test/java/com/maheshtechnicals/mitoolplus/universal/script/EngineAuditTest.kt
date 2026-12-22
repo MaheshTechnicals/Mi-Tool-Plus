@@ -119,4 +119,25 @@ class EngineAuditTest {
         assertEquals("boot", FlashScriptParser.normalizePartitionStem("boot_a.img"))
         assertEquals("boot", FlashScriptParser.normalizePartitionStem("boot.img"))
     }
+
+    @Test fun scriptSetActiveFollowsTheChosenSlot() {
+        val tasks = FlashScriptParser.parseScriptDetailed("fastboot flash boot_a boot.img\nfastboot --set-active=a").tasks
+        val b = FlashScriptParser.withActiveSlot(tasks, "b")
+        assertEquals("b", b.single { it.type == TaskType.SET_ACTIVE }.slot)
+        assertEquals("fastboot --set-active=b", b.single { it.type == TaskType.SET_ACTIVE }.rawCommandLine)
+        assertEquals(tasks, FlashScriptParser.withActiveSlot(tasks, "both"))   // not a single slot: untouched
+    }
+
+    @Test fun confirmationCoversVerityFlagsAndSlot() {
+        val plain = FlashScriptParser.parseScriptDetailed("fastboot flash vbmeta vbmeta.img").tasks.single()
+        val noVerity = FlashScriptParser.parseScriptDetailed("fastboot flash --disable-verity --disable-verification vbmeta vbmeta.img").tasks.single()
+        assertTrue(plain.confirmationKey() != noVerity.confirmationKey())
+        assertTrue(noVerity.displayName.contains("dm-verity off"))
+    }
+
+    @Test fun unresolvedSlotVariablesAreBlocked() {
+        val r = parse("fastboot flash --slot=%S% boot boot.img")
+        assertTrue(r.tasks.none { it.type == TaskType.FLASH })
+        assertTrue(r.blockingIssues.any { it.contains("Unresolved variable in slot") })
+    }
 }

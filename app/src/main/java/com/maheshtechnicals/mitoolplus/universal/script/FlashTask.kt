@@ -79,7 +79,8 @@ data class FlashTask(
 
     val displayName: String
         get() = when (type) {
-            TaskType.FLASH -> "Flash $partition ($fileName)"
+            TaskType.FLASH -> "Flash $partition ($fileName)" +
+                (if (disableVerity) " - dm-verity off" else "") + (if (disableVerification) " - verification off" else "")
             TaskType.ERASE -> "Erase $partition"
             TaskType.REBOOT -> "Reboot to System"
             TaskType.REBOOT_FASTBOOT -> "Reboot to Fastbootd"
@@ -132,11 +133,19 @@ internal data class ConfirmedFlashStep(
     val imageUri: Uri?,
     val imageSize: Long,
     val arguments: List<String>,
-    val resizeForNextImage: Boolean
+    val resizeForNextImage: Boolean,
+    // A confirmation covers what the step does to verified boot and which slot it targets (audit B21).
+    val slot: String? = null,
+    val disableVerity: Boolean = false,
+    val disableVerification: Boolean = false
 )
 
 internal fun FlashTask.confirmationKey() =
-    ConfirmedFlashStep(id, type, rawCommandLine, partition, fileName, fileUri, fileSize, extraArgs.toList(), resizeForNextImage)
+    ConfirmedFlashStep(
+        id, type, rawCommandLine, partition, fileName, fileUri, fileSize, extraArgs.toList(), resizeForNextImage,
+        // The slot matters for steps that write or switch a slot; a resize step is identified by its partition name alone.
+        slot.takeIf { type == TaskType.FLASH || type == TaskType.SET_ACTIVE }, disableVerity, disableVerification
+    )
 
 private val validPartition = Regex("[a-z0-9_.-]+")
 

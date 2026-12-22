@@ -231,6 +231,17 @@ object FlashScriptParser {
         !NOT_A_COMMAND.containsMatchIn(text) && FASTBOOT_WORD.containsMatchIn(text) &&
             FASTBOOT_WRITE.containsMatchIn(text.substringAfter(FASTBOOT_WORD.find(text)!!.value))
 
+    /**
+     * Points every `set_active` of a script at the slot the user chose. A script that is not in charge of the slot keeps its
+     * own `set_active a` otherwise, and the phone would end up on the other slot than the one that was flashed (audit B11).
+     */
+    fun withActiveSlot(tasks: List<FlashTask>, slot: String): List<FlashTask> {
+        val chosen = slot.lowercase().takeIf { it == "a" || it == "b" } ?: return tasks
+        return tasks.map {
+            if (it.type == TaskType.SET_ACTIVE && it.slot != chosen) it.copy(slot = chosen, rawCommandLine = "fastboot --set-active=$chosen") else it
+        }
+    }
+
     /** Partitions that exist once per device; `--slot=` does not suffix them (AOSP fastboot checks `has-slot:`). */
     private val SLOTLESS_PARTITIONS = setOf(
         "super", "super_empty", "userdata", "metadata", "cache", "misc", "frp", "persist", "devinfo", "efs", "modemst1", "modemst2", "fsg", "fsc"
@@ -842,6 +853,11 @@ object FlashScriptParser {
 
         val rawCommandLine = if (verb == "--set-active" && slot != null) "fastboot --set-active=$slot"
             else (listOf("fastboot", verb) + remainingArgs).joinToString(" ")
+        // `--slot=%X%` / `--set-active=$X` with an unresolved variable must not become the literal slot "%X%" (audit B15).
+        if (slot != null && Regex("""[!%$]""").containsMatchIn(slot!!)) {
+            if (sourceLine > 0) blockingIssues?.add("Line $sourceLine: Unresolved variable in slot: ${slot}")
+            return null
+        }
         if (remainingArgs.any { Regex("""[!%$]""").containsMatchIn(it) }) {
             if (sourceLine > 0) {
                 blockingIssues?.add("Line $sourceLine: Unresolved variable in command: $rawCommandLine")

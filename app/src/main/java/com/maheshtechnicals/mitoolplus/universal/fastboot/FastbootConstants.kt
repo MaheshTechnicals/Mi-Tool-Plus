@@ -32,6 +32,8 @@ object FastbootConstants {
     const val BULK_WRITE_TIMEOUT_MS = 20000
     const val DOWNLOAD_TIMEOUT_MS = 45000
     const val FLASH_TIMEOUT_MS = 240000
+    /** Erasing a large userdata/super on slow flash can take far longer than a flash (audit A13). */
+    const val ERASE_TIMEOUT_MS = 900000
     const val RECONNECT_TIMEOUT_MS = 120000L
     const val REBOOT_WAIT_TIME_SECONDS = 16
 

@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.Manifest
 import android.content.pm.PackageManager
@@ -26,7 +27,11 @@ import com.maheshtechnicals.mitoolplus.ui.theme.MiCyan
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
 import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootMode
 import com.maheshtechnicals.mitoolplus.universal.service.FlashForegroundService
+import com.maheshtechnicals.mitoolplus.universal.vm.CommandRunStatus
 import com.maheshtechnicals.mitoolplus.universal.vm.UniversalViewModel
+
+private const val STILL_RUNNING_MESSAGE =
+    "An operation is still running. Wait for it to finish, or use Cancel, before leaving this screen."
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,19 +55,28 @@ fun UniversalHostScreen(
     val isZipExtracting by universalViewModel.isZipExtracting.collectAsState()
     val isSelectiveExtracting by universalViewModel.isSelectiveExtracting.collectAsState()
     val isFormattingData by universalViewModel.isFormattingData.collectAsState()
+    val commandState by universalViewModel.commandRunnerState.collectAsState()
+    val isTerminalRunning = commandState.status == CommandRunStatus.RUNNING
     val execProgress by universalViewModel.executionProgress.collectAsState()
     val singleProgress by universalViewModel.singlePartitionProgressPercent.collectAsState()
     val sideloadProgress by universalViewModel.sideloadProgress.collectAsState()
     val grabLogsPercent by universalViewModel.grabLogsProgressPercent.collectAsState()
     val grabLogsStatus by universalViewModel.grabLogsStatusText.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var helpTopic by remember { mutableStateOf<UniversalHelpTopic?>(null) }
     var showGuideDialog by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { _ -> }
+    ) { granted ->
+        if (!granted) {
+            universalViewModel.showWorkspaceBanner(
+                false,
+                "Notifications are off, so progress and the Cancel action are not shown. Keep the app open until the operation ends."
+            )
+        }
+    }
 
     // Surface interrupted-flash recovery warning if process died mid-flash previously
     LaunchedEffect(Unit) {
@@ -82,7 +96,7 @@ fun UniversalHostScreen(
     // is running, and stopped only by the screen that started it (audit D4/D6/E3): a click that is cancelled in a dialog or
     // rejected by a guard never leaves a notification, a wake lock or an "interrupted" marker behind.
     val anyActiveTransfer = isFlashingActive || isSingleFlashing || isSideloading || isGrabbingLogs ||
-        isZipExtracting || isSelectiveExtracting || isFormattingData
+        isZipExtracting || isSelectiveExtracting || isFormattingData || isTerminalRunning
     var serviceOwned by remember { mutableStateOf(false) }
     LaunchedEffect(
         anyActiveTransfer,
@@ -134,10 +148,13 @@ fun UniversalHostScreen(
     // While anything is running, Back must not tear the screen down: that clears the ViewModel and cancels a USB write
     // in the middle of a partition (audit E1/D2).
     BackHandler(enabled = anyActiveTransfer || isGlobalBusy) {
-        universalViewModel.showWorkspaceBanner(
-            false,
-            "An operation is still running. Wait for it to finish, or use Cancel, before leaving this screen."
-        )
+        universalViewModel.showWorkspaceBanner(false, STILL_RUNNING_MESSAGE)
+    }
+    // That warning is only true while something runs; take it away once the operation has ended.
+    LaunchedEffect(anyActiveTransfer, isGlobalBusy) {
+        if (!anyActiveTransfer && !isGlobalBusy && universalViewModel.workspaceBanner.value.text == STILL_RUNNING_MESSAGE) {
+            universalViewModel.dismissWorkspaceBanner()
+        }
     }
 
     // Tabs call this when the user taps Flash/Start; the service itself follows the real operation state above.
@@ -185,7 +202,8 @@ fun UniversalHostScreen(
                 StatusBanner(
                     message = banner.text,
                     isError = !banner.isSuccess,
-                    isSuccess = banner.isSuccess
+                    isSuccess = banner.isSuccess,
+                    onDismiss = universalViewModel::dismissWorkspaceBanner
                 )
             }
         }

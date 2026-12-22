@@ -153,7 +153,7 @@ internal object RomArchiveExtractor {
         }
 
         private fun nameOf(path: String): String {
-            val name = File(path).name
+            val name = path.replace('\\', '/').substringAfterLast('/')   // Windows-made archives (audit C19)
             require(name.isNotBlank() && name != "." && name != ".." &&
                 name.none { it == '/' || it == '\\' || it == '\u0000' }) { "Invalid archive entry name: $path" }
             return name

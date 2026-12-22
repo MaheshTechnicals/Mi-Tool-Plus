@@ -1,5 +1,9 @@
 package com.maheshtechnicals.mitoolplus.ui.components
 
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -332,7 +336,8 @@ fun StatusBanner(
     message: String,
     modifier: Modifier = Modifier,
     isError: Boolean = false,
-    isSuccess: Boolean = false
+    isSuccess: Boolean = false,
+    onDismiss: (() -> Unit)? = null
 ) {
     val bgColor = when {
         isError -> StatusDanger.copy(alpha = 0.14f)
@@ -351,7 +356,8 @@ fun StatusBanner(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        // TalkBack announces a new result or error without the user having to find it (audit E17).
+        modifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         shape = RoundedCornerShape(12.dp),
         color = bgColor
     ) {
@@ -365,8 +371,14 @@ fun StatusBanner(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
                 color = fgColor,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
             )
+            if (onDismiss != null) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss message", tint = fgColor, modifier = Modifier.size(18.dp))
+                }
+            }
         }
     }
 }

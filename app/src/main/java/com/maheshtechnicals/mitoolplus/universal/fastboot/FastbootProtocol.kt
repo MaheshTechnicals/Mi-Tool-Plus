@@ -537,7 +537,7 @@ class FastbootUsbDevice(
         partition: String,
         infoCallback: (String) -> Unit
     ): FastbootResponse = withContext(Dispatchers.IO) {
-        sendCommand("${FastbootConstants.CMD_ERASE}$partition", FastbootConstants.FLASH_TIMEOUT_MS, infoCallback)
+        sendCommand("${FastbootConstants.CMD_ERASE}$partition", FastbootConstants.ERASE_TIMEOUT_MS, infoCallback)
     }
 
     override suspend fun reboot(

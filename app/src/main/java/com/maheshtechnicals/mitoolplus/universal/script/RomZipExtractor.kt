@@ -470,7 +470,7 @@ object RomZipExtractor {
                     while (entry != null) {
                         if (isCancelled()) throw CancellationException("Extraction cancelled")
                         val entryName = entry.name
-                        val cleanName = File(entryName).name
+                        val cleanName = entryName.replace('\\', '/').substringAfterLast('/')   // Windows-made zips (audit C19)
                         val declaredEntrySize = entry.size.coerceAtLeast(0L)
 
                         val isTarget = !entry.isDirectory && (
@@ -793,19 +793,25 @@ object RomZipExtractor {
         val fileSize = channel.size()
         if (fileSize < 22) return emptyList()
 
-        val searchSize = minOf(fileSize, 65536L).toInt()
+        val searchSize = minOf(fileSize, 22L + 65535L).toInt()   // EOCD + largest possible comment
         val tailBuf = ByteBuffer.allocate(searchSize).order(ByteOrder.LITTLE_ENDIAN)
         channel.position(fileSize - searchSize)
         readChannelFully(channel, tailBuf)
         tailBuf.flip()
 
+        // Prefer a signature whose comment length ends exactly at the end of file: a signature inside a comment does not (audit C17).
         var eocdPos = -1
+        var looseMatch = -1
         for (i in (searchSize - 22) downTo 0) {
             if (tailBuf.getInt(i) == 0x06054B50) {
-                eocdPos = i
-                break
+                if (i + 22 + (tailBuf.getShort(i + 20).toInt() and 0xFFFF) == searchSize) {
+                    eocdPos = i
+                    break
+                }
+                if (looseMatch < 0) looseMatch = i
             }
         }
+        if (eocdPos < 0) eocdPos = looseMatch
         if (eocdPos < 0) return emptyList()
 
         var cdOffset = tailBuf.getInt(eocdPos + 16).toLong() and 0xFFFFFFFFL
@@ -860,7 +866,7 @@ object RomZipExtractor {
             readChannelFully(channel, cdBuf)
             cdBuf.flip()
             val result = ArrayList<ZipCdRecord>(minOf(totalEntries, 4096L).toInt().coerceAtLeast(16))
-            for (i in 0 until minOf(totalEntries, 65535L)) {
+            for (i in 0 until minOf(totalEntries, 1_000_000L)) {
                 if (cdBuf.remaining() < 46) break
                 if (cdBuf.getInt() != 0x02014B50) break
 
@@ -915,7 +921,7 @@ object RomZipExtractor {
         val headerBuf = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
         val result = ArrayList<ZipCdRecord>(minOf(totalEntries, 4096L).toInt().coerceAtLeast(16))
 
-        for (i in 0 until minOf(totalEntries, 65535L)) {
+        for (i in 0 until minOf(totalEntries, 1_000_000L)) {
             headerBuf.clear()
             readChannelFully(channel, headerBuf)
             if (headerBuf.position() < 46) break
@@ -1011,7 +1017,10 @@ object RomZipExtractor {
         val records = scanZipCentralDirectory(channel)
         var fallbackMatch: ZipCdRecord? = null
         for (rec in records) {
-            if (rec.name.endsWith(targetSuffix, ignoreCase = true)) {
+            // A file name is matched by base name: `evil_payload.bin` is not `payload.bin` (audit C16).
+            val matches = if ('/' in targetSuffix) rec.name.endsWith(targetSuffix, ignoreCase = true)
+                else rec.name.replace('\\', '/').substringAfterLast('/').equals(targetSuffix, ignoreCase = true)
+            if (matches) {
                 if (preferredContains == null || rec.name.contains(preferredContains, ignoreCase = true)) {
                     return resolveZipEntryLocation(channel, rec)
                 }
@@ -1810,9 +1819,14 @@ object RomZipExtractor {
         val archiveFolderName = sanitizeArchiveFolderName(archiveDisplayName)
         val sessionId = UUID.randomUUID().toString().take(8)
         // Only one selective extraction runs at a time, so anything left in here belongs to a killed earlier run (audit C7).
+        // On the app's external files volume (much larger than the internal cache) (audit C8).
+        val selectiveRoot = File(appWorkRoot(context), "uni_selective_tmp")
+        try { selectiveRoot.deleteRecursively() } catch (_: Exception) {}
         try { File(context.cacheDir, "uni_selective_tmp").deleteRecursively() } catch (_: Exception) {}
-        val tempWorkDir = File(context.cacheDir, "uni_selective_tmp/$sessionId")
+        val tempWorkDir = File(selectiveRoot, sessionId)
 
+        // Declared outside the try so a cancel or failure can still say which images were already saved (audit C15).
+        val savedList = mutableListOf<SavedExtractedFile>()
         try {
             var directDestDir: File? = null
             var targetSafDoc: DocumentFile? = null
@@ -1897,7 +1911,7 @@ object RomZipExtractor {
                             channel = raf.channel,
                             selectedEntries = selectedEntries,
                             outputDir = extractionDir,
-                            tempRootDir = File(context.cacheDir, "uni_selective_tmp/spool_$sessionId"),
+                            tempRootDir = File(selectiveRoot, "spool_$sessionId"),
                             isCancelled = isCancelled,
                             onLog = onLog,
                             lowRamDevice = lowRamDevice(context),
@@ -1906,8 +1920,12 @@ object RomZipExtractor {
                     }
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (e: IllegalStateException) {
+                    throw e   // a failed check (hash, CRC, missing entry) will fail again: report it now (audit C10)
+                } catch (e: IllegalArgumentException) {
+                    throw e
                 } catch (_: Exception) {
-                    handledViaChannel = false
+                    handledViaChannel = false   // not seekable / I/O trouble: try the next access path
                 }
             }
 
@@ -1923,7 +1941,7 @@ object RomZipExtractor {
                                     channel = ch,
                                     selectedEntries = selectedEntries,
                                     outputDir = extractionDir,
-                                    tempRootDir = File(context.cacheDir, "uni_selective_tmp/spool_$sessionId"),
+                                    tempRootDir = File(selectiveRoot, "spool_$sessionId"),
                                     isCancelled = isCancelled,
                                     onLog = onLog,
                                     lowRamDevice = lowRamDevice(context),
@@ -1934,8 +1952,12 @@ object RomZipExtractor {
                     }
                 } catch (ce: CancellationException) {
                     throw ce
+                } catch (e: IllegalStateException) {
+                    throw e   // a failed check (hash, CRC, missing entry) will fail again: report it now (audit C10)
+                } catch (e: IllegalArgumentException) {
+                    throw e
                 } catch (_: Exception) {
-                    handledViaChannel = false
+                    handledViaChannel = false   // not seekable / I/O trouble: try the next access path
                 }
             }
 
@@ -2050,14 +2072,17 @@ object RomZipExtractor {
             }
 
             val finishedLocalFiles = extractedLocalFiles.orEmpty()
+            if (finishedLocalFiles.isNotEmpty() && finishedLocalFiles.size < selectedEntries.size) {
+                val produced = finishedLocalFiles.map { it.name.lowercase(Locale.US) }.toSet()
+                val missing = selectedEntries.map { it.outputFileName }.filter { it.lowercase(Locale.US) !in produced }
+                throw IllegalStateException("Only ${finishedLocalFiles.size} of ${selectedEntries.size} selected images were found. Missing: ${missing.joinToString()}")
+            }
             if (finishedLocalFiles.isEmpty()) {
                 return@withContext SelectiveExtractionResult(
                     success = false,
                     errorMessage = "No matching partitions were found to extract"
                 )
             }
-
-            val savedList = mutableListOf<SavedExtractedFile>()
 
             if (directDestDir != null) {
                 val pathsToScan = finishedLocalFiles.map { it.absolutePath }.toTypedArray()
@@ -2103,12 +2128,12 @@ object RomZipExtractor {
                             statusMessage = "Saving $fName to folder..."
                         )
                     )
-                    targetSafDoc.findFile(fName)?.let { existing ->
-                        try { existing.delete() } catch (_: Exception) {}
-                    }
-                    val docFile = targetSafDoc.createFile("application/octet-stream", fName)
+                    // Copy under "<name>.part" and rename afterwards, so an interrupted copy never carries the real name and
+                    // the earlier file survives until the new one is complete (audit C2/C13).
+                    targetSafDoc.findFile("$fName.part")?.let { stale -> try { stale.delete() } catch (_: Exception) {} }
+                    val docFile = targetSafDoc.createFile("application/octet-stream", "$fName.part")
                         ?: throw IllegalStateException("Cannot create $fName in chosen folder")
-                    val outUri = docFile.uri
+                    var outUri = docFile.uri
                     var copyOk = false
                     try {
                         val outStream = context.contentResolver.openOutputStream(outUri)
@@ -2124,6 +2149,11 @@ object RomZipExtractor {
                                 os.flush()
                             }
                         }
+                        targetSafDoc.findFile(fName)?.let { existing ->
+                            try { existing.delete() } catch (_: Exception) {}
+                        }
+                        check(docFile.renameTo(fName)) { "This folder cannot rename files; $fName was not saved. Choose another folder." }
+                        outUri = docFile.uri
                         copyOk = true
                     } finally {
                         if (!copyOk) {
@@ -2252,6 +2282,7 @@ object RomZipExtractor {
             SelectiveExtractionResult(
                 success = false,
                 cancelled = true,
+                savedFiles = if (saveToStorage) savedList.toList() else emptyList(),
                 errorMessage = "Extraction cancelled"
             )
         } catch (e: Exception) {
@@ -2264,6 +2295,7 @@ object RomZipExtractor {
             )
             SelectiveExtractionResult(
                 success = false,
+                savedFiles = if (saveToStorage) savedList.toList() else emptyList(),
                 errorMessage = e.message ?: "Selective extraction failed"
             )
         } finally {

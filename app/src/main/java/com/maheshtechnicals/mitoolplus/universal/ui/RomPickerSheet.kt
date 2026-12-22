@@ -1,5 +1,9 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.Manifest
 import android.content.Intent
@@ -204,14 +208,17 @@ fun UniversalFilePickerDialog(
         isScanning = false
     }
 
+    // Back goes up one folder while there is a readable parent; the close button always closes (audit E24).
+    val upFolder = currentDir.parentFile?.takeIf { it.canRead() }
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = { if (upFolder != null) currentDir = upFolder else onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.86f),
+                // In landscape / split screen use the whole height, or the footer buttons are cut off (audit E10).
+                .fillMaxHeight(if (LocalConfiguration.current.screenHeightDp < 500) 1f else 0.86f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
@@ -460,7 +467,7 @@ fun UniversalFilePickerDialog(
                                             }
                                             if (entry.isDir) {
                                                 Icon(
-                                                    Icons.Rounded.ChevronRight,
+                                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                                     contentDescription = null,
                                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -544,7 +551,7 @@ private fun PickerSectionHeader(text: String, icon: ImageVector, tint: Color) {
 private fun PopularTargetTile(item: PopularTarget, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().clip(shape).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
         color = if (selected) MiCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         border = BorderStroke(
@@ -592,7 +599,7 @@ private fun PopularTargetTile(item: PopularTarget, selected: Boolean, onClick: (
 private fun TargetChip(name: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().clip(shape).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         shape = shape,
         color = if (selected) MiCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         border = BorderStroke(1.dp, if (selected) MiCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
