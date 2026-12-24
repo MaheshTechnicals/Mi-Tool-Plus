@@ -1,5 +1,9 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.Manifest
@@ -161,10 +165,18 @@ fun UniversalHostScreen(
     val startForegroundServiceSafely: (String) -> Unit = { _ -> }
 
     val tabTitles = listOf("Flasher", "Partition", "Sideload", "Tools")
+    // In landscape, split screen or with very large text the header would leave no room for the tabs, so it gets a
+    // capped height of its own and scrolls (audit E9).
+    val configuration = LocalConfiguration.current
+    val headerModifier = if (isCrampedWindow()) {
+        Modifier.heightIn(max = (configuration.screenHeightDp * 0.3f).dp).verticalScroll(rememberScrollState())
+    } else Modifier
+    // Keeps each tab's scroll position and typed text while another tab is open (audit E22).
+    val tabStates = rememberSaveableStateHolder()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier
+            modifier = headerModifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -224,39 +236,41 @@ fun UniversalHostScreen(
             }
         }
 
-        when (selectedTab) {
-            0 -> FlasherTab(
-                viewModel = universalViewModel,
-                onShowHelp = { helpTopic = it },
-                onMessage = onMessage,
-                onStartServiceNotice = startForegroundServiceSafely,
-                modifier = Modifier.weight(1f)
-            )
+        tabStates.SaveableStateProvider(selectedTab) {
+            when (selectedTab) {
+                0 -> FlasherTab(
+                    viewModel = universalViewModel,
+                    onShowHelp = { helpTopic = it },
+                    onMessage = onMessage,
+                    onStartServiceNotice = startForegroundServiceSafely,
+                    modifier = Modifier.weight(1f)
+                )
 
-            1 -> PartitionTab(
-                viewModel = universalViewModel,
-                onShowHelp = { helpTopic = it },
-                onMessage = onMessage,
-                onStartServiceNotice = startForegroundServiceSafely,
-                modifier = Modifier.weight(1f)
-            )
+                1 -> PartitionTab(
+                    viewModel = universalViewModel,
+                    onShowHelp = { helpTopic = it },
+                    onMessage = onMessage,
+                    onStartServiceNotice = startForegroundServiceSafely,
+                    modifier = Modifier.weight(1f)
+                )
 
-            2 -> SideloadTab(
-                viewModel = universalViewModel,
-                onShowHelp = { helpTopic = it },
-                onOpenMiAssistant = onOpenMiAssistant,
-                onMessage = onMessage,
-                onStartServiceNotice = startForegroundServiceSafely,
-                modifier = Modifier.weight(1f)
-            )
+                2 -> SideloadTab(
+                    viewModel = universalViewModel,
+                    onShowHelp = { helpTopic = it },
+                    onOpenMiAssistant = onOpenMiAssistant,
+                    onMessage = onMessage,
+                    onStartServiceNotice = startForegroundServiceSafely,
+                    modifier = Modifier.weight(1f)
+                )
 
-            else -> ToolsTab(
-                viewModel = universalViewModel,
-                onShowHelp = { helpTopic = it },
-                onMessage = onMessage,
-                onStartServiceNotice = startForegroundServiceSafely,
-                modifier = Modifier.weight(1f)
-            )
+                else -> ToolsTab(
+                    viewModel = universalViewModel,
+                    onShowHelp = { helpTopic = it },
+                    onMessage = onMessage,
+                    onStartServiceNotice = startForegroundServiceSafely,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 

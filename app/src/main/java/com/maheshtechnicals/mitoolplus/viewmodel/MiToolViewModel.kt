@@ -249,7 +249,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     fun rebootDevice(target: String = "") {
         viewModelScope.launch {
-            val result = usbManager.rebootDevice(target)
+            // Never reboot the phone while a transfer owns it (audit A10).
+            val result = UsbHub.runExclusive("Reboot") { usbManager.rebootDevice(target).getOrThrow() }
             _snackbarMessage.value = result.fold(
                 onSuccess = { it },
                 onFailure = { it.message ?: "Reboot failed" }
@@ -1389,7 +1390,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _assistantState.update { it.copy(isLoadingInfo = true, errorMessage = null) }
             appendAssistantLog("Querying Mi-Assistant device telemetry...")
-            usbManager.readMiAssistantDeviceInfo().fold(
+            UsbHub.runExclusive("Reading device info") { usbManager.readMiAssistantDeviceInfo().getOrThrow() }.fold(
                 onSuccess = { info ->
                     appendAssistantLog("Read device info: ${info.device} • ${info.version} (Zone ${info.romZone}, SN ${info.serialNumber})")
                     _assistantState.update {
@@ -1422,7 +1423,9 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             _assistantState.update { it.copy(isCheckingRoms = true, errorMessage = null) }
             var info = _assistantState.value.deviceInfo
             if (!info.isLoaded) {
-                info = usbManager.readMiAssistantDeviceInfo().getOrElse { err ->
+                info = UsbHub.runExclusive("Reading device info") {
+                    usbManager.readMiAssistantDeviceInfo().getOrThrow()
+                }.getOrElse { err ->
                     _assistantState.update {
                         it.copy(isCheckingRoms = false, errorMessage = err.message ?: "Failed reading device telemetry")
                     }
@@ -1471,7 +1474,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _assistantState.update { it.copy(isRunning = true, errorMessage = null, statusMessage = "Executing $label...") }
             appendAssistantLog("Sending Mi-Assistant command: $command")
-            usbManager.runMiAssistantCommand(command).fold(
+            UsbHub.runExclusive(label) { usbManager.runMiAssistantCommand(command).getOrThrow() }.fold(
                 onSuccess = { reply ->
                     appendAssistantLog("$label response: ${reply.ifBlank { "OK" }}")
                     _assistantState.update {

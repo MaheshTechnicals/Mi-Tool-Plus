@@ -471,13 +471,16 @@ fun FlasherTab(
                                             onClick = { editingOverride = item },
                                             label = { Text("${item.targetStem} <- ${item.fileName}") },
                                             trailingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.Close,
-                                                    contentDescription = "Remove",
-                                                    modifier = Modifier
-                                                        .size(16.dp)
-                                                        .clickable { removeOverrideId = item.id }
-                                                )
+                                                IconButton(
+                                                    onClick = { removeOverrideId = item.id },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Close,
+                                                        contentDescription = "Remove ${item.fileName}",
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
                                             }
                                         )
                                     }

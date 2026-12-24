@@ -450,7 +450,7 @@ object RomZipExtractor {
             if (isZip && !zeroCopyHandled) {
                 var totalBytes = 0L
                 val freeBytes = StorageVolumeHelper.availableBytes(targetDir)
-                val maxZipOutput = freeBytes - freeBytes / 11
+                val maxZipOutput = RomArchiveExtractor.unpackLimit(freeBytes)
                 val pfd = context.contentResolver.openFileDescriptor(zipUri, "r")
                 val zipFileSize = pfd?.statSize ?: 0L
                 pfd?.close()
@@ -1873,6 +1873,15 @@ object RomZipExtractor {
             val extractionDir = directDestDir ?: tempWorkDir.apply { mkdirs() }
             val needsMediaStoreOrSafTransfer = directDestDir == null
 
+            // Fail before unpacking, not half way (audit C8). Going to Downloads, the images are staged in app storage
+            // and moved one at a time, so the largest one exists twice for a moment.
+            val wanted = selectedEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) } +
+                if (needsMediaStoreOrSafTransfer && targetSafDoc == null) selectedEntries.maxOf { it.sizeBytes.coerceAtLeast(0L) } else 0L
+            val free = StorageVolumeHelper.availableBytes(extractionDir)
+            check(free <= 0L || wanted <= free) {
+                "Not enough free space: ${wanted / (1024 * 1024)} MB needed, ${free / (1024 * 1024)} MB free"
+            }
+
             fun reportProgressScaled(raw: ZipExtractionProgress) {
                 if (!needsMediaStoreOrSafTransfer) {
                     onProgress(raw)
@@ -2196,23 +2205,6 @@ object RomZipExtractor {
                         )
                     )
 
-                    // Replace existing app-owned entry cleanly so filename stays exact (no duplicate "(1)" suffix)
-                    try {
-                        resolver.query(
-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                            arrayOf(MediaStore.MediaColumns._ID),
-                            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
-                            arrayOf(fName, relPathSlash, relPath),
-                            null
-                        )?.use { cursor ->
-                            val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
-                            while (cursor.moveToNext() && idCol >= 0) {
-                                val delUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(idCol))
-                                try { resolver.delete(delUri, null, null) } catch (_: Exception) {}
-                            }
-                        }
-                    } catch (_: Exception) {}
-
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, fName)
                         put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
@@ -2247,16 +2239,18 @@ object RomZipExtractor {
                         }
                         try { localFile.delete() } catch (_: Exception) {}
                     }
+                    // Only now that the new copy is complete and published does the older one go (audit C13).
+                    val savedName = replaceOlderDownload(resolver, itemUri, fName, relPathSlash, relPath)
                     savedList.add(
                         SavedExtractedFile(
                             partitionName = localFile.nameWithoutExtension,
-                            fileName = fName,
+                            fileName = savedName,
                             sizeBytes = fSize,
                             uri = itemUri,
-                            displayPath = "$destDisplayPath/$fName"
+                            displayPath = "$destDisplayPath/$savedName"
                         )
                     )
-                    onLog("✓ Saved $fName -> $destDisplayPath/$fName")
+                    onLog("✓ Saved $savedName -> $destDisplayPath/$savedName")
                 }
             }
 
@@ -2308,6 +2302,42 @@ object RomZipExtractor {
     private val UNSLOTTED_STEMS = setOf(
         "userdata", "metadata", "cache", "misc", "frp", "persist", "devinfo", "efs", "modemst1", "modemst2", "fsg", "fsc"
     )
+
+    /**
+     * Removes this app's older entries called [name] and gives [newItem] that exact name. Returns the name the file
+     * really has: a file another app owns cannot be replaced, so the new one then keeps its "(1)" name.
+     */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun replaceOlderDownload(
+        resolver: android.content.ContentResolver, newItem: Uri, name: String, relPathSlash: String, relPath: String
+    ): String {
+        try {
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
+                arrayOf(name, relPathSlash, relPath),
+                null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                while (idCol >= 0 && cursor.moveToNext()) {
+                    val old = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(idCol))
+                    if (ContentUris.parseId(old) == ContentUris.parseId(newItem)) continue
+                    try { resolver.delete(old, null, null) } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {}
+        try {
+            resolver.update(newItem, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
+        } catch (_: Exception) {}
+        return try {
+            resolver.query(newItem, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: name
+        } catch (_: Exception) {
+            name
+        }
+    }
 
     private fun appWorkRoot(context: Context): File = context.getExternalFilesDir(null) ?: context.cacheDir
 

@@ -30,9 +30,6 @@ import com.maheshtechnicals.mitoolplus.universal.vm.UniversalViewModel
 import java.util.Locale
 
 private val criticalPartitions: Set<String> = com.maheshtechnicals.mitoolplus.universal.fastboot.CommandPolicy.CRITICAL_PARTITIONS
-private val legacyCriticalUnused = setOf(
-    "xbl", "xbl_config", "abl", "sbl1", "tz", "rpm", "preloader", "lk", "hyp", "devcfg", "super", "super_empty"
-)
 
 @Composable
 fun PartitionTab(
@@ -242,7 +239,7 @@ fun PartitionTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Image File to Flash", style = MaterialTheme.typography.titleMedium)
-                    FeatureHelpIconButton(UniversalHelpTopic.VBMETA_VERITY, onShowHelp)
+                    FeatureHelpIconButton(UniversalHelpTopic.SINGLE_PARTITION, onShowHelp)
                 }
 
                 OutlinedButton(

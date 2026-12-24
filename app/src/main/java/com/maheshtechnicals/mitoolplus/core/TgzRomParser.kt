@@ -81,6 +81,15 @@ object TgzRomParser {
                 // The mode is a promise: a "keep my data" plan whose final actions touch user data is refused,
                 // whatever the script is called (audit F01).
                 if (mode == FlashMode.SAVE_USER_DATA && actions.any { violatesPreserveMode(it) }) return emptyList()
+                // The same promise for the lock state (audit B13): never relock unless the lock mode was chosen, and
+                // never call a plan "and lock" when its script does not lock.
+                val relocks = actions.any { it is FastbootAction.OemCommand && isRelockCommand(it.command) }
+                if (mode == FlashMode.CLEAN_ALL && relocks) {
+                    return listOf(FastbootAction.SkippedNotice("Blocked: this script locks the bootloader, but lock was not chosen"))
+                }
+                if (mode == FlashMode.CLEAN_ALL_AND_LOCK && !relocks) {
+                    return listOf(FastbootAction.SkippedNotice("Blocked: lock was chosen, but this script has no lock command"))
+                }
                 return actions
             }
         }
@@ -104,9 +113,13 @@ object TgzRomParser {
         is FastbootAction.Erase -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in PROTECTED_USER_DATA
         is FastbootAction.Flash -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in PROTECTED_USER_DATA
         is FastbootAction.WipeSuper, is FastbootAction.DeleteLogical -> true
-        is FastbootAction.OemCommand -> a.command.contains("lock", ignoreCase = true) && !a.command.contains("unlock", ignoreCase = true)
+        is FastbootAction.OemCommand -> isRelockCommand(a.command)
         else -> false
     }
+
+    /** `oem lock` / `flashing lock` / `flashing lock_critical`, never the unlock variants. */
+    private fun isRelockCommand(command: String): Boolean =
+        command.trim().lowercase().removePrefix("flashing ").trim().let { it == "lock" || it == "lock_critical" }
 
     fun selectBestScript(scripts: Map<String, String>, mode: FlashMode): String? {
         if (scripts.isEmpty()) return null
@@ -233,6 +246,10 @@ object TgzRomParser {
                     "snapshot-update" -> if (task.extraArgs.firstOrNull()?.equals("cancel", ignoreCase = true) == true) {
                         actions.add(FastbootAction.SnapshotCancel)
                     }
+                    // `format`, `reboot-edl` and the like are not run by Mi Flash: say so instead of dropping them.
+                    else -> actions.add(
+                        FastbootAction.SkippedNotice("Skipped '${(listOf(task.partition) + task.extraArgs).joinToString(" ")}': not supported here")
+                    )
                 }
                 TaskType.GETVAR -> Unit
             }

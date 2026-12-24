@@ -19,7 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -283,6 +285,7 @@ object UsbHub {
         lockProbeJob?.cancel()
         lockProbeJob = ioScope.launch {
             repeat(3) { attempt ->
+                while (_isBusy.value) delay(500)   // wait for the running transfer instead of talking over it (audit A10)
                 val state = runCatching { BootloaderLockProbe.probe(fb, allowOem = !userspace) }.getOrNull()
                 if (state != null) {
                     if (lastMiQueryDeviceId != deviceId) return@launch
@@ -290,7 +293,7 @@ object UsbHub {
                     if (serialKey.isNotBlank() &&
                         !com.maheshtechnicals.mitoolplus.universal.fastboot.ReconnectIdentityMatcher.isPlaceholderSerial(serialKey)
                     ) lastKnownLock[serialKey] = state
-                    _miDeviceState.value = _miDeviceState.value.let {
+                    _miDeviceState.update {
                         if (it.mode == ConnectionMode.FASTBOOT) it.copy(bootloaderUnlocked = state) else it
                     }
                     return@launch
@@ -332,6 +335,7 @@ object UsbHub {
         val signedBytes = runCatching { hexToBytes(encryptDataHex) }.getOrElse {
             return@withContext FastbootResponse(ResponseType.FAIL, it.message ?: "Invalid server unlock payload")
         }
+        lockProbeJob?.cancelAndJoin()   // a probe already in flight must finish before the blob is staged
         val staged = fb.downloadData(ByteArrayInputStream(signedBytes), signedBytes.size.toLong())
         if (!staged.isSuccess) return@withContext staged
         fb.sendCommand("oem unlock", timeoutMs = 60_000)
@@ -374,22 +378,22 @@ object UsbHub {
     }
 
     fun updateCachedMiUnlockToken(token: String) {
-        _miDeviceState.value = _miDeviceState.value.copy(
+        _miDeviceState.update { current -> current.copy(
             tokenAvailable = token.isNotBlank(),
             rawToken = token
-        )
+        ) }
     }
 
     fun markBootloaderUnlocked() {
         cachedUnlocked = true
-        _miDeviceState.value = _miDeviceState.value.copy(bootloaderUnlocked = true)
+        _miDeviceState.update { current -> current.copy(bootloaderUnlocked = true) }
     }
 
     fun updateMiAssistantDeviceMeta(codename: String, serial: String) {
-        _miDeviceState.value = _miDeviceState.value.copy(
-            codename = codename.ifBlank { _miDeviceState.value.codename },
-            serialNumber = serial.ifBlank { _miDeviceState.value.serialNumber }
-        )
+        _miDeviceState.update { current -> current.copy(
+            codename = codename.ifBlank { current.codename },
+            serialNumber = serial.ifBlank { current.serialNumber }
+        ) }
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

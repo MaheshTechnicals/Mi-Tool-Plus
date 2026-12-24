@@ -97,16 +97,20 @@ fun ZipPartitionExtractorDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500) 1f else 0.88f),
+                .fillMaxHeight(if (isCrampedWindow()) 1f else 0.88f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface
         ) {
+            val cramped = isCrampedWindow()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (cramped) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // In a cramped window everything scrolls and the list gets a fixed height, so no button is cut off.
+                val listArea = if (cramped) Modifier.height(220.dp) else Modifier.weight(1f)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -182,7 +186,7 @@ fun ZipPartitionExtractorDialog(
 
                 when {
                     isInspecting -> {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(modifier = listArea.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -194,7 +198,7 @@ fun ZipPartitionExtractorDialog(
                     }
 
                     !errorMessage.isNullOrBlank() -> {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(modifier = listArea.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Text(errorMessage, color = StatusDanger, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
@@ -232,9 +236,7 @@ fun ZipPartitionExtractorDialog(
                         }
 
                         LazyColumn(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
+                            modifier = listArea.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(filtered, key = { it.id }) { entry ->
@@ -351,16 +353,20 @@ fun ExtractedPartitionsDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500) 1f else 0.84f),
+                .fillMaxHeight(if (isCrampedWindow()) 1f else 0.84f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface
         ) {
+            val cramped = isCrampedWindow()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (cramped) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // In a cramped window everything scrolls and the list gets a fixed height, so no button is cut off.
+                val listArea = if (cramped) Modifier.height(220.dp) else Modifier.weight(1f)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -411,7 +417,7 @@ fun ExtractedPartitionsDialog(
                     }
 
                     LazyColumn(
-                        modifier = Modifier.weight(1f),
+                        modifier = listArea,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(filtered.withIndex().toList(), key = { (index, it) -> "$index:${it.stem}:${it.fileName}" }) { (_, item) ->
@@ -453,7 +459,7 @@ fun ExtractedPartitionsDialog(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.weight(1f),
+                        modifier = listArea,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(plannedTasks.size) { index ->
@@ -617,16 +623,20 @@ fun LiveTaskPipelineDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500) 1f else 0.84f),
+                .fillMaxHeight(if (isCrampedWindow()) 1f else 0.84f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface
         ) {
+            val cramped = isCrampedWindow()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (cramped) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // In a cramped window everything scrolls and the list gets a fixed height, so no button is cut off.
+                val listArea = if (cramped) Modifier.height(220.dp) else Modifier.weight(1f)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -649,7 +659,7 @@ fun LiveTaskPipelineDialog(
                 }
 
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
+                    modifier = listArea,
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(tasks.size) { idx ->

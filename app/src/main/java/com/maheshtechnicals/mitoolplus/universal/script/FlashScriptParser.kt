@@ -193,10 +193,14 @@ object FlashScriptParser {
         var taskId = 1
 
         for (entry in expandedLines) {
-            val task = parseCommandLine(entry.text, taskId, entry.lineNumber, blockingIssues)
-            if (task != null) {
+            var added = false
+            for (text in splitWipeOption(entry.text, entry.lineNumber, blockingIssues)) {
+                val task = parseCommandLine(text, taskId, entry.lineNumber, blockingIssues) ?: continue
                 tasks.add(task)
                 taskId++
+                added = true
+            }
+            if (added) {
                 if (fastbootMentions(entry.text) > 1) {
                     blockingIssues.add("Line ${entry.lineNumber}: several fastboot commands on one line (&&, ||, ;) are not supported; only the first is in the plan")
                 }
@@ -214,6 +218,32 @@ object FlashScriptParser {
             expectedProduct = expectedProduct
         )
     }
+
+    /**
+     * `-w` is an option that can sit on the same line as a command (`fastboot -w reboot`, `fastboot -w flash boot b.img`).
+     * One line builds one task, so the two used to swallow each other. Split them in AOSP's order: the wipe runs after
+     * the other command, but before a reboot.
+     */
+    private fun splitWipeOption(line: String, lineNumber: Int, issues: MutableList<String>): List<String> {
+        val (command, prefixed) = cleanCommand(line) ?: return listOf(line)
+        val words = tokenize(command).map { it.lowercase() }
+        if ("-w" !in words || (!prefixed && words.firstOrNull() != "-w")) return listOf(line)
+        if (words.any { it == "update" || it == "flashall" }) {
+            issues.add("Line $lineNumber: 'fastboot -w' together with update/flashall is not supported")
+        }
+        val other = words.firstOrNull { it != "-w" && (it in FASTBOOT_VERBS || it.startsWith("--set-active=")) }
+            ?: return listOf(line)
+        val rest = "fastboot " + command.replace(Regex("""(?<!\S)-w(?!\S)"""), " ").trim()
+        return if (other.startsWith("reboot")) listOf("fastboot -w", rest) else listOf(rest, "fastboot -w")
+    }
+
+    /** Known fastboot action verbs. */
+    private val FASTBOOT_VERBS = setOf(
+        "flash", "erase", "reboot", "reboot-fastboot", "reboot-bootloader",
+        "reboot-recovery", "wipe-super", "set_active", "--set-active",
+        "delete-logical-partition", "create-logical-partition", "resize-logical-partition",
+        "snapshot-update", "oem", "flashing", "format", "reboot-edl", "-w"
+    )
 
     private val FASTBOOT_WORD = Regex("""(?<![\w-])(?:termux-)?fastboot(?![\w-])""", RegexOption.IGNORE_CASE)
     private val NOT_A_COMMAND = Regex("""^\s*(?:@?echo|printf|print|rem|@rem|::|#|//)\b|^\s*(?:#|::)""", RegexOption.IGNORE_CASE)
@@ -391,6 +421,16 @@ object FlashScriptParser {
             }
         }
 
+        // After a branch that could not be evaluated, anything it assigns is unknown: later uses must block, not use the
+        // earlier value (audit B15).
+        fun forgetAssigned(body: List<IndexedLine>) {
+            for (entry in body) {
+                val name = assignment.matchEntire(entry.text.trim().trimStart('@').trim())?.groupValues?.get(1) ?: continue
+                variables.remove(name)
+                variables.remove(name.uppercase())
+            }
+        }
+
         fun processBlock(blockLines: List<IndexedLine>) {
             var index = 0
             var inFunction = false
@@ -557,6 +597,7 @@ object FlashScriptParser {
                         false -> if (elseBody.isNotEmpty()) processBlock(elseBody)
                         null -> {
                             val combined = trueBody + elseBody
+                            forgetAssigned(combined)
                             if (containsFastbootWrite(combined)) {
                                 blockingIssues.add("Line ${item.lineNumber}: Unsupported conditional block contains fastboot commands")
                             }
@@ -580,8 +621,11 @@ object FlashScriptParser {
                         when (staticCond) {
                             true -> processBlock(listOf(cmdLine))
                             false -> Unit
-                            null -> if (containsFastbootWrite(listOf(cmdLine))) {
-                                blockingIssues.add("Line ${item.lineNumber}: Unsupported conditional fastboot command")
+                            null -> {
+                                forgetAssigned(listOf(cmdLine))
+                                if (containsFastbootWrite(listOf(cmdLine))) {
+                                    blockingIssues.add("Line ${item.lineNumber}: Unsupported conditional fastboot command")
+                                }
                             }
                         }
                     } else if (containsFastbootWrite(listOf(item))) {
@@ -600,29 +644,29 @@ object FlashScriptParser {
                     var matchedBranch = false
                     var unsupported = false
                     for ((cond, body) in branches) {
-                        if (cond == null) {
-                            if (!matchedBranch && !unsupported) {
+                        val staticCond = cond?.let { evalStaticEquality(it, negated = false) }
+                        if (unsupported) {
+                            // An earlier branch may or may not have run, so no later branch can be chosen either.
+                            if (staticCond != false && containsFastbootWrite(body)) {
+                                blockingIssues.add("Line ${item.lineNumber}: Unsupported conditional branch contains fastboot commands")
+                            }
+                            forgetAssigned(body)
+                        } else if (cond == null) {
+                            if (!matchedBranch) {
                                 processBlock(body)
                                 matchedBranch = true
                             }
-                        } else {
-                            val staticCond = evalStaticEquality(cond, negated = false)
-                            if (staticCond == null) {
+                        } else if (staticCond == null) {
+                            if (!matchedBranch) {
                                 unsupported = true
                                 if (containsFastbootWrite(body)) {
                                     blockingIssues.add("Line ${item.lineNumber}: Unsupported conditional branch contains fastboot commands")
                                 }
-                            } else if (staticCond && !matchedBranch) {
-                                processBlock(body)
-                                matchedBranch = true
+                                forgetAssigned(body)
                             }
-                        }
-                    }
-                    if (unsupported) {
-                        for ((cond, body) in branches) {
-                            if (cond == null && containsFastbootWrite(body)) {
-                                blockingIssues.add("Line ${item.lineNumber}: Unsupported conditional else branch contains fastboot commands")
-                            }
+                        } else if (staticCond && !matchedBranch) {
+                            processBlock(body)
+                            matchedBranch = true
                         }
                     }
                     continue
@@ -689,6 +733,12 @@ object FlashScriptParser {
         sourceLine: Int = 0,
         blockingIssues: MutableList<String>? = null
     ): FlashTask? {
+        val (cleanLine, prefixed) = cleanCommand(rawLine) ?: return null
+        return tokenizeAndBuildTask(id, cleanLine, prefixed, sourceLine, blockingIssues)
+    }
+
+    /** The fastboot arguments of a script line, and whether it started with a fastboot binary. Null for non-commands. */
+    private fun cleanCommand(rawLine: String): Pair<String, Boolean>? {
         val trimmed = rawLine.trim()
         if (trimmed.isEmpty()) return null
 
@@ -767,7 +817,7 @@ object FlashScriptParser {
         val wrappers = setOf("%FASTBOOT%", "!FB!", "%FB%", "\$FASTBOOT_CMD", "\$FASTBOOT", "\$FB")
         val prefixed = token.contains("fastboot", true) || wrappers.any { it.equals(token, true) }
         if (prefixed) cleanLine = cleanLine.drop(binary.length).trim()
-        return tokenizeAndBuildTask(id, cleanLine, prefixed, sourceLine, blockingIssues)
+        return cleanLine to prefixed
     }
 
     private fun tokenizeAndBuildTask(
@@ -784,21 +834,13 @@ object FlashScriptParser {
         var disableVerification = false
         var slot: String? = null
 
-        // Known fastboot action verbs
-        val fastbootVerbs = setOf(
-            "flash", "erase", "reboot", "reboot-fastboot", "reboot-bootloader",
-            "reboot-recovery", "wipe-super", "set_active", "--set-active",
-            "delete-logical-partition", "create-logical-partition", "resize-logical-partition",
-            "snapshot-update", "oem", "flashing", "format", "reboot-edl", "-w"
-        )
-
         // Find the action verb index
         var verbIndex = -1
         var verb = ""
 
         for (i in allTokens.indices) {
             val t = allTokens[i].lowercase()
-            if (t in fastbootVerbs || t.startsWith("--set-active=")) {
+            if (t in FASTBOOT_VERBS || t.startsWith("--set-active=")) {
                 verbIndex = i
                 verb = if (t.startsWith("--set-active=")) "--set-active" else t
                 break

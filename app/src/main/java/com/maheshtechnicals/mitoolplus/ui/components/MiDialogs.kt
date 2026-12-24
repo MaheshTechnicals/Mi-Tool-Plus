@@ -131,7 +131,7 @@ fun MiSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifier) 
         val msg = data.visuals.message
         val lower = msg.lowercase()
         val (icon, tint) = when {
-            listOf("fail", "error", "invalid", "denied", "cannot", "could not", "no xiaomi", "not detected", "unable")
+            listOf("fail", "error", "invalid", "denied", "cannot", "could not", "no xiaomi", "not ", "unable", "disconnected", "incomplete")
                 .any { it in lower } -> Icons.Rounded.ErrorOutline to StatusDanger
             listOf("copied", "success", "saved", "complete", "connected", "unlocked", "linked", "synced")
                 .any { it in lower } -> Icons.Rounded.CheckCircle to StatusSuccess

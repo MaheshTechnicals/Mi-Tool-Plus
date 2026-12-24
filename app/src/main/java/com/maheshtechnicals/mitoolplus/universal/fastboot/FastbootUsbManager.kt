@@ -810,7 +810,8 @@ class FastbootUsbManager(private val context: Context) {
 
     private suspend fun connectAndVerifyAdbDevice(
         device: UsbDevice,
-        keepReconnectingOnFail: Boolean = false
+        keepReconnectingOnFail: Boolean = false,
+        accept: ((DeviceInfo) -> Boolean)? = null
     ): AdbUsbDevice? {
         val match = findAdbInterface(device) ?: return null
         val intf = match.usbInterface
@@ -910,6 +911,12 @@ class FastbootUsbManager(private val context: Context) {
                 adbSubMode = banner.mode,
                 isAdbAuthorized = true
             )
+
+            if (accept != null && !accept(info)) {
+                logDiag("Ignored a different phone during reconnect", force = true)
+                retryCooldownUntil[device.deviceId] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
+                return null   // not handed off, so it is closed and never published
+            }
 
             synchronized(lock) {
                 retryCooldownUntil.remove(device.deviceId)
@@ -1226,7 +1233,13 @@ class FastbootUsbManager(private val context: Context) {
                                     }
                                 } else if (!preferFastboot && isAdbDevice(device)) {
                                     if (usbManager.hasPermission(device)) {
-                                        val verified = connectAndVerifyAdbDevice(device, keepReconnectingOnFail = true)
+                                        val verified = connectAndVerifyAdbDevice(device, keepReconnectingOnFail = true) { found ->
+                                            ReconnectIdentityMatcher.evaluate(
+                                                expectedIdentity,
+                                                ReconnectIdentity(found.serialNumber, devUsbSerial, found.productName, device.vendorId),
+                                                candidateCount
+                                            ) != ReconnectMatch.MISMATCH
+                                        }
                                         if (verified != null) {
                                             val info = _deviceInfoFlow.value
                                             val candIdentity = ReconnectIdentity(

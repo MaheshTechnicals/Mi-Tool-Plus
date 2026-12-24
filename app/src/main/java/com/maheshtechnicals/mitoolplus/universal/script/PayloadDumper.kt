@@ -4,6 +4,7 @@
  */
 package com.maheshtechnicals.mitoolplus.universal.script
 
+import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import com.github.luben.zstd.ZstdInputStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
@@ -111,7 +112,8 @@ object PayloadDumper {
 
     data class Manifest(
         val blockSize: Long,
-        val partitions: List<PartitionInfo>
+        val partitions: List<PartitionInfo>,
+        val partialUpdate: Boolean = false
     )
 
     data class PartitionSummary(
@@ -1174,11 +1176,13 @@ object PayloadDumper {
     private fun parseManifest(data: ByteArray): Manifest {
         var blockSize = 4096L
         val partitions = mutableListOf<PartitionInfo>()
+        var partialUpdate = false
 
         val reader = ProtoStreamReader(data)
         while (reader.hasMore()) {
             val (fieldNum, wireType) = reader.readTag()
             when (fieldNum) {
+                16 -> partialUpdate = reader.readVarint() != 0L   // bool partial_update
                 3 -> blockSize = reader.readVarint() // uint32 block_size
                 12 -> { // uint32 minor_version: 0 = full OTA, anything else needs the previous build (audit C21)
                     val minor = reader.readVarint()
@@ -1195,7 +1199,12 @@ object PayloadDumper {
             }
         }
 
-        return Manifest(blockSize, partitions)
+        if (partialUpdate) {
+            runCatching {
+                UniLogger.log("Warning: this is a partial update payload - it holds only some partitions, not a whole ROM")
+            }
+        }
+        return Manifest(blockSize, partitions, partialUpdate)
     }
 
     private fun parsePartitionUpdate(data: ByteArray): PartitionInfo? {

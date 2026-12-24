@@ -11,6 +11,7 @@ import com.maheshtechnicals.mitoolplus.universal.fastboot.*
 import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import com.maheshtechnicals.mitoolplus.universal.script.FlashFailureDiagnostic.Kind
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -160,29 +161,29 @@ class FlashExecutor internal constructor(
         ) return
         isCancelled = true
         executionJob?.cancel()
-        _progressFlow.value = _progressFlow.value.copy(
+        _progressFlow.update { current -> current.copy(
             state = FlashExecutionState.CANCELLED,
             statusMessage = "Flash cancelled"
-        )
+        ) }
         addLog("✗ Flash cancelled")
     }
 
     fun pause() {
         isPaused = true
-        _progressFlow.value = _progressFlow.value.copy(
+        _progressFlow.update { current -> current.copy(
             state = FlashExecutionState.PAUSED,
             // Pause takes effect between steps: the image that is being written finishes first (audit B20).
             statusMessage = "Pausing - the current step finishes first"
-        )
+        ) }
         addLog("Pause requested: the current step finishes first")
     }
 
     fun resume() {
         isPaused = false
-        _progressFlow.value = _progressFlow.value.copy(
+        _progressFlow.update { current -> current.copy(
             state = FlashExecutionState.RUNNING,
             statusMessage = "Resuming..."
-        )
+        ) }
         addLog("Flashing resumed")
     }
 
@@ -212,10 +213,10 @@ class FlashExecutor internal constructor(
             if (initialDevice == null || !initialDevice.isConnected || !initialMode.isBootloaderOrFastbootd) {
                 _lastFailureDiagnostic.value = diagnoseFailure("Device disconnected", false)
                 addLog("✗ Bootloader or Fastbootd not detected")
-                _progressFlow.value = _progressFlow.value.copy(
+                _progressFlow.update { current -> current.copy(
                     state = FlashExecutionState.FAILED,
                     statusMessage = "Bootloader or Fastbootd required"
-                )
+                ) }
                 onComplete(false)
                 return@launch
             }
@@ -240,31 +241,31 @@ class FlashExecutor internal constructor(
 
             if (initialMode == FastbootMode.FASTBOOTD && hasBootloaderPhaseFlash) {
                 addLog("Rebooting Fastbootd -> Bootloader...")
-                _progressFlow.value = _progressFlow.value.copy(
+                _progressFlow.update { current -> current.copy(
                     state = FlashExecutionState.WAITING_FOR_RECONNECT,
                     statusMessage = "Switching to Bootloader..."
-                )
+                ) }
                 val reboot = activeDevice.reboot("bootloader")
                 if (!reboot.isSuccess) {
                     val message = reboot.payload.ifBlank { "Could not reboot to Bootloader" }
                     _lastFailureDiagnostic.value = diagnoseFailure(message, false)
-                    _progressFlow.value = _progressFlow.value.copy(state = FlashExecutionState.FAILED, statusMessage = message)
+                    _progressFlow.update { current -> current.copy(state = FlashExecutionState.FAILED, statusMessage = message) }
                     onComplete(false)
                     return@launch
                 }
                 val blDev = reconnect(
                     FastbootMode.BOOTLOADER,
                     { status ->
-                        _progressFlow.value = _progressFlow.value.copy(statusMessage = status)
+                        _progressFlow.update { current -> current.copy(statusMessage = status) }
                     }
                 )
                 if (blDev == null) {
                     _lastFailureDiagnostic.value = diagnoseFailure("Device disconnected during Bootloader reconnect", false)
                     addLog("✗ Bootloader reconnect timed out")
-                    _progressFlow.value = _progressFlow.value.copy(
+                    _progressFlow.update { current -> current.copy(
                         state = FlashExecutionState.FAILED,
                         statusMessage = "Bootloader reconnect failed"
-                    )
+                    ) }
                     onComplete(false)
                     return@launch
                 }
@@ -274,10 +275,10 @@ class FlashExecutor internal constructor(
                     val message = e.message ?: "Bootloader reconnect device mismatch"
                     _lastFailureDiagnostic.value = diagnoseFailure(message, false)
                     addLog("✗ $message")
-                    _progressFlow.value = _progressFlow.value.copy(
+                    _progressFlow.update { current -> current.copy(
                         state = FlashExecutionState.FAILED,
                         statusMessage = message
-                    )
+                    ) }
                     onComplete(false)
                     return@launch
                 }
@@ -321,10 +322,10 @@ class FlashExecutor internal constructor(
                     task.errorMessage = err
                     addLog("✗ $err")
                     _lastFailureDiagnostic.value = FlashFailureDiagnostic(Kind.ERROR, "Slot mismatch", err)
-                    _progressFlow.value = _progressFlow.value.copy(
+                    _progressFlow.update { current -> current.copy(
                         state = FlashExecutionState.FAILED,
                         statusMessage = err
-                    )
+                    ) }
                     onComplete(false)
                     return@launch
                 }
@@ -340,35 +341,48 @@ class FlashExecutor internal constructor(
                         task.errorMessage = err
                         addLog("✗ $err")
                         _lastFailureDiagnostic.value = FlashFailureDiagnostic(Kind.ERROR, "Missing image", err)
-                        _progressFlow.value = _progressFlow.value.copy(
+                        _progressFlow.update { current -> current.copy(
                             state = FlashExecutionState.FAILED,
                             statusMessage = err
-                        )
+                        ) }
                         onComplete(false)
                         return@launch
                     }
                 }
             }
 
-            // Device-level preflight (audit B3): a resize of an unsuffixed logical partition is refused later, at the resize
-            // step, which can be AFTER wipe-super already ran. Ask the phone now and stop before the first write.
+            // Device-level preflight (audit B3/B5): whatever the phone can tell us is checked before the first write, not at
+            // the step that needs it - that step can be AFTER wipe-super already ran.
             val planError: String? = run {
-                // Only needed when something is written BEFORE that resize; otherwise the resize step's own check comes first.
                 val writes = setOf(TaskType.FLASH, TaskType.ERASE, TaskType.WIPE, TaskType.DELETE_LOGICAL, TaskType.CREATE_LOGICAL, TaskType.RESIZE_LOGICAL)
-                val lateResizes = tasks.filterIndexed { i, t ->
-                    t.resizeForNextImage && partitionSlot(t.partition) == null && tasks.subList(0, i).any { it.type in writes }
+                // A phone that reports no current slot may have no A/B slots at all; then `boot_a` and friends do not exist.
+                if (deviceInfo() != null && liveSlotCache == null) {
+                    val suffixed = tasks.filter { it.type in writes && partitionSlot(it.partition) != null }.map { it.partition }
+                    if (suffixed.isNotEmpty() && activeDevice.getVariable("has-slot:boot").equals("no", true)) {
+                        val wrong = suffixed.firstOrNull {
+                            !activeDevice.getVariable("has-slot:${it.dropLast(2)}").equals("yes", true)
+                        }
+                        if (wrong != null) return@run "This phone has no A/B slots, but the plan writes $wrong. Nothing was written."
+                    }
                 }
-                for (name in lateResizes.map { it.partition }.distinct()) {
-                    if (activeDevice.getVariable("has-slot:$name").equals("yes", true)) {
+                // Resize steps that only come after something was written (otherwise their own check is early enough).
+                for ((i, task) in tasks.withIndex()) {
+                    if (!task.resizeForNextImage || tasks.subList(0, i).none { it.type in writes }) continue
+                    val name = task.partition
+                    if (partitionSlot(name) == null && activeDevice.getVariable("has-slot:$name").equals("yes", true)) {
                         return@run "Choose an explicit slot for $name (for example ${name}_a or ${name}_b) and review the plan again. Nothing was written."
                     }
+                    val next = tasks.getOrNull(i + 1) ?: continue
+                    val size = task.extraArgs.singleOrNull()?.toLongOrNull() ?: continue
+                    val problem = runCatching { exactResizeImage(next, size) }.exceptionOrNull()
+                    if (problem != null) return@run "${problem.message} Nothing was written."
                 }
                 null
             }
             if (planError != null) {
                 addLog("✗ $planError")
                 _lastFailureDiagnostic.value = FlashFailureDiagnostic(Kind.ERROR, "Plan not valid for this phone", planError)
-                _progressFlow.value = _progressFlow.value.copy(state = FlashExecutionState.FAILED, statusMessage = planError)
+                _progressFlow.update { current -> current.copy(state = FlashExecutionState.FAILED, statusMessage = planError) }
                 onComplete(false)
                 return@launch
             }
@@ -394,17 +408,17 @@ class FlashExecutor internal constructor(
             suspend fun enterFastbootd(device: FastbootDevice): FastbootDevice {
                 val response = device.reboot("fastboot")
                 check(response.isSuccess) { response.payload.ifBlank { "Could not reboot to FastbootD" } }
-                _progressFlow.value = _progressFlow.value.copy(
+                _progressFlow.update { current -> current.copy(
                     state = FlashExecutionState.WAITING_FOR_RECONNECT, statusMessage = "Waiting for FastbootD…"
-                )
+                ) }
                 val reconnected = reconnect(FastbootMode.FASTBOOTD) {
-                    _progressFlow.value = _progressFlow.value.copy(statusMessage = it)
+                    _progressFlow.update { current -> current.copy(statusMessage = it) }
                 }
                 check(reconnected?.currentMode == FastbootMode.FASTBOOTD && reconnected.isConnected) {
                     "Timed out waiting for Fastbootd"
                 }
                 checkSameDevice(reconnected)
-                _progressFlow.value = _progressFlow.value.copy(state = FlashExecutionState.RUNNING)
+                _progressFlow.update { current -> current.copy(state = FlashExecutionState.RUNNING) }
                 return reconnected
             }
 
@@ -430,7 +444,7 @@ class FlashExecutor internal constructor(
                 val stepNum = index + 1
                 val baseOverallPercent = ((index * 100) / tasks.size).coerceIn(0, 99)
 
-                _progressFlow.value = _progressFlow.value.copy(
+                _progressFlow.update { current -> current.copy(
                     currentStep = stepNum,
                     totalSteps = tasks.size,
                     currentTaskName = task.displayName,
@@ -439,7 +453,7 @@ class FlashExecutor internal constructor(
                     transferSpeedMbPerSec = 0.0,
                     state = FlashExecutionState.RUNNING,
                     statusMessage = "${task.displayName} ($stepNum/${tasks.size})"
-                )
+                ) }
 
                 val startTime = System.currentTimeMillis()
 
@@ -486,9 +500,9 @@ class FlashExecutor internal constructor(
                                     continue
                                 }
                                 addLog("Wiping super partition...")
-                                _progressFlow.value = _progressFlow.value.copy(
+                                _progressFlow.update { current -> current.copy(
                                     statusMessage = "Wiping super partition..."
-                                )
+                                ) }
 
                                 val superStream = source.openStream()
                                 if (superStream == null) {
@@ -509,12 +523,12 @@ class FlashExecutor internal constructor(
                                             val now = System.currentTimeMillis()
                                             if (percent >= 100 || sent >= total || now - lastSuperEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
                                                 lastSuperEmitMs = now
-                                                _progressFlow.value = _progressFlow.value.copy(
+                                                _progressFlow.update { current -> current.copy(
                                                     stepPercent = percent,
                                                     overallPercent = (((index * 100) + percent) / tasks.size).coerceIn(0, 99),
                                                     bytesTransferred = sent,
                                                     totalBytes = total
-                                                )
+                                                ) }
                                             }
                                         }
                                     )
@@ -594,13 +608,13 @@ class FlashExecutor internal constructor(
                                     val percent = if (total > 0) ((sent * 100) / total).toInt().coerceIn(0, 100) else 0
                                     if (percent >= 100 || sent >= total || now - lastProgressEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
                                         lastProgressEmitMs = now
-                                        _progressFlow.value = _progressFlow.value.copy(
+                                        _progressFlow.update { current -> current.copy(
                                             stepPercent = percent,
                                             overallPercent = (((index * 100) + percent) / tasks.size).coerceIn(0, 99),
                                             bytesTransferred = sent,
                                             totalBytes = total,
                                             transferSpeedMbPerSec = currentSpeed
-                                        )
+                                        ) }
                                     }
                                 },
                                 infoCallback = { info ->
@@ -642,12 +656,12 @@ class FlashExecutor internal constructor(
                                         val now = System.currentTimeMillis()
                                         if (percent >= 100 || sent >= total || now - lastRetryEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
                                             lastRetryEmitMs = now
-                                            _progressFlow.value = _progressFlow.value.copy(
+                                            _progressFlow.update { current -> current.copy(
                                                 stepPercent = percent,
                                                 overallPercent = (((index * 100) + percent) / tasks.size).coerceIn(0, 99),
                                                 bytesTransferred = sent,
                                                 totalBytes = total
-                                            )
+                                            ) }
                                         }
                                     },
                                     infoCallback = { info ->
@@ -729,15 +743,15 @@ class FlashExecutor internal constructor(
                                 addLog("Rebooting to Fastbootd...")
                                 checkedReboot(activeDevice, "fastboot")
 
-                                _progressFlow.value = _progressFlow.value.copy(
+                                _progressFlow.update { current -> current.copy(
                                     state = FlashExecutionState.WAITING_FOR_RECONNECT,
                                     statusMessage = "Waiting for Fastbootd..."
-                                )
+                                ) }
 
                                 val reconnectedDevice = reconnect(
                                     FastbootMode.FASTBOOTD,
                                     { status ->
-                                        _progressFlow.value = _progressFlow.value.copy(statusMessage = status)
+                                        _progressFlow.update { current -> current.copy(statusMessage = status) }
                                     }
                                 )
 
@@ -774,15 +788,15 @@ class FlashExecutor internal constructor(
                             if (!hasMoreTasksAfter) {
                                 task.status = TaskStatus.COMPLETED
                             } else {
-                                _progressFlow.value = _progressFlow.value.copy(
+                                _progressFlow.update { current -> current.copy(
                                     state = FlashExecutionState.WAITING_FOR_RECONNECT,
                                     statusMessage = "Waiting for Bootloader..."
-                                )
+                                ) }
 
                                 val reconnectedDevice = reconnect(
                                     FastbootMode.BOOTLOADER,
                                     { status ->
-                                        _progressFlow.value = _progressFlow.value.copy(statusMessage = status)
+                                        _progressFlow.update { current -> current.copy(statusMessage = status) }
                                     }
                                 )
 
@@ -889,6 +903,12 @@ class FlashExecutor internal constructor(
                                 response.type == ResponseType.FAIL && isBenignMissingPartition(response.payload)
                             ) {
                                 addLog("✓ ${task.displayName}: already absent")
+                            } else if (!response.isSuccess && task.resizeForNextImage && response.type == ResponseType.FAIL &&
+                                !response.payload.contains("space", ignoreCase = true) &&
+                                activeDevice.getVariable("is-logical:${task.partition}").equals("no", true)
+                            ) {
+                                // The partition list is by name; the phone knows better. A physical partition needs no resize (audit B18).
+                                addLog("✓ ${task.partition} is not a logical partition on this phone - no resize needed")
                             } else {
                                 check(response.isSuccess) { response.payload.ifBlank { "${task.displayName} failed" } }
                                 addLog("✓ ${task.displayName}")
@@ -949,12 +969,12 @@ class FlashExecutor internal constructor(
                     ?: "Flashing failed"
             }
 
-            _progressFlow.value = _progressFlow.value.copy(
-                overallPercent = if (success) 100 else _progressFlow.value.overallPercent,
-                stepPercent = if (success) 100 else _progressFlow.value.stepPercent,
+            _progressFlow.update { current -> current.copy(
+                overallPercent = if (success) 100 else current.overallPercent,
+                stepPercent = if (success) 100 else current.stepPercent,
                 state = finalState,
                 statusMessage = finalMsg
-            )
+            ) }
 
             if (finalState == FlashExecutionState.FAILED) {
                 _lastFailureDiagnostic.value = diagnoseFailure(
@@ -1006,6 +1026,13 @@ class FlashExecutor internal constructor(
         val ctx = context ?: return
         val dir = File(ctx.cacheDir, "uni_staged_resize")
         if (dir.exists()) dir.deleteRecursively()
+    }
+
+    /** Deletes size-probe copies no plan refers to any more; each rebuild used to leave another full image behind (audit B17). */
+    internal fun pruneStagedResizeFiles(keep: Collection<Uri>) {
+        val ctx = context ?: return
+        val wanted = keep.mapNotNull { it.path }.toSet()
+        File(ctx.cacheDir, "uni_staged_resize").listFiles()?.forEach { if (it.absolutePath !in wanted) it.delete() }
     }
 
     internal fun readImageResizeSize(uri: Uri): ImageResizeSize {

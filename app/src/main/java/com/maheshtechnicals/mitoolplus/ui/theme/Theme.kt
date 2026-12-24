@@ -19,10 +19,10 @@ private val DarkColorScheme = darkColorScheme(
     onPrimary = Color.White,
     primaryContainer = MiOrangeContainerDark,
     onPrimaryContainer = MiOrangeLight,
-    secondary = MiCyan,
+    secondary = MiCyanBright,
     onSecondary = Color(0xFF062030),
     secondaryContainer = MiCyanContainerDark,
-    onSecondaryContainer = MiCyan,
+    onSecondaryContainer = MiCyanBright,
     background = DarkBackground,
     onBackground = DarkTextPrimary,
     surface = DarkSurface,
@@ -37,7 +37,7 @@ private val DarkColorScheme = darkColorScheme(
     surfaceTint = Color.Transparent,
     outlineVariant = DarkOutline,
     outline = DarkOutline,
-    error = StatusDanger,
+    error = StatusDangerBright,
     onError = Color.White,
     errorContainer = StatusDangerContainer,
     onErrorContainer = Color(0xFFFCA5A5)
@@ -66,7 +66,7 @@ private val LightColorScheme = lightColorScheme(
     surfaceTint = Color.Transparent,
     outlineVariant = LightOutline,
     outline = LightOutline,
-    error = StatusDanger,
+    error = Color(0xFFB91C1C),
     onError = Color.White
 )
 
@@ -107,6 +107,7 @@ fun MiToolTheme(
         AppThemeMode.LIGHT -> false
     }
 
+    if (useLightPalette == darkTheme) useLightPalette = !darkTheme   // set before any child reads the colours
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
     val view = LocalView.current
     if (!view.isInEditMode) {

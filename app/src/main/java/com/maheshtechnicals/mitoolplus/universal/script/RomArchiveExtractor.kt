@@ -24,6 +24,9 @@ internal object RomArchiveExtractor {
         ".tgz", ".txz", ".tbz2", ".tzst", ".gz", ".xz", ".bz2", ".zst")
     private enum class Kind { ZIP, SEVEN_Z, TAR, GZIP, XZ, BZIP2, ZSTD, PAYLOAD, UNKNOWN }
 
+    /** How much an unpack may write: keeps 1/11 of the free space, and at least 1 GiB (a quarter on a nearly full phone). */
+    fun unpackLimit(freeBytes: Long): Long = freeBytes - maxOf(freeBytes / 11, minOf(1L shl 30, freeBytes / 4))
+
     fun isArchiveName(name: String): Boolean = suffixes.any { name.endsWith(it, true) }
 
     fun isZip(input: BufferedInputStream, name: String): Boolean = detect(input, name) == Kind.ZIP
@@ -135,7 +138,7 @@ internal object RomArchiveExtractor {
         private val progress: (String, Long) -> Unit,
         private val nestedNames: NestedNames
     ) {
-        private val limit = freeBytes - freeBytes / 11
+        private val limit = unpackLimit(freeBytes)
         private var written = 0L
         private val created = mutableListOf<File>()
         private val buffer = ByteArray(2 * 1024 * 1024)

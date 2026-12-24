@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import androidx.compose.ui.platform.LocalConfiguration
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -372,6 +373,13 @@ fun UniversalProgressCard(
             }
         }
     }
+}
+
+/** Landscape, split screen or very large text: fixed headers and footers no longer fit beside a list (audit E9/E10). */
+@Composable
+internal fun isCrampedWindow(): Boolean {
+    val configuration = LocalConfiguration.current
+    return configuration.screenHeightDp < 500 || configuration.fontScale > 1.3f
 }
 
 private val LOG_FAILURE = Regex("""\bFAIL(ED)?\b""", RegexOption.IGNORE_CASE)

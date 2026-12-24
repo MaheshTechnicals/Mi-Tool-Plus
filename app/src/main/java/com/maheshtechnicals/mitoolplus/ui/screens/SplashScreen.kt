@@ -43,9 +43,9 @@ import androidx.compose.ui.unit.sp
 import com.maheshtechnicals.mitoolplus.BuildConfig
 import com.maheshtechnicals.mitoolplus.R
 import com.maheshtechnicals.mitoolplus.ui.theme.DarkBackground
-import com.maheshtechnicals.mitoolplus.ui.theme.MiCyan
+import com.maheshtechnicals.mitoolplus.ui.theme.MiCyanBright
 import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
-import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
+import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccessBright
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
@@ -138,7 +138,7 @@ fun AndroidFlashingSplashScreen(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        MiCyan.copy(alpha = 0.20f + 0.12f * successFlashAlpha),
+                        MiCyanBright.copy(alpha = 0.20f + 0.12f * successFlashAlpha),
                         MiOrange.copy(alpha = 0.10f),
                         Color.Transparent
                     ),
@@ -156,7 +156,7 @@ fun AndroidFlashingSplashScreen(
                 val t = row / 5f
                 val y = gridTop + (gridBottom - gridTop) * (t * t)
                 drawLine(
-                    color = MiCyan.copy(alpha = 0.06f + 0.08f * (1f - t)),
+                    color = MiCyanBright.copy(alpha = 0.06f + 0.08f * (1f - t)),
                     start = Offset(0f, y),
                     end = Offset(w, y),
                     strokeWidth = 1.2f
@@ -166,7 +166,7 @@ fun AndroidFlashingSplashScreen(
                 val topX = cx + col * (w * 0.08f)
                 val botX = cx + col * (w * 0.26f)
                 drawLine(
-                    color = MiCyan.copy(alpha = 0.08f),
+                    color = MiCyanBright.copy(alpha = 0.08f),
                     start = Offset(topX, gridTop),
                     end = Offset(botX, gridBottom),
                     strokeWidth = 1.2f
@@ -177,7 +177,7 @@ fun AndroidFlashingSplashScreen(
             if (successFlashAlpha > 0f) {
                 val waveRadius = w * (0.18f + 0.44f * successFlashAlpha)
                 drawCircle(
-                    color = StatusSuccess.copy(alpha = (1f - successFlashAlpha) * 0.55f),
+                    color = StatusSuccessBright.copy(alpha = (1f - successFlashAlpha) * 0.55f),
                     radius = waveRadius,
                     center = Offset(cx, cy),
                     style = Stroke(width = 4f)
@@ -198,7 +198,7 @@ fun AndroidFlashingSplashScreen(
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Color(0xFF151C2A).copy(alpha = 0.85f),
-                border = BorderStroke(1.dp, MiCyan.copy(alpha = 0.35f)),
+                border = BorderStroke(1.dp, MiCyanBright.copy(alpha = 0.35f)),
                 modifier = Modifier.alpha((0.7f + p * 0.3f).coerceIn(0f, 1f))
             ) {
                 Text(
@@ -206,7 +206,7 @@ fun AndroidFlashingSplashScreen(
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     letterSpacing = 1.4.sp,
-                    color = MiCyan,
+                    color = MiCyanBright,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
@@ -264,7 +264,7 @@ fun AndroidFlashingSplashScreen(
                         )
                         drawRoundRect(
                             brush = Brush.linearGradient(
-                                colors = listOf(MiCyan.copy(alpha = 0.75f), MiOrange.copy(alpha = 0.75f))
+                                colors = listOf(MiCyanBright.copy(alpha = 0.75f), MiOrange.copy(alpha = 0.75f))
                             ),
                             topLeft = Offset(left, top),
                             size = Size(bodyW, bodyH),
@@ -289,7 +289,7 @@ fun AndroidFlashingSplashScreen(
                         val scanY = scrTop + (scrH * ((p * 2.2f) % 1f))
                         drawLine(
                             brush = Brush.horizontalGradient(
-                                colors = listOf(Color.Transparent, MiCyan.copy(alpha = 0.65f), Color.Transparent)
+                                colors = listOf(Color.Transparent, MiCyanBright.copy(alpha = 0.65f), Color.Transparent)
                             ),
                             start = Offset(scrLeft + 6f, scanY),
                             end = Offset(scrLeft + scrW - 6f, scanY),
@@ -299,9 +299,9 @@ fun AndroidFlashingSplashScreen(
                         // 3D Exploded Partition Plates assembling inside phone chipset viewport
                         val partitionSpecs = listOf(
                             Triple(0.18f, MiOrange, 0.14f),
-                            Triple(0.32f, MiCyan, 0.34f),
+                            Triple(0.32f, MiCyanBright, 0.34f),
                             Triple(0.46f, Color(0xFFA855F7), 0.56f),
-                            Triple(0.60f, StatusSuccess, 0.76f)
+                            Triple(0.60f, StatusSuccessBright, 0.76f)
                         )
                         partitionSpecs.forEachIndexed { idx, (targetFracY, color, threshold) ->
                             val localAnim = ((p - threshold * 0.45f) / 0.35f).coerceIn(0f, 1f)
@@ -347,7 +347,7 @@ fun AndroidFlashingSplashScreen(
                         drawPath(
                             path = streamPath,
                             brush = Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, MiCyan.copy(alpha = 0.85f), MiOrange)
+                                colors = listOf(Color.Transparent, MiCyanBright.copy(alpha = 0.85f), MiOrange)
                             ),
                             style = Stroke(width = 4.5f, cap = StrokeCap.Round)
                         )
@@ -356,7 +356,7 @@ fun AndroidFlashingSplashScreen(
                             val frac = (packetPhase + k * 0.2f) % 1f
                             val py = cableBottomY - frac * (cableBottomY - portTopY + 55f)
                             val pxOffset = sin((frac * 4f + k) * PI.toFloat()) * 11f
-                            val pktColor = if (k % 2 == 0) MiCyan else MiOrange
+                            val pktColor = if (k % 2 == 0) MiCyanBright else MiOrange
                             drawCircle(
                                 color = pktColor.copy(alpha = (1f - frac * 0.35f)),
                                 radius = 5.5f,
@@ -403,7 +403,7 @@ fun AndroidFlashingSplashScreen(
                         ) {
                             drawCircle(
                                 brush = Brush.sweepGradient(
-                                    listOf(MiCyan, Color.Transparent, MiCyan.copy(alpha = 0.85f), Color.Transparent, MiCyan)
+                                    listOf(MiCyanBright, Color.Transparent, MiCyanBright.copy(alpha = 0.85f), Color.Transparent, MiCyanBright)
                                 ),
                                 radius = size.minDimension / 2f - 4f,
                                 style = Stroke(width = 3.8f)
@@ -422,7 +422,7 @@ fun AndroidFlashingSplashScreen(
                             color = Color(0xFF101624),
                             border = BorderStroke(
                                 1.5.dp,
-                                Brush.linearGradient(listOf(MiOrange, MiCyan))
+                                Brush.linearGradient(listOf(MiOrange, MiCyanBright))
                             ),
                             shadowElevation = 14.dp
                         ) {

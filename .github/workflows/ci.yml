@@ -86,9 +86,12 @@ jobs:
           if missing:
             print('Missing local asset references:', missing, file=sys.stderr)
             sys.exit(1)
-          for path in ['site/index.html', 'site/js/main.js', 'site/js/app.min.js']:
-            if '2.3.0' in open(path, encoding='utf-8').read():
-              print(f'Stale 2.3.0 fallback found in {path}', file=sys.stderr)
-              sys.exit(1)
+          gradle = open('app/build.gradle.kts', encoding='utf-8').read()
+          version = re.search(r'versionName\s*=\s*"([^"]+)"', gradle).group(1)
+          shown = re.findall(r'"softwareVersion":\s*"([^"]+)"|data-latest-version>v([^<]+)<', html)
+          stale = [a or b for a, b in shown if (a or b) != version]
+          if not shown or stale:
+            print(f'Site fallback version {stale} does not match app version {version}', file=sys.stderr)
+            sys.exit(1)
           print('Site validation passed.')
           PY

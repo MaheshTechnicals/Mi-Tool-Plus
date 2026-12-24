@@ -1,7 +1,7 @@
 package com.maheshtechnicals.mitoolplus.universal.ui
 
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.selectable
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
@@ -144,6 +144,7 @@ fun UniversalFilePickerDialog(
                 ?: Environment.getExternalStorageDirectory()
         )
     }
+    var pendingPick by remember { mutableStateOf<File?>(null) }
     var scanResult by remember { mutableStateOf(DirectoryScanResult(emptyList(), 0, false)) }
     var isScanning by remember { mutableStateOf(false) }
 
@@ -218,14 +219,16 @@ fun UniversalFilePickerDialog(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 // In landscape / split screen use the whole height, or the footer buttons are cut off (audit E10).
-                .fillMaxHeight(if (LocalConfiguration.current.screenHeightDp < 500) 1f else 0.86f),
+                .fillMaxHeight(if (isCrampedWindow()) 1f else 0.86f),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp
         ) {
+            val cramped = isCrampedWindow()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (cramped) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -399,7 +402,7 @@ fun UniversalFilePickerDialog(
                     }
 
                     // File list
-                    Box(modifier = Modifier.weight(1f)) {
+                    Box(modifier = if (cramped) Modifier.height(220.dp) else Modifier.weight(1f)) {
                         if (isScanning) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
@@ -438,8 +441,7 @@ fun UniversalFilePickerDialog(
                                                 if (entry.isDir) {
                                                     currentDir = entry.file
                                                 } else {
-                                                    onFilePicked(entry.file)
-                                                    onDismiss()
+                                                    pendingPick = entry.file
                                                 }
                                             },
                                         shape = RoundedCornerShape(12.dp),
@@ -478,6 +480,22 @@ fun UniversalFilePickerDialog(
                             }
                         }
                     }
+                }
+
+                pendingPick?.let { file ->
+                    AlertDialog(
+                        onDismissRequest = { pendingPick = null },
+                        title = { Text("Use this file?") },
+                        text = { Text("${file.name}\n${formatEntrySize(file.length())}") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                pendingPick = null
+                                onFilePicked(file)
+                                onDismiss()
+                            }) { Text("Use file") }
+                        },
+                        dismissButton = { TextButton(onClick = { pendingPick = null }) { Text("Cancel") } }
+                    )
                 }
 
                 // Always-available System SAF fallback footer

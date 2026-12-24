@@ -416,6 +416,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         UsbHub.start(context)
         flashExecutor.addLog("Universal Flasher ready")
+        // Size-probe copies left by a killed run (audit B17).
+        viewModelScope.launch(Dispatchers.IO) { if (!UsbHub.isBusy.value) flashExecutor.clearStagedResizeFiles() }
         viewModelScope.launch {
             FlashForegroundService.timeoutRequests.collect {
                 handleForegroundServiceTermination(isTimeout = true)
@@ -429,6 +431,14 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     internal fun handleForegroundServiceTermination(isTimeout: Boolean) {
+        if (_isFormattingData.value) {
+            // An erase cannot be interrupted over fastboot: keep the protection on and say so (audit D3).
+            if (!isTimeout) {
+                FlashForegroundService.start(context, "Formatting data", "Cannot be cancelled. Keep the cable attached.", -1)
+                showWorkspaceBanner(false, "Formatting cannot be cancelled. Keep the cable attached until it finishes.")
+            }
+            return
+        }
         val anythingRunning = isFlashingActive.value || isSideloading.value || _isGrabbingLogs.value ||
             _isSinglePartitionFlashing.value || _zipProgress.value.isExtracting || isSelectiveExtracting.value ||
             _commandRunnerState.value.status == CommandRunStatus.RUNNING
@@ -1375,6 +1385,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                         buildReviewedPlan(tasks, emptyMap(), false)
                     }
                     updateReviewedPlan(reviewed)
+                    if (!UsbHub.isBusy.value) {
+                        flashExecutor.pruneStagedResizeFiles(
+                            (reviewed + _singleImageResizeReview.value?.tasks.orEmpty()).mapNotNull { it.fileUri }
+                        )
+                    }
                     _preparingResizePlan.value = false
                     if (loadLogLabel != null) {
                         flashExecutor.addLog("✓ Loaded $loadLogLabel (${_uniquePartitionCount.value} partitions)")
@@ -1676,9 +1691,13 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching { context.contentResolver.releasePersistableUriPermission(old, grantFlags) }
         }
         runCatching { context.contentResolver.takePersistableUriPermission(treeUri, grantFlags) }
-        val docName = DocumentFile.fromTreeUri(context, treeUri)?.name?.takeIf { it.isNotBlank() } ?: "Selected Folder"
         _selectiveOutputTreeUri.value = treeUri
-        _selectiveOutputFolderLabel.value = docName
+        _selectiveOutputFolderLabel.value = "Selected Folder"
+        // The folder's name comes from its provider, which can be slow (cloud, SD card): not on the UI thread (audit D11).
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            val docName = DocumentFile.fromTreeUri(context, treeUri)?.name?.takeIf { it.isNotBlank() } ?: return@launch
+            if (_selectiveOutputTreeUri.value == treeUri) _selectiveOutputFolderLabel.value = docName
+        }
     }
 
     fun startSelectiveZipExtraction(selected: List<ZipPartitionEntry>) {
@@ -1824,6 +1843,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     val ok = done.await()
                     _singlePartitionStatusText.value = flashExecutor.progressFlow.value.statusMessage
                     if (ok) _singlePartitionProgressPercent.value = 100
+                    flashExecutor.pruneStagedResizeFiles(_parsedTasks.value.mapNotNull { it.fileUri })
                     showWorkspaceBanner(ok, _singlePartitionStatusText.value)
                 } finally {
                     _isSinglePartitionFlashing.value = false
@@ -2548,20 +2568,20 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun clearAttachedCommandFile() {
-        _commandRunnerState.value = _commandRunnerState.value.copy(
+        _commandRunnerState.update { current -> current.copy(
             attachedUri = null,
             attachedName = "",
             attachedSizeBytes = 0L
-        )
+        ) }
     }
 
     fun clearCommandTerminal() {
-        _commandRunnerState.value = _commandRunnerState.value.copy(
+        _commandRunnerState.update { current -> current.copy(
             status = CommandRunStatus.IDLE,
             statusText = "",
             lastCommand = "",
             terminalLines = emptyList()
-        )
+        ) }
     }
 
     private fun appendTerminalLine(line: String) {
@@ -2598,11 +2618,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 val attachedName = _commandRunnerState.value.attachedName
                 val attachedSize = _commandRunnerState.value.attachedSizeBytes
     
-                _commandRunnerState.value = _commandRunnerState.value.copy(
+                _commandRunnerState.update { current -> current.copy(
                     status = CommandRunStatus.RUNNING,
                     statusText = "Running: $rawTrim",
                     lastCommand = rawTrim
-                )
+                ) }
     
                 fun markSuccess(text: String) {
                     _commandRunnerState.update { it.copy(status = CommandRunStatus.SUCCESS, statusText = text) }
