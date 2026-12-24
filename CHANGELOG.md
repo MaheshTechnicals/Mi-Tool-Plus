@@ -17,6 +17,7 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 
 ### Changed
 
+- **Choose Target Partition:** every partition, including the full list and search results, now shows as a tile with an icon and a short description, not only the popular ones.
 - **Home:** once signed in, only the profile icon is shown.
 - **Mi Flash is stricter:** it stops instead of skipping when a ROM file is missing, when there is no script for the chosen strategy, or when the phone model or anti-rollback version cannot be checked. Full ROMs are refused in FastbootD.
 - **Universal Flasher:** scripts that hide flash steps in functions, menus or `goto` are blocked instead of flashed partially; "Keep Data" never flashes userdata; the active slot is switched only when needed, after asking.
