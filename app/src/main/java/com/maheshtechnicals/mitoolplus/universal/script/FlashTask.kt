@@ -77,6 +77,12 @@ data class FlashTask(
             }
         )
 
+    /** This step writing another file: the shown command follows, so a review never names the old one (G-01). */
+    fun withImage(fileName: String, uri: Uri?, size: Long): FlashTask {
+        val verb = if (FlashScriptParser.isWipeSuperTask(this)) "fastboot wipe-super" else "fastboot flash $partition"
+        return copy(rawCommandLine = "$verb $fileName", fileName = fileName, fileUri = uri, fileSize = size, isFilePresent = true)
+    }
+
     val displayName: String
         get() = when (type) {
             TaskType.FLASH -> "Flash $partition ($fileName)" +

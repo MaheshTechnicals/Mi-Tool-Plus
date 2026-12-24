@@ -72,7 +72,8 @@ fun ToolsTab(
         val trimmed = raw.trim()
         // Keyboard Send and the preset chips must not queue a second command behind a running one (audit E15).
         if (trimmed.isEmpty() || cmdState.status == CommandRunStatus.RUNNING) return
-        if (com.maheshtechnicals.mitoolplus.universal.fastboot.CommandPolicy.isDestructive(trimmed)) {
+        // In ADB mode "adb " is optional, so bare text is judged as a shell command too (G-14).
+        if (com.maheshtechnicals.mitoolplus.universal.fastboot.CommandPolicy.isDestructive(trimmed, adbMode = isAdb)) {
             pendingDangerCmd = trimmed
         } else {
             viewModel.executeCustomCommand(trimmed)

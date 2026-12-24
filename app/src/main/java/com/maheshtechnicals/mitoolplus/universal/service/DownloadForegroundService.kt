@@ -24,7 +24,10 @@ class DownloadForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // Shares refresh()'s lock: a download that ends while this runs must still see whether the service started.
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = synchronized(lock) { handleStart(startId) }
+
+    private fun handleStart(startId: Int): Int {
         val active = RomDownloader.tasks.value.filter { it.isActive }
         ensureChannel()
         if (active.isEmpty()) {
@@ -32,13 +35,13 @@ class DownloadForegroundService : Service() {
             // so satisfy that contract once before shutting down.
             if (!started) {
                 val placeholder = NotificationCompat.Builder(this, CHANNEL)
-                    .setSmallIcon(R.mipmap.ic_launcher).setContentTitle("Downloads").build()
+                    .setSmallIcon(R.drawable.ic_stat_mitool).setContentTitle("Downloads").build()
                 enterForeground(placeholder)
             }
             release()
             started = false
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId) // a newer pending start must still be delivered
             return START_NOT_STICKY
         }
         val notification = build(active)
@@ -48,7 +51,7 @@ class DownloadForegroundService : Service() {
                 // open and resume from their saved map; do not retry in a loop (audit D12).
                 timedOut = true
                 release()
-                stopSelf()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
             started = true
@@ -97,7 +100,7 @@ class DownloadForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_mitool)
             .setContentTitle(title).setContentText(text)
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             .setProgress(100, pct, first.status != DlStatus.DOWNLOADING)
@@ -136,24 +139,30 @@ class DownloadForegroundService : Service() {
         @Volatile private var timedOut = false
         @Volatile private var appContext: Context? = null
         @Volatile private var lastUpdate = 0L
+        private val lock = Any()
 
         /** Start / update / stop the service to match the current downloads. Safe to call often. */
         fun refresh(context: Context?) {
-            if (context != null) {
-                appContext = context.applicationContext
-                timedOut = false   // a user action means the app is in the foreground again
-            }
-            val c = appContext ?: return
-            if (timedOut && RomDownloader.tasks.value.any { it.isActive }) return
-            val now = System.currentTimeMillis()
-            if (context == null && now - lastUpdate < 1000) return
-            lastUpdate = now
-            val intent = Intent(c, DownloadForegroundService::class.java)
-            runCatching {
-                if (RomDownloader.tasks.value.none { it.isActive }) {
-                    c.stopService(intent) // nothing to show: never start a foreground service for it
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) c.startForegroundService(intent)
-                else c.startService(intent)
+            synchronized(lock) {
+                if (context != null) {
+                    appContext = context.applicationContext
+                    timedOut = false   // a user action means the app is in the foreground again
+                }
+                val c = appContext ?: return
+                if (timedOut && RomDownloader.tasks.value.any { it.isActive }) return
+                val now = System.currentTimeMillis()
+                if (context == null && now - lastUpdate < 1000) return
+                lastUpdate = now
+                val intent = Intent(c, DownloadForegroundService::class.java)
+                runCatching {
+                    if (RomDownloader.tasks.value.none { it.isActive }) {
+                        // Nothing to show: never start a foreground service for it. A start that has not reached
+                        // onStartCommand yet must not be stopped either (Android kills the app if startForeground() never
+                        // follows); it stops itself there.
+                        if (started) c.stopService(intent)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) c.startForegroundService(intent)
+                    else c.startService(intent)
+                }
             }
         }
     }

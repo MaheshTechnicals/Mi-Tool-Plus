@@ -7,9 +7,57 @@ The release workflow publishes the section that matches `versionName` in `app/bu
 
 ## [Unreleased]
 
-## [2.5.0] - 2026-12-23
+## [2.5.0] - 2026-12-25
+
+### Added
+
+- **Account card on the Unlock tab:** shows your Mi Account name; the account ID is hidden until you tap the eye, and can be copied. If Xiaomi does not give a name, it says "Xiaomi User".
+- **Unlock permission and waiting time:** the Unlock tab shows your Mi Community unlock permission (approved until, blocked until, not applied yet, account too new). When Xiaomi asks you to wait, a countdown with the date is shown and kept.
+- **Armed Mi Apply runs in the background:** a notification with Cancel keeps an armed burst alive with the screen off.
+
+### Changed
+
+- **Home:** once signed in, only the profile icon is shown.
+- **Mi Flash is stricter:** it stops instead of skipping when a ROM file is missing, when there is no script for the chosen strategy, or when the phone model or anti-rollback version cannot be checked. Full ROMs are refused in FastbootD.
+- **Universal Flasher:** scripts that hide flash steps in functions, menus or `goto` are blocked instead of flashed partially; "Keep Data" never flashes userdata; the active slot is switched only when needed, after asking.
+- **Updated:** Kotlin 2.5.0, core-ktx 1.20.0, activity-compose 1.13.1, xz 1.13, zstd-jni 1.6.0-3, Gradle 9.9.4.
+- **`--slot=` in scripts** is expanded into explicit per-slot steps (see Security), so a plan can show more steps than before.
+- **OTA payloads without a partition hash** are refused.
+- **Foreground service type** for USB work is now `connectedDevice` (with `dataSync` as a fallback). The manifest gains `FOREGROUND_SERVICE_CONNECTED_DEVICE` and `CHANGE_NETWORK_STATE` (a normal permission that satisfies the type's start rule).
+
+### Fixed
+
+- **Mi Flash:** Cancel and Pause wait for the current write to finish; fixed relock commands, wipe-super, disable-verity, `.melf` firmware, and flashing after switching to FastbootD; truncated archives are detected before anything is written; recovery ZIPs are no longer treated as Fastboot ROMs; changing the strategy updates the status.
+- **Universal Flasher:** images and settings from one ROM no longer carry over to the next; stock Xiaomi `.bat` ROMs load again; `boot_b` / `vbmeta_b` write that slot; format, `flashing` and `oem` script steps, zstd OTAs and super wipe work; loose `.img` files and `payload.bin` load; delete commands over ADB always ask first; the progress notification stays correct when you switch tabs.
+- **USB and ADB:** a cancelled command can no longer pick up an old reply; stalled log grabs and sideloads fixed; a second phone can no longer take over a live session; a notification tap or Scan no longer drops a running operation; plugging a phone in no longer opens a second copy of the app.
+- **Mi Apply:** bursts no longer stop before midnight or bunch up; "Arm for Tomorrow" no longer skips a day; an armed burst never fires hours late; results are shown; tokens ending in "=" work; the offsets sheet scrolls.
+- **Mi Assistant:** the previous phone's details are never reused; cancelling a sideload asks first; "Verify & Flash" says why it cannot start.
+- **Sign-in and unlock:** "Re-Sign In" shows the login form again; switching accounts keeps nothing from the old one; one unlock no longer marks every later phone as unlocked; "Clear Token" removes only the token and asks first.
+- **Download Hub and updates:** fixed a crash for ROMs without a published MD5; updates work on Android 9 and 10; Resume no longer restarts from 0%; "Remove from list" stays; better ROM search; more recovery devices show by name.
+- **Extractor:** every file is checked, failed downloads are removed, long extractions continue in the background.
+- **Screens:** Back no longer leaves a blank app; "Home" no longer reopens the Download Hub; status bar icons are readable after rotation; settings, chips and dialogs fit small screens and large text.
+- **Website:** timing and notification descriptions match the app.
+- **Saving to Downloads:** an older copy of an extracted image is removed only after the new one has been written completely.
+- **Storage:** unpacking always leaves some space free, selected-partition extraction checks the space first, and temporary size-check copies are deleted.
+- **Format:** pressing Cancel in the notification no longer drops the protection of a running format, which cannot be interrupted.
+- **Screens, last pass:** dialogs and the header scroll in landscape or with large text; the file picker asks before loading a tapped file; scroll position survives switching tabs; status colours are readable in the light theme; a message saying something did not connect no longer shows a success tick.
+- A resize step is skipped when the phone says the partition is not a logical one, and partial OTA packages are reported in the log.
+- **Cancel:** a running typed command can be cancelled; a slow image is no longer sent twice after a timeout; a sideload never starts from a partly buffered package and checks free space first.
+- **Screen actions:** messages can be dismissed; buttons stay disabled while something else runs and grow with large text; every extracted image can be loaded; Back in the file picker goes up a folder; the device card no longer asks you to connect a phone that is connected; the log console keeps following new lines; the EDL warning says the screen will go black; you are told when notifications are off.
+- **Back during an operation** no longer closes the Universal Flasher and cancels a running flash; a message explains how to stop it safely.
+- **Foreground service:** it now starts only when an operation is really running (not on a button click that is then cancelled), stops when that operation ends, and is also used for ROM unpacking, extraction and format. Notification Cancel keeps the protection until the step has ended. The service no longer crashes if Android refuses `startForeground`, and the download service no longer restarts itself in a loop after its time budget. A false "interrupted operation" banner on the next launch is gone.
+- **Enter sideload mode** now takes the USB lease and cannot reboot the phone between two commands of a flash. A single-partition flash can be cancelled (notification, time limit or the new Cancel button).
+- **Single-partition flash** refuses to guess the slot (it used to fall back to slot a when the active slot could not be read).
+- **After a successful ROM flash** the plan that pointed at the deleted unpacked files is cleared, so it cannot be started again half way.
+- **Loading another ROM** is refused while a flash or unpack is running, and a second load cancels the first.
+- **Crashes:** background USB / ROM / parser tasks no longer crash the app on an unexpected exception; the duplicate-key crash in the inspect list is gone; the all-files-access fallback no longer crashes on phones without that settings screen.
+- **Heavy file deletes** (extracted ROM, temporary images) run off the main thread; several state races (sideload cancel, terminal output) were fixed.
+- **Screens:** the progress card says "Failed at step 4 of 10", "Cancelled at step..." or "Completed" instead of a raw state name, and long partition names in the picker wrap to two lines.
 
 ### Security
+
+- The Xiaomi `passToken` is only sent to `account.xiaomi.com`.
+- Account ID, device token, unlock token and more serial number formats are kept out of shared logs and clipboard previews.
 - **Flash scripts, last pass:** `-w` on the same line as another command no longer swallows it (`fastboot -w flash boot boot.img` used to keep only the data wipe); a value assigned inside a condition that cannot be evaluated is treated as unknown; a branch after such a condition is never chosen.
 - **Mi Flash lock state:** a clean flash refuses a script that relocks the bootloader, "clean all and lock" refuses a script with no lock command, and commands that are not supported (`format`, `reboot-edl`) are listed as skipped instead of disappearing.
 - **Before the first write:** a plan with `_a`/`_b` partitions is refused on a phone without A/B slots, and a changed image or a resize that needs an explicit slot is found before anything is erased or written.
@@ -54,30 +102,6 @@ The release workflow publishes the section that matches `versionName` in `app/bu
   - The terminal also confirms `flash:raw`, `oem edl`, and `adb` commands that delete or overwrite (`rm`, `dd`, `mkfs`, `pm clear`, `recovery --wipe`, `reboot edl`, `root`, `remount`...).
   - Cancelling a ROM flash, a partition flash or a sideload asks first, starting an ADB sideload asks first, and the ROM review dialog shows the device, slot, step count and a data-erase warning.
 - **Privacy:** "Share log" no longer writes a second copy into the public Downloads folder. Serial numbers, IMEI-like numbers, MAC addresses and tokens are masked in shared and copied logs, and the copied log is marked sensitive on Android 13+. The log file is capped across sessions and logging can no longer throw into a USB thread. The USB device filter no longer matches every Xiaomi phone in MTP or charging mode.
-
-### Fixed
-- **Saving to Downloads:** an older copy of an extracted image is removed only after the new one has been written completely.
-- **Storage:** unpacking always leaves some space free, selected-partition extraction checks the space first, and temporary size-check copies are deleted.
-- **Format:** pressing Cancel in the notification no longer drops the protection of a running format, which cannot be interrupted.
-- **Screens, last pass:** dialogs and the header scroll in landscape or with large text; the file picker asks before loading a tapped file; scroll position survives switching tabs; status colours are readable in the light theme; a message saying something did not connect no longer shows a success tick.
-- A resize step is skipped when the phone says the partition is not a logical one, and partial OTA packages are reported in the log.
-- **Cancel:** a running typed command can be cancelled; a slow image is no longer sent twice after a timeout; a sideload never starts from a partly buffered package and checks free space first.
-- **Screen actions:** messages can be dismissed; buttons stay disabled while something else runs and grow with large text; every extracted image can be loaded; Back in the file picker goes up a folder; the device card no longer asks you to connect a phone that is connected; the log console keeps following new lines; the EDL warning says the screen will go black; you are told when notifications are off.
-- **Back during an operation** no longer closes the Universal Flasher and cancels a running flash; a message explains how to stop it safely.
-- **Foreground service:** it now starts only when an operation is really running (not on a button click that is then cancelled), stops when that operation ends, and is also used for ROM unpacking, extraction and format. Notification Cancel keeps the protection until the step has ended. The service no longer crashes if Android refuses `startForeground`, and the download service no longer restarts itself in a loop after its time budget. A false "interrupted operation" banner on the next launch is gone.
-- **Enter sideload mode** now takes the USB lease and cannot reboot the phone between two commands of a flash. A single-partition flash can be cancelled (notification, time limit or the new Cancel button).
-- **Single-partition flash** refuses to guess the slot (it used to fall back to slot a when the active slot could not be read).
-- **After a successful ROM flash** the plan that pointed at the deleted unpacked files is cleared, so it cannot be started again half way.
-- **Loading another ROM** is refused while a flash or unpack is running, and a second load cancels the first.
-- **Crashes:** background USB / ROM / parser tasks no longer crash the app on an unexpected exception; the duplicate-key crash in the inspect list is gone; the all-files-access fallback no longer crashes on phones without that settings screen.
-- **Heavy file deletes** (extracted ROM, temporary images) run off the main thread; several state races (sideload cancel, terminal output) were fixed.
-- **Screens:** the progress card says "Failed at step 4 of 10", "Cancelled at step..." or "Completed" instead of a raw state name, and long partition names in the picker wrap to two lines.
-
-### Changed
-- **`--slot=` in scripts** is expanded into explicit per-slot steps (see Security), so a plan can show more steps than before.
-- **OTA payloads without a partition hash** are refused.
-- **Foreground service type** for USB work is now `connectedDevice` (with `dataSync` as a fallback). The manifest gains `FOREGROUND_SERVICE_CONNECTED_DEVICE` and `CHANGE_NETWORK_STATE` (a normal permission that satisfies the type's start rule).
-
 
 ## [2.4.0] - 2026-12-21
 

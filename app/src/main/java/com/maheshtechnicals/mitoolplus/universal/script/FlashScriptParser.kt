@@ -262,14 +262,48 @@ object FlashScriptParser {
             FASTBOOT_WRITE.containsMatchIn(text.substringAfter(FASTBOOT_WORD.find(text)!!.value))
 
     /**
-     * Points every `set_active` of a script at the slot the user chose. A script that is not in charge of the slot keeps its
-     * own `set_active a` otherwise, and the phone would end up on the other slot than the one that was flashed (audit B11).
+     * Moves a script to the slot the user picked: its slot-specific writes are renamed to that slot and that slot is
+     * activated, so the phone never boots a slot the plan did not write (G-04). Null when this cannot be done safely:
+     * a step names no slot (the phone decides where it goes), or logical partitions are created/resized by name.
      */
-    fun withActiveSlot(tasks: List<FlashTask>, slot: String): List<FlashTask> {
-        val chosen = slot.lowercase().takeIf { it == "a" || it == "b" } ?: return tasks
-        return tasks.map {
-            if (it.type == TaskType.SET_ACTIVE && it.slot != chosen) it.copy(slot = chosen, rawCommandLine = "fastboot --set-active=$chosen") else it
+    fun retargetSlot(tasks: List<FlashTask>, slot: String): List<FlashTask>? {
+        if (slot != "a" && slot != "b") return null
+        val layoutEdits = setOf(TaskType.DELETE_LOGICAL, TaskType.CREATE_LOGICAL, TaskType.RESIZE_LOGICAL)
+        if (tasks.any { it.type in layoutEdits }) return null
+        fun writes(t: FlashTask) = (t.type == TaskType.FLASH && !isWipeSuperTask(t)) || t.type == TaskType.ERASE
+        val targets = tasks.filter(::writes).map { it.partition }
+        if (targets.any { partitionSlot(it) == null && !it.endsWith("_ab") && !isSlotless(it) }) return null
+        val slotted = targets.filter { partitionSlot(it) != null }
+        if (slotted.isEmpty()) return null
+        // A partition the script writes to both slots stays as it is; one written to a single slot moves to [slot].
+        val written = slotted.groupBy({ it.dropLast(2).lowercase() }, { partitionSlot(it) })
+        val moved = tasks.map { t ->
+            val current = partitionSlot(t.partition)
+            when {
+                t.type == TaskType.SET_ACTIVE -> t.copy(slot = slot, rawCommandLine = "fastboot --set-active=$slot")
+                writes(t) && current != null && current != slot && written[t.partition.dropLast(2).lowercase()]?.distinct()?.size == 1 -> {
+                    val name = t.partition.dropLast(1) + slot
+                    t.copy(partition = name, slot = t.slot?.let { slot }, rawCommandLine = t.rawCommandLine.replaceFirst(t.partition, name))
+                }
+                else -> t
+            }
         }
+        return if (moved.any { it.type == TaskType.SET_ACTIVE }) moved else moved + FlashTask(
+            id = moved.size + 1, type = TaskType.SET_ACTIVE, rawCommandLine = "fastboot --set-active=$slot",
+            slot = slot, phase = FlashingPhase.FINALIZATION
+        )
+    }
+
+    internal fun isSlotless(partition: String): Boolean = CommandPolicy.stripSlot(partition.lowercase()) in SLOTLESS_PARTITIONS
+
+    /** The partition an image file is obviously meant for, or null when its name says nothing certain (G-38). */
+    fun guessPartition(fileName: String, known: Collection<String>): String? {
+        val stem = normalizePartitionStem(fileName)
+        if (stem in known || isKnownLogicalName(stem)) return stem
+        val name = fileName.substringAfterLast('/').substringBeforeLast('.').lowercase()
+        val hits = known.distinct().filter { Regex("(^|[^a-z0-9])${Regex.escape(it)}($|[^a-z0-9])").containsMatchIn(name) }
+        val longest = hits.maxOfOrNull { it.length } ?: return null
+        return hits.singleOrNull { it.length == longest }
     }
 
     /** Partitions that exist once per device; `--slot=` does not suffix them (AOSP fastboot checks `has-slot:`). */
@@ -322,12 +356,20 @@ object FlashScriptParser {
         return out.mapIndexed { index, t -> t.copy(id = index + 1) }
     }
 
+    /** The only lines that name the device a script was written for (G-21): a comment or echo never does. */
+    private val PRODUCT_LINE = Regex(
+        """getvar[\s:]+product\b|\^\s*product:|CURRENT_PRODUCT\s*=|\b(?:grep|findstr)\b.*product:""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PRODUCT_VALUES = listOf(
+        Regex("""CURRENT_PRODUCT\s*=\s*["']?([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE),
+        Regex("""\^\s*product:\s*\*?\s*([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE),
+        Regex("""["']\s*product:\s*\*?\s*([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+    )
+
     private fun extractExpectedProduct(scriptContent: String): String? {
-        Regex("""(?:CURRENT_PRODUCT\s*=|\^\s*product:\s*\*?|product\s*[:=]\s*\*?)([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
-            .find(scriptContent)?.let { return it.groupValues[1].trim() }
-        Regex("""grep\s+.*?"product:\s*([A-Za-z0-9_]+)"""", RegexOption.IGNORE_CASE)
-            .find(scriptContent)?.let { return it.groupValues[1].trim() }
-        return null
+        val lines = scriptContent.lines().filter { !NOT_A_COMMAND.containsMatchIn(it) && PRODUCT_LINE.containsMatchIn(it) }
+        return PRODUCT_VALUES.firstNotNullOfOrNull { regex -> lines.firstNotNullOfOrNull { regex.find(it)?.groupValues?.get(1) } }
     }
 
     fun parseStream(stream: InputStream): List<FlashTask> {
@@ -335,6 +377,154 @@ object FlashScriptParser {
         val lines = reader.readLines()
         return parseScript(lines.joinToString("\n"))
     }
+
+    // ---- Shell functions, batch subroutines and jumps (G-03, G-20) ----
+
+    /** A line that runs fastboot, whatever the script calls the binary. */
+    private val FASTBOOT_REF = Regex(
+        """\b(?:termux-)?fastboot\b|\$\{?(?:FASTBOOT_CMD|FASTBOOT|FB)(?![A-Za-z0-9_])\}?|%(?:FASTBOOT|FB)%|!(?:FASTBOOT|FB)!""",
+        RegexOption.IGNORE_CASE
+    )
+    private val COMMAND_SEPARATOR = Regex("""[&|;]""")
+    private val COMMENT = Regex("""^(?:@?rem\b|::|#|//)""", RegexOption.IGNORE_CASE)
+
+    private fun runsFastboot(text: String): Boolean =
+        !(NOT_A_COMMAND.containsMatchIn(text) && !COMMAND_SEPARATOR.containsMatchIn(text)) && FASTBOOT_REF.containsMatchIn(text)
+
+    private fun runsFastbootWrite(text: String): Boolean {
+        if (!runsFastboot(text)) return false
+        val binary = FASTBOOT_REF.find(text) ?: return false
+        return FASTBOOT_WRITE.containsMatchIn(text.substring(binary.range.last + 1))
+    }
+
+    private val FUNCTION_HEADER = Regex(
+        """^(?:function\s+([A-Za-z_][\w.-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.-]*)\s*\(\s*\))\s*(\{.*)?$"""
+    )
+
+    private class FunctionBlock(val name: String, val body: List<String>, val end: Int, val closed: Boolean)
+
+    /** The shell function defined at [at] (`name() {`, one-line or not), or null when that line is something else. */
+    private fun functionAt(lines: List<String>, at: Int): FunctionBlock? {
+        val header = FUNCTION_HEADER.matchEntire(lines[at].trim()) ?: return null
+        val name = header.groupValues[1].ifEmpty { header.groupValues[2] }
+        var i = at
+        if (header.groupValues[3].isEmpty()) {
+            // `name()` alone is a definition only when its `{` follows; otherwise it is a call.
+            i = at + 1
+            while (i < lines.size && lines[i].isBlank()) i++
+            if (i >= lines.size || !lines[i].trim().startsWith("{")) return null
+        }
+        val body = mutableListOf<String>()
+        var depth = 0
+        var opened = false
+        while (i < lines.size) {
+            var text = if (i == at) header.groupValues[3] else lines[i].trim()
+            if (!text.startsWith("#")) {
+                depth += text.count { it == '{' } - text.count { it == '}' }
+                if (!opened && '{' in text) {
+                    opened = true
+                    text = text.substringAfter('{')
+                }
+                val closes = opened && depth <= 0
+                if (closes) text = text.substringBeforeLast('}')
+                text.split(';').map { it.trim() }.filter { it.isNotEmpty() }.forEach { body.add(it) }
+                if (closes) return FunctionBlock(name, body, i + 1, true)
+            }
+            i++
+        }
+        return FunctionBlock(name, body, lines.size, false)
+    }
+
+    private val BATCH_LABEL = Regex("""^:([^:\s]\S*)""")
+    private val SUBROUTINE_END = Regex("""^(?:exit\s+/b\b|goto\s+:?eof\b)""", RegexOption.IGNORE_CASE)
+    private val CALL_LABEL = Regex("""\bcall\s+:([A-Za-z0-9_.-]+)""", RegexOption.IGNORE_CASE)
+
+    /** The lines of a batch label, up to the next label or the end of the subroutine. */
+    private fun labelSection(lines: List<String>, label: Int): List<String> =
+        lines.drop(label + 1).takeWhile { !BATCH_LABEL.containsMatchIn(it) && !SUBROUTINE_END.containsMatchIn(it) }
+
+    private fun invokes(text: String, function: String): Boolean =
+        Regex("""(?:^|[;&|]\s*|\b(?:then|do|else)\s+)${Regex.escape(function)}(?=$|[\s;&|)])""").containsMatchIn(text)
+
+    private class Callables(val functions: Set<String>, val labels: Set<String>) {
+        fun calledBy(text: String): String? =
+            CALL_LABEL.find(text)?.groupValues?.get(1)?.takeIf { it.lowercase() in labels }?.let { "call :$it" }
+                ?: functions.firstOrNull { invokes(text, it) }
+    }
+
+    /** Shell functions and batch subroutines that write to the phone, directly or through each other. */
+    private fun writingCallables(lines: List<String>): Callables {
+        val trimmed = lines.map { it.trim().trimStart('@').trim() }
+        val functions = mutableMapOf<String, List<String>>()
+        var at = 0
+        while (at < lines.size) {
+            val block = functionAt(lines, at)
+            if (block == null) at++ else {
+                // These two are understood by name: a call becomes the command itself.
+                if (!block.name.startsWith("FlashImage") && block.name != "RebootFastbootD") functions[block.name] = block.body
+                at = block.end
+            }
+        }
+        val labels = mutableMapOf<String, List<String>>()
+        trimmed.forEachIndexed { index, line ->
+            BATCH_LABEL.find(line)?.let { labels[it.groupValues[1].lowercase()] = labelSection(trimmed, index) }
+        }
+        var found = Callables(emptySet(), emptySet())
+        while (true) {
+            fun writes(body: List<String>) = body.any { !COMMENT.containsMatchIn(it) && (runsFastbootWrite(it) || found.calledBy(it) != null) }
+            val next = Callables(functions.filterValues(::writes).keys, labels.filterValues(::writes).keys)
+            if (next.functions == found.functions && next.labels == found.labels) return next
+            found = next
+        }
+    }
+
+    private val GOTO = Regex("""\bgoto\s+:?([A-Za-z0-9_.-]+)""", RegexOption.IGNORE_CASE)
+    private val ERRORLEVEL_FAILURE = Regex(
+        """(?<!not )errorlevel\s+1\b|[%!]errorlevel[%!]"?\s*(?:neq|gtr|!=)\s*"?0|[%!]errorlevel[%!]"?\s*equ\s*"?1|not\s+"?[%!]errorlevel[%!]"?\s*(?:==|equ)\s*"?0""",
+        RegexOption.IGNORE_CASE
+    )
+    private val FAILURE_LABEL = Regex("""err|fail|abort|wrong|mismatch|invalid""", RegexOption.IGNORE_CASE)
+
+    /**
+     * A forward `goto` over fastboot writes means the script decides at run time whether they happen ("wipe data?"), so
+     * they cannot simply be put in the plan. Jumps that only leave after a failed command are not such a decision.
+     */
+    private fun findSkippingGotos(lines: List<String>, issues: MutableList<String>) {
+        val trimmed = lines.map { it.trim().trimStart('@').trim() }
+        val labels = HashMap<String, Int>()
+        trimmed.forEachIndexed { index, line ->
+            BATCH_LABEL.find(line)?.let { labels.putIfAbsent(it.groupValues[1].lowercase(), index) }
+        }
+        val blocks = mutableListOf<Pair<String, String>>()   // open `(` blocks: header line and the command before it
+        var command = ""
+        trimmed.forEachIndexed { index, line ->
+            if (line.isEmpty() || COMMENT.containsMatchIn(line)) return@forEachIndexed
+            if (line.startsWith(")")) blocks.removeLastOrNull()
+            val conditional = line.startsWith("if ", true)
+            for (jump in GOTO.findAll(line)) {
+                val before = line.substring(0, jump.range.first)
+                if (before.startsWith("echo", true) && !COMMAND_SEPARATOR.containsMatchIn(before)) continue
+                val target = jump.groupValues[1].lowercase()
+                val to = if (target == "eof") lines.size else labels[target] ?: continue
+                if (to <= index) continue
+                val condition = if (conditional) line else blocks.lastOrNull()?.first.orEmpty()
+                val checked = if (conditional) command else blocks.lastOrNull()?.second.orEmpty()
+                val leavesOnFailure = "||" in before ||
+                    (ERRORLEVEL_FAILURE.containsMatchIn(condition) && runsFastboot(checked)) ||
+                    (FAILURE_LABEL.containsMatchIn(target) && to < lines.size && labelSection(trimmed, to).none(::runsFastboot))
+                if (!leavesOnFailure && (index + 1 until to).any { runsFastbootWrite(trimmed[it]) }) {
+                    issues.add("Line ${index + 1}: 'goto $target' can skip fastboot commands; the script decides at run time which ones run")
+                }
+            }
+            if (line.endsWith("(")) blocks.add(line to command)
+            if (!conditional && !line.startsWith(")") && !line.startsWith("goto", true) && !NOT_A_COMMAND.containsMatchIn(line)) {
+                command = line
+            }
+        }
+    }
+
+    /** `if [ ... ]`, `if test ...` and `if ...; then` are shell; every other `if` is a batch one-liner (G-02). */
+    private val SHELL_IF = Regex("""^if\s+(?:!\s*)?(?:\[\[?\s|test\s|\(\()|;\s*then\b""", RegexOption.IGNORE_CASE)
 
     /**
      * Preprocesses script strictly in source order: tracks variable assignments/reassignments,
@@ -367,6 +557,7 @@ object FlashScriptParser {
         val batchElseStart = Regex("""^\)\s*else\s*\(\s*$|^else\s*\(\s*$""", RegexOption.IGNORE_CASE)
         val batchSingleIf = Regex("""^if\s+(?:not\s+)?(?:"[^"]*"\s*(?:==|equ|neq)\s*"[^"]*"|\S+\s*(?:==|equ|neq)\s*\S+|exist\s+\S+|errorlevel\s+\S+|defined\s+\S+)\s+(.+)$""", RegexOption.IGNORE_CASE)
         val bashIfStart = Regex("""^if\s+(.+)$""", RegexOption.IGNORE_CASE)
+        val caseStart = Regex("""^case\s+.+?\s+in(?:\s|$)""")
 
         fun evalStaticEquality(exprRaw: String, negated: Boolean): Boolean? {
             val expr = substituteVars(exprRaw.trim()).trim()
@@ -375,10 +566,14 @@ object FlashScriptParser {
             val cleaned = expr
                 .replace(Regex(""";\s*then\b.*$""", RegexOption.IGNORE_CASE), "")
                 .trim()
-                .removePrefix("[[")
-                .removeSuffix("]]")
-                .removePrefix("[")
-                .removeSuffix("]")
+                .let {
+                    // Only a shell test (`[ x = y ]`) is wrapped; in batch `[%x%] EQU []` the brackets are the text.
+                    when {
+                        it.startsWith("[[ ") && it.endsWith("]]") -> it.removeSurrounding("[[", "]]")
+                        it.startsWith("[ ") && it.endsWith("]") -> it.removeSurrounding("[", "]")
+                        else -> it
+                    }
+                }
                 .trim()
             if (cleaned.equals("true", ignoreCase = true)) return !negated
             if (cleaned.equals("false", ignoreCase = true)) return negated
@@ -411,13 +606,14 @@ object FlashScriptParser {
             return IndexedLine(lineNumber, t)
         }
 
+        val callables = writingCallables(lines)
+
         fun containsFastbootWrite(blockLines: List<IndexedLine>): Boolean {
             return blockLines.any { entry ->
+                if (callables.calledBy(entry.text) != null) return@any true
                 val transformed = transformLine(entry.lineNumber, entry.text, variables) ?: return@any false
                 val parsed = parseCommandLine(transformed.text, 0, entry.lineNumber, null)
-                (parsed != null && parsed.type != TaskType.GETVAR) ||
-                    Regex("""\b(?:fastboot|termux-fastboot)\b.*\b(?:flash|erase|format|wipe-super|delete-logical-partition|create-logical-partition|resize-logical-partition|set_active|--set-active|oem|flashing|-w)\b""", RegexOption.IGNORE_CASE)
-                        .containsMatchIn(transformed.text)
+                (parsed != null && parsed.type != TaskType.GETVAR) || runsFastbootWrite(transformed.text)
             }
         }
 
@@ -433,7 +629,7 @@ object FlashScriptParser {
 
         fun processBlock(blockLines: List<IndexedLine>) {
             var index = 0
-            var inFunction = false
+            val texts = blockLines.map { it.text }
 
             fun readBody(end: String): List<IndexedLine> {
                 val body = mutableListOf<IndexedLine>()
@@ -449,6 +645,20 @@ object FlashScriptParser {
                     body.add(IndexedLine(item.lineNumber, line))
                 }
                 return emptyList()
+            }
+
+            fun readCaseBody(): List<IndexedLine> {
+                val body = mutableListOf<IndexedLine>()
+                var depth = 1
+                while (index < blockLines.size) {
+                    val item = blockLines[index++]
+                    val line = item.text.trim()
+                    if (line == "esac" || line.startsWith("esac ") || line.startsWith("esac;")) {
+                        if (--depth == 0) break
+                    } else if (caseStart.containsMatchIn(line) && !line.endsWith("esac")) depth++
+                    body.add(IndexedLine(item.lineNumber, line))
+                }
+                return body
             }
 
             fun readBashIfBlock(header: IndexedLine): Pair<List<Pair<String?, List<IndexedLine>>>, Boolean> {
@@ -516,12 +726,13 @@ object FlashScriptParser {
                 val line = item.text.trim()
                 val control = line.trimStart('@').trim()
 
-                if (line.contains("() {") || (line.endsWith("()") && !line.equals("RebootFastbootD()", true))) {
-                    inFunction = true
-                    continue
-                }
-                if (inFunction) {
-                    if (line == "}") inFunction = false
+                // A function body only runs when it is called; calls to writing functions are reported below.
+                val function = functionAt(texts, index - 1)
+                if (function != null) {
+                    if (!function.closed && containsFastbootWrite(blockLines.drop(index))) {
+                        blockingIssues.add("Line ${item.lineNumber}: function '${function.name}' is not closed; fastboot commands after it are not in the plan")
+                    }
+                    index = function.end
                     continue
                 }
                 if (line.isEmpty() || line.startsWith("#") || line.startsWith("::") ||
@@ -606,14 +817,25 @@ object FlashScriptParser {
                     continue
                 }
 
+                // `case` arms are picked at run time, so their writes cannot be planned (G-20).
+                if (caseStart.containsMatchIn(control)) {
+                    val body = if (control.endsWith("esac")) listOf(item) else readCaseBody()
+                    forgetAssigned(body.flatMap { entry ->
+                        entry.text.substringAfter(')').split(';').map { IndexedLine(entry.lineNumber, it) }
+                    })
+                    if (containsFastbootWrite(body)) {
+                        blockingIssues.add("Line ${item.lineNumber}: 'case' block contains fastboot commands; the script decides at run time which ones run")
+                    }
+                    continue
+                }
+
                 // Batch single-line `if ... <cmd>`
-                if (control.startsWith("if ", true) && !control.contains("; then", true) &&
-                    !(index < blockLines.size && blockLines[index].text.trim().equals("then", true)) &&
-                    !Regex("""\[.*\]""").containsMatchIn(control)
+                if (control.startsWith("if ", true) && !SHELL_IF.containsMatchIn(control) &&
+                    !(index < blockLines.size && blockLines[index].text.trim().equals("then", true))
                 ) {
                     val negated = Regex("""^if\s+not\b""", RegexOption.IGNORE_CASE).containsMatchIn(control)
                     val afterIf = control.replaceFirst(Regex("""^if\s+(?:not\s+)?""", RegexOption.IGNORE_CASE), "").trim()
-                    val condAndCmd = Regex("""^("[^"]*"\s*(?:==|equ|neq)\s*"[^"]*"|\S+\s*(?:==|equ|neq)\s*\S+)\s+(.+)$""", RegexOption.IGNORE_CASE)
+                    val condAndCmd = Regex("""^("[^"]*"\s*(?:==|equ|neq|gtr|geq|lss|leq)\s*"[^"]*"|\S+\s*(?:==|equ|neq)\s*\S+|\S+\s+(?:gtr|geq|lss|leq)\s+\S+)\s+(.+)$""", RegexOption.IGNORE_CASE)
                         .matchEntire(afterIf)
                     if (condAndCmd != null) {
                         val staticCond = evalStaticEquality(condAndCmd.groupValues[1], negated)
@@ -724,6 +946,11 @@ object FlashScriptParser {
 
         val indexedInput = lines.mapIndexed { idx, s -> IndexedLine(idx + 1, s) }
         processBlock(indexedInput)
+        for (entry in expanded) {
+            val name = callables.calledBy(entry.text) ?: continue
+            blockingIssues.add("Line ${entry.lineNumber}: '$name' runs fastboot commands that are NOT in the plan")
+        }
+        findSkippingGotos(lines, blockingIssues)
         return expanded
     }
 
@@ -1106,33 +1333,12 @@ object FlashScriptParser {
         var totalPartitions = 0
         var presentCount = 0
 
-        val lowerKeys = HashSet<String>(fileMap.size * 2)
-        for (k in fileMap.keys) {
-            lowerKeys.add(k.lowercase())
-        }
-
         for (task in tasks) {
             if (task.type == TaskType.FLASH) {
                 totalPartitions++
-                val cleanPart = task.partition.lowercase().removeSuffix("_a").removeSuffix("_b")
-                val fileLow = task.fileName.lowercase()
-                val partLow = task.partition.lowercase()
-                val cleanFile = fileLow.removeSuffix(".img").removeSuffix(".bin").removeSuffix(".raw")
-                val exists = fileMap.containsKey(task.fileName) ||
-                        lowerKeys.contains(fileLow) ||
-                        lowerKeys.contains(cleanFile) ||
-                        fileMap.containsKey(task.partition) ||
-                        lowerKeys.contains(partLow) ||
-                        lowerKeys.contains(cleanPart) ||
-                        lowerKeys.contains("${cleanPart}.img") ||
-                        lowerKeys.contains("${cleanPart}_a.img") ||
-                        lowerKeys.contains("${cleanPart}_b.img") ||
-                        (fileLow.isNotEmpty() && (
-                            lowerKeys.contains("${partLow}.img") ||
-                            lowerKeys.contains("${cleanPart}.bin") ||
-                            lowerKeys.contains("${cleanPart}.raw") ||
-                            lowerKeys.any { it.startsWith(cleanPart) }
-                        ))
+                // The same lookup the executor uses, so "present" here means it will be found when flashing (G-08).
+                val exists = task.fileUri != null ||
+                    imageCandidateKeys(task.fileName, task.partition).any { fileMap.containsKey(it) }
                 task.isFilePresent = exists
                 if (exists) presentCount++
             }

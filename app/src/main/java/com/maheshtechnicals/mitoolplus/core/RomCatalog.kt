@@ -2,10 +2,14 @@ package com.maheshtechnicals.mitoolplus.core
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** One Fastboot ROM entry from the XiaomiFirmwareUpdater miui-updates-tracker feed. */
 data class MiRom(
@@ -60,38 +64,51 @@ object RomCatalog {
         "https://raw.githubusercontent.com/XiaomiFirmwareUpdater/miui-updates-tracker/master/data/latest.yml"
     private const val CACHE_TTL_MS = 6 * 60 * 60 * 1000L
 
-    @Volatile private var memory: List<MiRom>? = null
+    @Volatile internal var memory: List<MiRom>? = null
+    private val loadLock = Mutex()
 
     suspend fun load(context: Context, forceRefresh: Boolean = false): List<MiRom> =
         withContext(Dispatchers.IO) {
-            val cache = File(context.cacheDir, "latest_roms.yml")
-            val cached = memory
-            if (!forceRefresh && cached != null && cache.exists() &&
-                System.currentTimeMillis() - cache.lastModified() < CACHE_TTL_MS
-            ) return@withContext cached
-
-            val fresh = !forceRefresh && cache.exists() &&
-                System.currentTimeMillis() - cache.lastModified() < CACHE_TTL_MS
-            if (fresh) {
-                return@withContext parse(cache.readText()).also { memory = it }
-            }
-            var error: Exception? = null
-            for (url in listOf(JSDELIVR, RAW)) {
-                try {
-                    val text = download(url)
-                    val roms = parse(text)
-                    if (roms.isEmpty()) throw IllegalStateException("ROM list is empty")
-                    cache.writeText(text)
-                    memory = roms
-                    return@withContext roms
-                } catch (e: Exception) {
-                    error = e
-                }
-            }
-            // Both sources failed: fall back to whatever we cached earlier.
-            if (cache.exists()) return@withContext parse(cache.readText()).also { memory = it }
-            throw error ?: IllegalStateException("Could not load ROM list")
+            // One load at a time: several screens ask for this list at once and share the cache file.
+            loadLock.withLock { loadCached(File(context.cacheDir, "latest_roms.yml"), forceRefresh, ::download) }
         }
+
+    internal fun loadCached(cache: File, forceRefresh: Boolean, fetch: (String) -> String): List<MiRom> {
+        val fresh = !forceRefresh && cache.exists() &&
+            System.currentTimeMillis() - cache.lastModified() < CACHE_TTL_MS
+        if (fresh) (memory ?: readCache(cache))?.let { memory = it; return it }
+        var error: Exception? = null
+        for (url in listOf(JSDELIVR, RAW)) {
+            try {
+                val text = fetch(url)
+                val roms = parse(text)
+                if (roms.isEmpty()) throw IllegalStateException("ROM list is empty")
+                // Caching is best effort (for example a full disk): the list just downloaded is still good.
+                runCatching { writeAtomically(cache, text) }
+                memory = roms
+                return roms
+            } catch (e: Exception) {
+                error = e
+            }
+        }
+        // Both sources failed: fall back to whatever we cached earlier.
+        readCache(cache)?.let { memory = it; return it }
+        throw error ?: IllegalStateException("Could not load ROM list")
+    }
+
+    /** A cache that cannot be read or holds no ROM (a partial write) is treated as absent. */
+    private fun readCache(cache: File): List<MiRom>? =
+        runCatching { parse(cache.readText()) }.getOrNull()?.takeIf { it.isNotEmpty() }
+
+    private fun writeAtomically(target: File, text: String) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        try {
+            tmp.writeText(text)
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            tmp.delete()
+        }
+    }
 
     private fun download(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
@@ -117,7 +134,9 @@ object RomCatalog {
                     name = f["name"].orEmpty(), codename = f["codename"].orEmpty(),
                     version = f["version"].orEmpty(), android = f["android"].orEmpty(),
                     branch = f["branch"].orEmpty(), date = f["date"].orEmpty(),
-                    size = f["size"].orEmpty(), md5 = f["md5"].orEmpty().lowercase(),
+                    size = f["size"].orEmpty(),
+                    // Only a real hash counts: the id falls back to the link when the feed has none.
+                    md5 = f["md5"].orEmpty().lowercase().takeIf { it.matches(MD5_HEX) }.orEmpty(),
                     link = f["link"].orEmpty(), method = if (m.equals("Recovery", true)) "Recovery" else "Fastboot"
                 )
             }
@@ -130,25 +149,64 @@ object RomCatalog {
             else line = line.trimStart()
             val i = line.indexOf(':')
             if (i <= 0) continue
-            f[line.substring(0, i).trim()] = line.substring(i + 1).trim().trim('\'', '"')
+            val value = line.substring(i + 1).trim()
+            if (value == "null" || value == "~") continue // YAML's empty value, not a text
+            f[line.substring(0, i).trim()] = value.trim('\'', '"')
         }
         flush()
-        return out.sortedByDescending { it.date }
+        // A repeated record would give the list two rows with the same key.
+        return out.distinctBy { it.id to it.link }.sortedByDescending { it.date }
     }
 
+    private val MD5_HEX = Regex("[0-9a-f]{32}")
+    private val ANDROID_TERM = Regex("""(?<![a-z0-9])android\s*(\d+(?:\.\d+)?)?(?![a-z0-9])""")
+    private val SPACES = Regex("\\s+")
+    private val NAME_SEPARATORS = Regex("[^a-z0-9+]+")
+
     /**
-     * Search over name, codename, version and branch. Every whitespace-separated word must match.
-     * [exactCodename] (for the connected device) also accepts regional variants like `lmi_global`.
+     * Search over name, codename and version. Every whitespace-separated word must match. The Android version is
+     * only searched when asked for as "android 14", so a model number like "12" does not match it.
+     * Names containing the whole phrase come first, then newest first.
      */
     fun search(roms: List<MiRom>, query: String, branch: String?, method: String? = null): List<MiRom> {
-        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
-        return roms.filter { r ->
+        val lower = query.lowercase()
+        val android = ANDROID_TERM.find(lower)?.groupValues?.get(1)?.takeIf { it.isNotEmpty() }
+        val words = lower.replace(ANDROID_TERM, " ").split(SPACES).filter { it.isNotBlank() }
+        val hits = roms.filter { r ->
             (method == null || r.method.equals(method, true)) &&
                 (branch == null || r.branch.equals(branch, true)) &&
-                words.all { w ->
-                    r.codename.lowercase().contains(w) || r.name.lowercase().contains(w) ||
-                        r.version.lowercase().contains(w) || r.android.startsWith(w)
-                }
+                (android == null || r.android == android || r.android.startsWith("$android.")) &&
+                words.all { matches(r, it) }
+        }
+        if (words.isEmpty()) return hits
+        val phrase = " " + words.joinToString(" ")
+        // Stable sort: the date order is kept inside each rank.
+        return hits.map { it to phraseRank(it.name, phrase) }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /** 2 = the name holds the phrase as whole words ("note 12 pro"), 1 = as a prefix ("note 12t"), 0 = neither. */
+    private fun phraseRank(name: String, phrase: String): Int {
+        val n = " " + name.lowercase().split(NAME_SEPARATORS).joinToString(" ") + " "
+        return when {
+            "$phrase " in n -> 2
+            phrase in n -> 1
+            else -> 0
+        }
+    }
+
+    /** A word must start a word of the name or codename; a bare number is a whole model number ("12", "12T", not "120"). */
+    private fun matches(r: MiRom, w: String): Boolean {
+        val codename = r.codename.lowercase()
+        if (codename.startsWith(w)) return true
+        val number = w.all { it.isDigit() }
+        fun starts(token: String) = token.startsWith(w) && !(number && token.getOrNull(w.length)?.isDigit() == true)
+        if (r.name.lowercase().split(NAME_SEPARATORS).any(::starts) || codename.split('_').any(::starts)) return true
+        val version = r.version.lowercase()
+        return when {
+            '.' in w -> w in version
+            number -> false
+            // "v14", "os1", or part of the region code such as "cnxm".
+            else -> version.split('.').any { it.startsWith(w) || (w.length >= 4 && w in it) }
         }
     }
 }

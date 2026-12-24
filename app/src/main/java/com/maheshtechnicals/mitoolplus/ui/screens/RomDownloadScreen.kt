@@ -106,7 +106,7 @@ fun RomDownloadScreen(
                 Box(Modifier.weight(1f)) { DownloadsPane(tasks, onUseRom) }
             }
         } else {
-            TabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface) {
+            PrimaryTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface) {
                 val sel = MaterialTheme.colorScheme.primary
                 val unsel = MaterialTheme.colorScheme.onSurfaceVariant
                 Tab(selected = tab == 0, onClick = { tab = 0 }, selectedContentColor = sel, unselectedContentColor = unsel, text = { Text("Browse") })
@@ -207,7 +207,10 @@ private fun BrowsePane(
                     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                         items(results, key = { it.id + it.link }) { rom ->
                             val task = tasks.firstOrNull { it.id == rom.id }
-                            RomCard(rom, task) { pending = rom }
+                            RomCard(rom, task) {
+                                // "Try again" continues the partial file: no dialog asking for room for all of it again.
+                                if (task?.status == DlStatus.FAILED) RomDownloader.start(context, rom.toItem()) else pending = rom
+                            }
                         }
                     }
                 }

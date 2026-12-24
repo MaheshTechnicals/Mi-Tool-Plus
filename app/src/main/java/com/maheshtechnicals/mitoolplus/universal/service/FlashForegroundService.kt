@@ -16,6 +16,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.maheshtechnicals.mitoolplus.MainActivity
 import com.maheshtechnicals.mitoolplus.R
+import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
@@ -52,7 +53,7 @@ class FlashForegroundService : Service() {
             }
 
             ACTION_STOP -> {
-                clearInterruptedMarker(this)
+                // The marker was already cleared by stop(); clearing it here could wipe the one of a newer start().
                 stopForegroundAndSelf()
                 return START_NOT_STICKY
             }
@@ -64,7 +65,6 @@ class FlashForegroundService : Service() {
                 val indeterminate = intent.getBooleanExtra(EXTRA_IS_INDETERMINATE, percent < 0)
 
                 acquireWakeLock()
-                markOperationInProgress(this, title)
 
                 val notification = buildNotification(title, detail, percent, indeterminate)
                 handler.removeCallbacksAndMessages(null)
@@ -186,7 +186,7 @@ class FlashForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_mitool)
             .setContentTitle(title)
             .setContentText(detail)
             .setOngoing(true)
@@ -219,6 +219,12 @@ class FlashForegroundService : Service() {
 
         private const val CANCEL_FAILSAFE_MS = 120_000L
 
+        /** Owner of the calls that name none (the Mi screens). Every one of its operations holds the USB lease. */
+        internal const val OWNER_DEFAULT = "app"
+
+        private val owners = ForegroundOwners()
+        private val previousRun = PreviousRunLabel()
+
         private val _serviceFailures = MutableSharedFlow<String>(extraBufferCapacity = 2)
         /** Emits when Android refused to start the foreground service, so the UI can say the transfer is unprotected. */
         val serviceFailures = _serviceFailures.asSharedFlow()
@@ -231,8 +237,9 @@ class FlashForegroundService : Service() {
             _cancelRequests.tryEmit(Unit)
         }
 
-        fun start(context: Context, title: String, detail: String, percent: Int = -1) {
+        fun start(context: Context, title: String, detail: String, percent: Int = -1, owner: String = OWNER_DEFAULT) {
             markOperationInProgress(context, title)
+            owners.acquire(owner, title)
             val intent = Intent(context, FlashForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TITLE, title)
@@ -249,7 +256,9 @@ class FlashForegroundService : Service() {
             }
         }
 
-        fun update(context: Context, title: String, detail: String, percent: Int) {
+        /** Does nothing once [owner] has stopped: a late progress report must not revive the service (T21). */
+        fun update(context: Context, title: String, detail: String, percent: Int, owner: String = OWNER_DEFAULT) {
+            if (!owners.isActive(owner)) return
             val intent = Intent(context, FlashForegroundService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_TITLE, title)
@@ -260,8 +269,17 @@ class FlashForegroundService : Service() {
             runCatching { context.startService(intent) }
         }
 
-        fun stop(context: Context) {
-            clearInterruptedMarker(context)
+        /**
+         * Releases [owner]; the service goes on while someone else still runs an operation.
+         * [keepMarker]: the operation was cut off, so the next start of the app should say so.
+         */
+        fun stop(context: Context, owner: String = OWNER_DEFAULT, keepMarker: Boolean = false) {
+            val remaining = owners.release(owner, UsbHub.isBusy.value)
+            if (remaining != null) {
+                markOperationInProgress(context, remaining)
+                return
+            }
+            if (!keepMarker) clearInterruptedMarker(context)
             val intent = Intent(context, FlashForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
@@ -269,12 +287,16 @@ class FlashForegroundService : Service() {
         }
 
         fun markOperationInProgress(context: Context, label: String) {
+            previousRun.capture { consumeInterruptedLabel(context) }
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_IN_PROGRESS, true)
                 .putString(KEY_OP_LABEL, label)
                 .apply()
         }
+
+        /** The operation an earlier process was cut off in, once per process; null when there was none. */
+        fun takeInterruptedLabel(context: Context): String? = previousRun.take { consumeInterruptedLabel(context) }
 
         fun clearInterruptedMarker(context: Context) {
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -284,7 +306,7 @@ class FlashForegroundService : Service() {
                 .apply()
         }
 
-        fun consumeInterruptedLabel(context: Context): String? {
+        private fun consumeInterruptedLabel(context: Context): String? {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val wasRunning = prefs.getBoolean(KEY_IN_PROGRESS, false)
             if (!wasRunning) return null
@@ -292,5 +314,46 @@ class FlashForegroundService : Service() {
             prefs.edit().putBoolean(KEY_IN_PROGRESS, false).remove(KEY_OP_LABEL).apply()
             return label
         }
+    }
+}
+
+/**
+ * Who needs the foreground service right now. The Mi screens and the Universal Flasher share it, so one finishing must
+ * not drop the protection of the other.
+ */
+internal class ForegroundOwners {
+    private val labels = LinkedHashMap<String, String>()
+
+    @Synchronized fun acquire(owner: String, label: String) {
+        labels[owner] = label
+    }
+
+    @Synchronized fun isActive(owner: String): Boolean = owner in labels
+
+    /**
+     * The label of an operation that still needs the service, or null when it can stop. An entry of the default owner
+     * without a USB lease is left over from a job that was cancelled without stop().
+     */
+    @Synchronized fun release(owner: String, usbBusy: Boolean): String? {
+        labels.remove(owner)
+        if (!usbBusy) labels.remove(FlashForegroundService.OWNER_DEFAULT)
+        return labels.values.lastOrNull()
+    }
+}
+
+/** What an earlier process left in the marker: read before this process writes its own, and handed out once. */
+internal class PreviousRunLabel {
+    private var read = false
+    private var label: String? = null
+
+    @Synchronized fun capture(readAndClear: () -> String?) {
+        if (read) return
+        read = true
+        label = readAndClear()
+    }
+
+    @Synchronized fun take(readAndClear: () -> String?): String? {
+        capture(readAndClear)
+        return label.also { label = null }
     }
 }

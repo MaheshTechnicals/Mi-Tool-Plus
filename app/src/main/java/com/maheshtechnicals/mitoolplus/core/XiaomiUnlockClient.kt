@@ -190,7 +190,7 @@ class XiaomiUnlockClient {
 
         val collectedCookies = linkedMapOf<String, String>()
         runCatching {
-            followRedirectsCollectingCookies(stsUrl, initialCookieHeader = cookieHeader, sink = collectedCookies)
+            followRedirectsCollectingCookies(stsUrl, passportCookies = cookieHeader, deviceId = deviceId, sink = collectedCookies)
         }.onFailure { err ->
             return@withContext Result.failure(RuntimeException("Unlock service redirect failed: ${err.message}", err))
         }
@@ -393,7 +393,8 @@ class XiaomiUnlockClient {
 
     private fun followRedirectsCollectingCookies(
         startUrl: String,
-        initialCookieHeader: String,
+        passportCookies: String,
+        deviceId: String,
         sink: MutableMap<String, String>
     ) {
         var currentUrl = startUrl
@@ -405,13 +406,10 @@ class XiaomiUnlockClient {
                 connectTimeout = 15_000
                 readTimeout = 15_000
                 setRequestProperty("User-Agent", MIGATE_UA)
-                val mergedCookie = buildString {
-                    if (initialCookieHeader.isNotBlank()) append(initialCookieHeader)
-                    if (sink.isNotEmpty()) {
-                        if (isNotEmpty()) append("; ")
-                        append(sink.entries.joinToString("; ") { "${it.key}=${it.value}" })
-                    }
-                }
+                val mergedCookie = listOf(
+                    cookieHeaderForHop(currentUrl, passportCookies, deviceId),
+                    sink.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                ).filter { it.isNotBlank() }.joinToString("; ")
                 if (mergedCookie.isNotBlank()) setRequestProperty("Cookie", mergedCookie)
             }
 
@@ -425,7 +423,8 @@ class XiaomiUnlockClient {
                 if (eq > 0) {
                     val name = firstPart.substring(0, eq).trim()
                     val value = firstPart.substring(eq + 1).trim()
-                    if (value.isNotEmpty() && !value.equals("EXPIRED", ignoreCase = true) &&
+                    // passToken is never kept: the collected cookies go to the unlock hosts with every request.
+                    if (name != "passToken" && value.isNotEmpty() && !value.equals("EXPIRED", ignoreCase = true) &&
                         !value.equals("deleted", ignoreCase = true)
                     ) {
                         sink[name] = value
@@ -485,6 +484,20 @@ class XiaomiUnlockClient {
             if (passToken.isNotBlank()) parts += "passToken=$passToken"
             if (userId.isNotBlank()) parts += "userId=$userId"
             return parts.joinToString("; ")
+        }
+
+        /**
+         * The long-lived passToken belongs to the Passport host only. The other hosts of the service-ticket redirect
+         * chain authenticate by the signed URL, so they get the device id at most.
+         */
+        fun cookieHeaderForHop(url: String, passportCookies: String, deviceId: String): String {
+            val target = runCatching { URL(url) }.getOrNull()
+            val isPassport = target?.protocol == "https" && target.host.equals("account.xiaomi.com", ignoreCase = true)
+            return when {
+                isPassport -> passportCookies
+                deviceId.isNotBlank() -> "deviceId=$deviceId"
+                else -> ""
+            }
         }
 
         fun parseXiaomiPrefixJson(raw: String): JSONObject? {

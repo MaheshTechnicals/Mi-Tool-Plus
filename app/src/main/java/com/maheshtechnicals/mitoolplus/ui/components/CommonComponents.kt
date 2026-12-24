@@ -14,6 +14,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +31,8 @@ import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
+import com.maheshtechnicals.mitoolplus.universal.fastboot.UsbPermissionState
+import com.maheshtechnicals.mitoolplus.usb.UsbHub
 
 @Composable
 fun DeviceStatusHeroCard(
@@ -39,6 +43,8 @@ fun DeviceStatusHeroCard(
     modifier: Modifier = Modifier
 ) {
     val isConnected = device.mode == ConnectionMode.FASTBOOT || device.mode == ConnectionMode.MI_ASSISTANT
+    val usbPermission by UsbHub.usbPermission.collectAsState()
+    val lockStateUnknown by UsbHub.lockStateUnknown.collectAsState()
     val statusColor = when (device.mode) {
         ConnectionMode.FASTBOOT, ConnectionMode.MI_ASSISTANT -> StatusSuccess
         ConnectionMode.PERMISSION_REQUIRED -> StatusWarning
@@ -139,7 +145,12 @@ fun DeviceStatusHeroCard(
                             }
                         }
                         Text(
-                            text = if (isConnected) device.codename.uppercase() else "No device connected",
+                            // A disconnected state still carries a name for a phone that is booted into Android.
+                            text = when {
+                                isConnected -> device.codename.uppercase()
+                                device.usbDeviceName.isNotBlank() -> device.usbDeviceName
+                                else -> "No device connected"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -171,7 +182,7 @@ fun DeviceStatusHeroCard(
                             value = when (device.bootloaderUnlocked) {
                                 true -> "Unlocked"
                                 false -> "Locked"
-                                null -> "Checking…"
+                                null -> if (lockStateUnknown) "Unknown" else "Checking…"
                             },
                             valueColor = when (device.bootloaderUnlocked) {
                                 true -> StatusSuccess
@@ -217,7 +228,15 @@ fun DeviceStatusHeroCard(
                 }
             } else {
                 Text(
-                    text = "Plug a USB-C / OTG cable into your target Xiaomi, Redmi, or POCO device in Fastboot or Mi-Assistant mode.",
+                    text = when {
+                        device.mode == ConnectionMode.PERMISSION_REQUIRED && usbPermission == UsbPermissionState.DENIED ->
+                            "USB permission was denied. Tap the scan button above to ask again."
+                        device.mode == ConnectionMode.PERMISSION_REQUIRED ->
+                            "Approve the USB permission dialog to connect the phone."
+                        device.usbDeviceName.isNotBlank() ->
+                            "This phone is booted into Android (USB debugging). Reboot it into recovery (Mi-Assistant) or Fastboot mode to use these tools."
+                        else -> "Plug a USB-C / OTG cable into your target Xiaomi, Redmi, or POCO device in Fastboot or Mi-Assistant mode."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -323,7 +342,7 @@ fun ToolFeatureCard(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 3,   // two lines cut the text off at large font sizes
                     overflow = TextOverflow.Ellipsis
                 )
             }

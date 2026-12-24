@@ -2,9 +2,11 @@ package com.maheshtechnicals.mitoolplus.data.repository
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -19,10 +21,18 @@ import com.maheshtechnicals.mitoolplus.data.model.MiApplySettings
 import com.maheshtechnicals.mitoolplus.data.model.NtpServerOption
 import com.maheshtechnicals.mitoolplus.data.model.TimingProfile
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
-private val Context.mitoolDataStore: DataStore<Preferences> by preferencesDataStore(name = "mitoolplus_settings")
+private val Context.mitoolDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "mitoolplus_settings",
+    // A damaged file starts over with defaults instead of crashing every launch.
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class PersistedSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -43,6 +53,7 @@ class SettingsRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCOUNT_SIGNED_IN = booleanPreferencesKey("account_signed_in")
         val ACCOUNT_USER_ID = stringPreferencesKey("account_user_id")
+        val ACCOUNT_NICKNAME = stringPreferencesKey("account_nickname")
         val ACCOUNT_REGION = stringPreferencesKey("account_region")
         val DETECTED_REGION = stringPreferencesKey("detected_region")
         val ACCOUNT_METHOD = stringPreferencesKey("account_method")
@@ -66,7 +77,9 @@ class SettingsRepository(private val context: Context) {
         val APPLY_WAIT_HOURS = intPreferencesKey("apply_wait_hours")
     }
 
-    val settingsFlow: Flow<PersistedSettings> = context.mitoolDataStore.data.map { prefs ->
+    val settingsFlow: Flow<PersistedSettings> = context.mitoolDataStore.data.catch { error ->
+        if (error is IOException) emit(emptyPreferences()) else throw error
+    }.map { prefs ->
         val theme = prefs[Keys.THEME_MODE]?.let { name ->
             runCatching { AppThemeMode.valueOf(name) }.getOrNull()
         } ?: AppThemeMode.DARK
@@ -115,7 +128,7 @@ class SettingsRepository(private val context: Context) {
             account = MiAccountSession(
                 isSignedIn = signedIn && (userId.isNotBlank() || token.isNotBlank() || passToken.isNotBlank()),
                 userId = userId,
-                displayName = userId.ifBlank { if (token.isNotBlank() || passToken.isNotBlank()) "Xiaomi User" else "" },
+                nickname = SecretCipher.decrypt(prefs[Keys.ACCOUNT_NICKNAME].orEmpty()),
                 region = region,
                 detectedRegion = detectedRegion,
                 verificationMethod = method,
@@ -142,7 +155,7 @@ class SettingsRepository(private val context: Context) {
                 unlockWaitHours = prefs[Keys.APPLY_WAIT_HOURS] ?: 0
             )
         )
-    }
+    }.flowOn(Dispatchers.IO) // the Keystore decrypts above must not run on the main thread
 
     suspend fun ensureDeviceId(): String {
         var resolved = ""
@@ -162,30 +175,31 @@ class SettingsRepository(private val context: Context) {
         context.mitoolDataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
-    suspend fun saveAccountSession(
-        userId: String,
-        region: DataCenterRegion,
-        method: String = "Xiaomi WebView SSO",
-        communityToken: String? = null,
-        passToken: String? = null,
-        passportDeviceId: String? = null,
-        unlockServiceToken: String? = null,
-        unlockSsecurity: String? = null,
-        unlockCookiesJson: String? = null,
-        detectedRegion: DataCenterRegion? = null
-    ) {
+    /** Replaces the whole stored account: nothing of an earlier sign-in survives unless [session] carries it. */
+    suspend fun saveAccountSession(session: MiAccountSession) {
         context.mitoolDataStore.edit { prefs ->
             prefs[Keys.ACCOUNT_SIGNED_IN] = true
-            if (userId.isNotBlank()) prefs[Keys.ACCOUNT_USER_ID] = userId
-            prefs[Keys.ACCOUNT_REGION] = region.code
-            prefs[Keys.ACCOUNT_METHOD] = method
-            if (detectedRegion != null) prefs[Keys.DETECTED_REGION] = detectedRegion.code
-            if (communityToken != null) prefs[Keys.COMMUNITY_TOKEN] = SecretCipher.encrypt(communityToken)
-            if (passToken != null) prefs[Keys.PASS_TOKEN] = SecretCipher.encrypt(passToken)
-            if (passportDeviceId != null) prefs[Keys.PASSPORT_DEVICE_ID] = passportDeviceId
-            if (unlockServiceToken != null) prefs[Keys.UNLOCK_SERVICE_TOKEN] = SecretCipher.encrypt(unlockServiceToken)
-            if (unlockSsecurity != null) prefs[Keys.UNLOCK_SSECURITY] = SecretCipher.encrypt(unlockSsecurity)
-            if (unlockCookiesJson != null) prefs[Keys.UNLOCK_COOKIES_JSON] = SecretCipher.encrypt(unlockCookiesJson)
+            prefs[Keys.ACCOUNT_USER_ID] = session.userId
+            prefs[Keys.ACCOUNT_NICKNAME] = SecretCipher.encrypt(session.nickname)
+            prefs[Keys.ACCOUNT_REGION] = session.region.code
+            prefs[Keys.ACCOUNT_METHOD] = session.verificationMethod
+            val detected = session.detectedRegion
+            if (detected != null) prefs[Keys.DETECTED_REGION] = detected.code else prefs.remove(Keys.DETECTED_REGION)
+            prefs[Keys.COMMUNITY_TOKEN] = SecretCipher.encrypt(session.communityToken)
+            prefs[Keys.PASS_TOKEN] = SecretCipher.encrypt(session.passToken)
+            prefs[Keys.PASSPORT_DEVICE_ID] = session.passportDeviceId
+            prefs[Keys.UNLOCK_SERVICE_TOKEN] = SecretCipher.encrypt(session.unlockServiceToken)
+            prefs[Keys.UNLOCK_SSECURITY] = SecretCipher.encrypt(session.unlockSsecurity)
+            prefs[Keys.UNLOCK_COOKIES_JSON] = SecretCipher.encrypt(session.unlockCookiesJson)
+        }
+    }
+
+    /** Forgets a service ticket that Xiaomi rejected; the passToken stays, so a new one can be requested. */
+    suspend fun clearUnlockTicket() {
+        context.mitoolDataStore.edit { prefs ->
+            prefs.remove(Keys.UNLOCK_SERVICE_TOKEN)
+            prefs.remove(Keys.UNLOCK_SSECURITY)
+            prefs.remove(Keys.UNLOCK_COOKIES_JSON)
         }
     }
 
@@ -211,6 +225,7 @@ class SettingsRepository(private val context: Context) {
         context.mitoolDataStore.edit { prefs ->
             prefs[Keys.ACCOUNT_SIGNED_IN] = false
             prefs[Keys.ACCOUNT_USER_ID] = ""
+            prefs.remove(Keys.ACCOUNT_NICKNAME)
             prefs.remove(Keys.DETECTED_REGION)
             prefs[Keys.COMMUNITY_TOKEN] = ""
             prefs[Keys.PASS_TOKEN] = ""

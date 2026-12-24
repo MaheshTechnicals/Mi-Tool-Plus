@@ -79,7 +79,8 @@ fun PartitionTab(
         uri?.let { viewModel.inspectZipForSingleExtract(it) }
     }
     val safOutputTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        viewModel.setSelectiveOutputTreeUri(uri)
+        // Backing out of the picker returns null and keeps the folder chosen before (G-29).
+        uri?.let { viewModel.setSelectiveOutputTreeUri(it) }
     }
 
     val needsCriticalConfirm = remember(partitionName) {
@@ -124,7 +125,7 @@ fun PartitionTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = partitionName,
+                            text = partitionName.ifBlank { "Not chosen" },
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.headlineSmall,
                             color = MiCyan
@@ -274,6 +275,19 @@ fun PartitionTab(
                     Switch(checked = disableVerity, onCheckedChange = viewModel::setSingleDisableVerity)
                 }
 
+                // A target the user chose is kept when a file is picked, so say when the two names disagree (G-38).
+                val fileStem = FlashScriptParser.normalizePartitionStem(selectedFileName)
+                if (selectedFileName.isNotBlank() && partitionName.isNotBlank() &&
+                    fileStem != FlashScriptParser.normalizePartitionStem(partitionName) &&
+                    fileStem in viewModel.getSuggestedPartitionTargets()
+                ) {
+                    Text(
+                        "$selectedFileName looks like a $fileStem image, but the target is $partitionName.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusWarning
+                    )
+                }
+
                 if (isFlashing) {
                     LinearProgressIndicator(
                         progress = { (flashPercent / 100f).coerceIn(0f, 1f) },
@@ -324,7 +338,8 @@ fun PartitionTab(
                         if (needsCriticalConfirm) showCriticalConfirm = true
                         else viewModel.flashSinglePartition()
                     },
-                    enabled = selectedUri != null && fastbootMode.isBootloaderOrFastbootd && !isFlashing && !isGlobalBusy,
+                    enabled = selectedUri != null && partitionName.isNotBlank() &&
+                        fastbootMode.isBootloaderOrFastbootd && !isFlashing && !isGlobalBusy,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 44.dp),
@@ -334,8 +349,11 @@ fun PartitionTab(
                     Icon(Icons.Rounded.FlashOn, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (!fastbootMode.isBootloaderOrFastbootd) "Connect Fastboot / FastbootD Device"
-                        else "Flash $partitionName",
+                        text = when {
+                            !fastbootMode.isBootloaderOrFastbootd -> "Connect Fastboot / FastbootD Device"
+                            partitionName.isBlank() -> "Choose a target partition"
+                            else -> "Flash $partitionName"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -390,7 +408,7 @@ fun PartitionTab(
         UniversalFilePickerDialog(
             title = "Select ROM ZIP to Inspect",
             subtitle = "Choose a ROM archive containing payload.bin or fastboot .img files",
-            filter = UniversalPickerFilter.ZIP_ARCHIVE,
+            filter = UniversalPickerFilter.ZIP_OR_PAYLOAD,
             onDismiss = { showZipFilePicker = false },
             onFilePicked = { file -> viewModel.inspectZipFileForSingleExtract(file) },
             onFallbackSafDocument = { safZipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }

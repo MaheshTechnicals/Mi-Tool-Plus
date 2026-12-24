@@ -1,6 +1,5 @@
 package com.maheshtechnicals.mitoolplus
 
-import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -68,20 +67,5 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         UsbHub.attachActivity(this)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        val device = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(android.hardware.usb.UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(android.hardware.usb.UsbManager.EXTRA_DEVICE)
-        }
-        if (device != null) {
-            UsbHub.handleUsbAttached(device)
-        } else {
-            viewModel.scanUsbDevices()
-        }
     }
 }

@@ -13,7 +13,9 @@ import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootMode
 import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootResponse
 import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootUsbDevice
 import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootUsbManager
+import com.maheshtechnicals.mitoolplus.universal.fastboot.ReconnectIdentityMatcher
 import com.maheshtechnicals.mitoolplus.universal.fastboot.ResponseType
+import com.maheshtechnicals.mitoolplus.universal.fastboot.UsbPermissionState
 import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +77,17 @@ object UsbHub {
     private var probeTarget: FastbootDevice? = null
     private var probeUserspace = false
     private val lastKnownLock = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    /** Anti-rollback index by serial: FastbootD does not report it, and one `getvar anti` can time out (audit E05). */
+    private val lastKnownAnti = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Serial of the projected fastboot device; empty when it is a placeholder shared by different phones. */
+    @Volatile private var lockSerialKey = ""
+
+    private val _lockStateUnknown = MutableStateFlow(false)
+    /** True once the lock probe gave up without an answer, so the card can stop showing "Checking…". */
+    val lockStateUnknown: StateFlow<Boolean> = _lockStateUnknown.asStateFlow()
+
+    private val _usbPermission = MutableStateFlow<UsbPermissionState?>(null)
+    val usbPermission: StateFlow<UsbPermissionState?> = _usbPermission.asStateFlow()
 
     fun init(context: Context): FastbootUsbManager {
         val appCtx = context.applicationContext
@@ -81,6 +95,8 @@ object UsbHub {
             UniLogger.init(appCtx)
             val mgr = FastbootUsbManager(appCtx).apply {
                 onDiagnosticLog = { msg -> UniLogger.log(msg) }
+                isSessionInUse = { _isBusy.value }
+                onLockStateCommand = { invalidateLockState() }
             }
             usbManagerField = mgr
 
@@ -89,11 +105,13 @@ object UsbHub {
                     mgr.modeFlow,
                     mgr.deviceFlow,
                     mgr.adbDeviceFlow,
-                    mgr.deviceInfoFlow
-                ) { mode, fbDev, adbDev, info ->
-                    Quad(mode, fbDev, adbDev, info)
-                }.collect { (mode, fbDev, adbDev, info) ->
-                    updateMiDeviceProjection(mode, fbDev, adbDev, info)
+                    mgr.deviceInfoFlow,
+                    mgr.permissionFlow
+                ) { mode, fbDev, adbDev, info, permission ->
+                    Snapshot(mode, fbDev, adbDev, info, permission)
+                }.collect { (mode, fbDev, adbDev, info, permission) ->
+                    _usbPermission.value = permission
+                    updateMiDeviceProjection(mode, fbDev, adbDev, info, permission)
                 }
             }
         }
@@ -179,7 +197,8 @@ object UsbHub {
         mode: FastbootMode,
         fbDev: FastbootDevice?,
         adbDev: AdbUsbDevice?,
-        info: DeviceInfo?
+        info: DeviceInfo?,
+        permission: UsbPermissionState?
     ) {
         when (mode) {
             FastbootMode.RECONNECTING -> {
@@ -203,14 +222,14 @@ object UsbHub {
                     // Bootloader <-> FastbootD switch of the same phone, then confirm it with a fresh probe.
                     val serialKey = info?.serialNumber?.takeIf { it.isNotBlank() } ?: fbDev?.serialNumber.orEmpty()
                     // A placeholder serial ("Device", 0123456789ABCDEF...) is shared by different phones: never carry state by it.
-                    val serialIsReal = !com.maheshtechnicals.mitoolplus.universal.fastboot.ReconnectIdentityMatcher.isPlaceholderSerial(serialKey)
-                    cachedUnlocked = if (serialIsReal) lastKnownLock[serialKey] else null
-                    if (fbDev != null) scheduleLockProbe(fbDev, devId, userspace, serialKey)
+                    lockSerialKey = if (ReconnectIdentityMatcher.isPlaceholderSerial(serialKey)) "" else serialKey
+                    cachedUnlocked = lastKnownLock[lockSerialKey]
+                    cachedAnti = lastKnownAnti[lockSerialKey] ?: "—"
+                    if (fbDev != null) scheduleLockProbe(fbDev, devId, userspace, rereadAnti = false)
                     // Only query Xiaomi bootloader-only vars (anti/board/soc) on Xiaomi VID & non-userspace;
                     // `oem get_token` stays lazy until Mi Unlock explicitly requests it.
                     if (!userspace && vid == XIAOMI_VENDOR_ID && fbDev != null) {
-                        val antiStr = fbDev.getVariable("anti")
-                        if (!antiStr.isNullOrBlank()) cachedAnti = antiStr.trim()
+                        queryAnti(fbDev)?.let { rememberAnti(it, lockSerialKey) }
                         cachedBoardVer = fbDev.getVariable("board_version").orEmpty().trim()
                         cachedSocId = fbDev.getVariable("soc_id").orEmpty().trim()
                     }
@@ -259,7 +278,12 @@ object UsbHub {
                         serialNumber = runCatching { usbDev?.serialNumber }.getOrNull() ?: "—"
                     )
                 } else {
-                    _miDeviceState.value = ConnectedDevice()
+                    // A Xiaomi phone booted into Android is not usable by these tools; its name lets the card say why.
+                    _miDeviceState.value = if (vid == XIAOMI_VENDOR_ID) {
+                        ConnectedDevice(usbDeviceName = usbDev?.productName ?: "Xiaomi phone", vendorId = vid, productId = pid)
+                    } else {
+                        ConnectedDevice()
+                    }
                 }
             }
             FastbootMode.DISCONNECTED -> {
@@ -270,29 +294,53 @@ object UsbHub {
                 cachedAnti = "—"
                 cachedBoardVer = ""
                 cachedSocId = ""
-                _miDeviceState.value = ConnectedDevice()
+                lockSerialKey = ""
+                _lockStateUnknown.value = false
+                _miDeviceState.value =
+                    if (permission != null) ConnectedDevice(mode = ConnectionMode.PERMISSION_REQUIRED) else ConnectedDevice()
             }
         }
     }
 
+    private suspend fun queryAnti(fb: FastbootDevice): String? = fb.getVariable("anti")?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun rememberAnti(anti: String, serialKey: String) {
+        cachedAnti = anti
+        if (serialKey.isNotEmpty()) lastKnownAnti[serialKey] = anti
+    }
+
     /**
      * Probes the bootloader lock state in the background (up to 3 tries while the answer is unknown) and publishes it
-     * only if the same USB device is still connected.
+     * only if the same USB device is still connected. [rereadAnti] also asks for the anti-rollback index again.
      */
-    private fun scheduleLockProbe(fb: FastbootDevice, deviceId: Int, userspace: Boolean, serialKey: String) {
+    private fun scheduleLockProbe(fb: FastbootDevice, deviceId: Int, userspace: Boolean, rereadAnti: Boolean) {
         probeTarget = fb
         probeUserspace = userspace
+        val serialKey = lockSerialKey
         lockProbeJob?.cancel()
+        _lockStateUnknown.value = false
         lockProbeJob = ioScope.launch {
+            val xiaomi = (fb as? FastbootUsbDevice)?.usbDevice?.vendorId == XIAOMI_VENDOR_ID
+            if (rereadAnti && !userspace && xiaomi) {
+                while (_isBusy.value) delay(500)
+                val anti = runCatching { queryAnti(fb) }.getOrNull()
+                ensureActive()
+                if (lastMiQueryDeviceId != deviceId) return@launch
+                if (anti != null) {
+                    rememberAnti(anti, serialKey)
+                    _miDeviceState.update {
+                        if (it.mode == ConnectionMode.FASTBOOT) it.copy(antiRollbackVersion = anti) else it
+                    }
+                }
+            }
             repeat(3) { attempt ->
                 while (_isBusy.value) delay(500)   // wait for the running transfer instead of talking over it (audit A10)
                 val state = runCatching { BootloaderLockProbe.probe(fb, allowOem = !userspace) }.getOrNull()
+                ensureActive()
+                if (lastMiQueryDeviceId != deviceId) return@launch
                 if (state != null) {
-                    if (lastMiQueryDeviceId != deviceId) return@launch
                     cachedUnlocked = state
-                    if (serialKey.isNotBlank() &&
-                        !com.maheshtechnicals.mitoolplus.universal.fastboot.ReconnectIdentityMatcher.isPlaceholderSerial(serialKey)
-                    ) lastKnownLock[serialKey] = state
+                    if (serialKey.isNotEmpty()) lastKnownLock[serialKey] = state
                     _miDeviceState.update {
                         if (it.mode == ConnectionMode.FASTBOOT) it.copy(bootloaderUnlocked = state) else it
                     }
@@ -300,6 +348,7 @@ object UsbHub {
                 }
                 if (attempt < 2) delay(1_500)
             }
+            _lockStateUnknown.value = true
         }
     }
 
@@ -307,8 +356,17 @@ object UsbHub {
     fun refreshLockState() {
         val fb = probeTarget ?: return
         if (_miDeviceState.value.mode != ConnectionMode.FASTBOOT) return
-        val serialKey = _miDeviceState.value.serialNumber.takeIf { it != "—" }.orEmpty()
-        scheduleLockProbe(fb, lastMiQueryDeviceId, probeUserspace, serialKey)
+        scheduleLockProbe(fb, lastMiQueryDeviceId, probeUserspace, rereadAnti = true)
+    }
+
+    /** A lock or unlock command was sent: the cached state is stale and only a fresh probe may answer (audit E26). */
+    private fun invalidateLockState() {
+        if (lockSerialKey.isNotEmpty()) lastKnownLock.remove(lockSerialKey)
+        cachedUnlocked = null
+        _miDeviceState.update {
+            if (it.mode == ConnectionMode.FASTBOOT) it.copy(bootloaderUnlocked = null) else it
+        }
+        refreshLockState()
     }
 
     /**
@@ -337,15 +395,19 @@ object UsbHub {
         }
         lockProbeJob?.cancelAndJoin()   // a probe already in flight must finish before the blob is staged
         val staged = fb.downloadData(ByteArrayInputStream(signedBytes), signedBytes.size.toLong())
-        if (!staged.isSuccess) return@withContext staged
+        if (!staged.isSuccess) {
+            refreshLockState()   // the probe cancelled above would otherwise never answer
+            return@withContext staged
+        }
         fb.sendCommand("oem unlock", timeoutMs = 60_000)
     }
 
     fun mapModeToConnectionMode(mode: FastbootMode, isXiaomiVendor: Boolean): ConnectionMode = when (mode) {
         FastbootMode.BOOTLOADER, FastbootMode.FASTBOOTD -> ConnectionMode.FASTBOOT
-        FastbootMode.ADB_SIDELOAD, FastbootMode.ADB_RECOVERY, FastbootMode.ADB ->
+        FastbootMode.ADB_SIDELOAD, FastbootMode.ADB_RECOVERY ->
             if (isXiaomiVendor) ConnectionMode.MI_ASSISTANT else ConnectionMode.DISCONNECTED
-        FastbootMode.RECONNECTING, FastbootMode.DISCONNECTED -> ConnectionMode.DISCONNECTED
+        // Plain ADB means Android is booted: the recovery format and sideload tools do not work there.
+        FastbootMode.ADB, FastbootMode.RECONNECTING, FastbootMode.DISCONNECTED -> ConnectionMode.DISCONNECTED
     }
 
     /**
@@ -385,7 +447,10 @@ object UsbHub {
     }
 
     fun markBootloaderUnlocked() {
+        lockProbeJob?.cancel()   // a probe answering before the reboot could still say "locked"
+        _lockStateUnknown.value = false
         cachedUnlocked = true
+        if (lockSerialKey.isNotEmpty()) lastKnownLock[lockSerialKey] = true
         _miDeviceState.update { current -> current.copy(bootloaderUnlocked = true) }
     }
 
@@ -396,5 +461,11 @@ object UsbHub {
         ) }
     }
 
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class Snapshot(
+        val mode: FastbootMode,
+        val fbDev: FastbootDevice?,
+        val adbDev: AdbUsbDevice?,
+        val info: DeviceInfo?,
+        val permission: UsbPermissionState?
+    )
 }

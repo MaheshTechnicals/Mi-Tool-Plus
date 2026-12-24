@@ -9,27 +9,48 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Persists the last 50 Mi Apply run summaries and their execution logs to internal storage.
  */
-class ApplyHistoryRepository(context: Context) {
+class ApplyHistoryRepository internal constructor(private val historyFile: File) {
 
     companion object {
         private const val MAX_RUNS = 50
         private const val MAX_LOGS_PER_RUN = 300
+
+        @Volatile
+        private var instance: ApplyHistoryRepository? = null
+
+        /** One per process: the armed burst service and the screens must see the same list. */
+        fun get(context: Context): ApplyHistoryRepository = instance ?: synchronized(this) {
+            instance ?: ApplyHistoryRepository(File(context.applicationContext.filesDir, "mi_apply_history.json"))
+                .also { instance = it }
+        }
     }
 
-    private val historyFile = File(context.filesDir, "mi_apply_history.json")
+    private val mutex = Mutex()
+    private var loaded = false
     private val _runs = MutableStateFlow<List<ApplyHistoryRun>>(emptyList())
     val runs: StateFlow<List<ApplyHistoryRun>> = _runs.asStateFlow()
 
     suspend fun load() = withContext(Dispatchers.IO) {
-        if (!historyFile.exists()) return@withContext
+        mutex.withLock { loadIfNeeded() }
+    }
+
+    private fun loadIfNeeded() {
+        if (loaded) return
+        loaded = true
+        if (!historyFile.exists()) return
         runCatching {
             val arr = JSONArray(historyFile.readText(Charsets.UTF_8))
             val parsed = mutableListOf<ApplyHistoryRun>()
@@ -67,27 +88,28 @@ class ApplyHistoryRepository(context: Context) {
                 )
             }
             _runs.value = parsed.sortedByDescending { it.startedAtMs }
+        }.onFailure {
+            // Keep the unreadable file aside instead of overwriting it with the next run.
+            historyFile.renameTo(File(historyFile.parentFile, historyFile.name + ".corrupt"))
         }
     }
 
-    suspend fun recordRun(run: ApplyHistoryRun) = withContext(Dispatchers.IO) {
-        val updated = (listOf(run) + _runs.value).take(MAX_RUNS)
-        _runs.value = updated
-        persist(updated)
+    suspend fun recordRun(run: ApplyHistoryRun) = update { listOf(run) + it }
+
+    suspend fun deleteRun(runId: Long) = update { runs -> runs.filterNot { it.id == runId } }
+
+    suspend fun restoreRun(run: ApplyHistoryRun) = update { runs ->
+        (listOf(run) + runs.filterNot { it.id == run.id }).sortedByDescending { it.startedAtMs }
     }
 
-    suspend fun deleteRun(runId: Long) = withContext(Dispatchers.IO) {
-        val updated = _runs.value.filterNot { it.id == runId }
-        _runs.value = updated
-        persist(updated)
-    }
-
-    suspend fun restoreRun(run: ApplyHistoryRun) = withContext(Dispatchers.IO) {
-        val updated = (listOf(run) + _runs.value.filterNot { it.id == run.id })
-            .sortedByDescending { it.startedAtMs }
-            .take(MAX_RUNS)
-        _runs.value = updated
-        persist(updated)
+    /** Read, change and write as one step, so two concurrent changes cannot lose each other. */
+    private suspend fun update(transform: (List<ApplyHistoryRun>) -> List<ApplyHistoryRun>): Unit = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            loadIfNeeded()
+            val updated = transform(_runs.value).take(MAX_RUNS)
+            _runs.value = updated
+            persist(updated)
+        }
     }
 
     private fun persist(items: List<ApplyHistoryRun>) {
@@ -120,7 +142,18 @@ class ApplyHistoryRepository(context: Context) {
                 }
                 arr.put(obj)
             }
-            historyFile.writeText(arr.toString(), Charsets.UTF_8)
+            // Write beside the file and rename over it: a killed process leaves the old history intact.
+            val temp = File(historyFile.parentFile, historyFile.name + ".tmp")
+            FileOutputStream(temp).use { out ->
+                out.write(arr.toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            Files.move(
+                temp.toPath(),
+                historyFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
+            )
         }
     }
 }

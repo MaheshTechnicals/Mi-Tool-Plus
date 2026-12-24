@@ -39,8 +39,12 @@ class UsbDeviceManager(private val context: Context) {
         val mgr = UsbHub.init(context)
         val prevMode = mgr.modeFlow.value
         if (prevMode.isBootloaderOrFastbootd) {
-            UsbHub.refreshLockState()
-            mgr.refreshDeviceInfo()
+            if (UsbHub.isBusy.value) {
+                delay(400)   // the running operation owns the device: no getvar between its commands (audit E02)
+            } else {
+                UsbHub.refreshLockState()
+                mgr.refreshDeviceInfo()
+            }
         } else {
             mgr.scanForConnectedDevices(userTriggered = true)
             delay(400)
@@ -238,52 +242,6 @@ class UsbDeviceManager(private val context: Context) {
                 onProgress = onProgress,
                 isCancelled = isCancelled
             )
-        }
-    }
-
-    suspend fun sideloadZipStream(
-        totalBytes: Long,
-        streamProvider: () -> InputStream,
-        onProgress: (Float) -> Unit = {},
-        isCancelled: () -> Boolean = { false }
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        // Delegate sequential stream requests safely through cache temp FileChannel if needed
-        val adb = UsbHub.adbDeviceFlow.value ?: return@withContext Result.failure(
-            IllegalStateException("Mi-Assistant / ADB Sideload device not connected")
-        )
-        val tempFile = java.io.File.createTempFile("sideload_buf_", ".zip", context.cacheDir)
-        try {
-            // A multi-GB package copy must fail early when it cannot fit, and stop when the user cancels (audit A22).
-            val free = context.cacheDir.usableSpace
-            if (totalBytes > 0L && free in 1 until totalBytes + 64L * 1024 * 1024) {
-                return@withContext Result.failure(RuntimeException(
-                    "Not enough free space to buffer the package: ${totalBytes / (1024 * 1024)} MB needed, ${free / (1024 * 1024)} MB free"
-                ))
-            }
-            streamProvider().use { inp ->
-                tempFile.outputStream().use { out ->
-                    val buffer = ByteArray(1024 * 1024)
-                    while (true) {
-                        if (isCancelled()) return@withContext Result.failure(RuntimeException("Sideload cancelled by user"))
-                        val n = inp.read(buffer)
-                        if (n < 0) break
-                        out.write(buffer, 0, n)
-                    }
-                }
-            }
-            java.io.RandomAccessFile(tempFile, "r").use { raf ->
-                val pair = adb.sideloadZip(
-                    fileName = tempFile.name,
-                    totalBytes = tempFile.length(),
-                    openSeekableChannel = { null to raf.channel },
-                    isCancelled = isCancelled,
-                    onProgress = { p -> onProgress((p.percent / 100f).coerceIn(0f, 1f)) }
-                )
-                if (pair.first) Result.success(Unit)
-                else Result.failure(RuntimeException(pair.second))
-            }
-        } finally {
-            runCatching { tempFile.delete() }
         }
     }
 

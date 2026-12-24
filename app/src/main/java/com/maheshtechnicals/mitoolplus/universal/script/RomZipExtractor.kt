@@ -302,39 +302,54 @@ object RomZipExtractor {
                 RomArchiveExtractor.isZip(it, archiveName)
             } ?: error("Could not open ROM archive")
             if (!isZip) {
-                val input = File.createTempFile("_input_", ".tmp", targetDir)
+                // A file or otherwise seekable source is read where it is: copying a multi-GB .tgz first needs room
+                // for it twice (G-35). Only a stream-only source is copied.
+                val direct = zipUri.takeIf { it.scheme == "file" }?.path?.let(::File)?.takeIf { it.isFile && it.canRead() }
+                val descriptor = if (direct == null) {
+                    runCatching { context.contentResolver.openFileDescriptor(zipUri, "r") }.getOrNull()
+                } else null
+                var copy: File? = null
                 try {
-                    val free = StorageVolumeHelper.availableBytes(targetDir)
-                    val maxInputSize = free - free / 11
-                    onProgress(ZipExtractionProgress(isExtracting = true, statusMessage = "Preparing ROM archive..."))
-                    val stream = context.contentResolver.openInputStream(zipUri) ?: error("Could not open ROM archive")
-                    stream.use { source ->
-                        input.outputStream().use { output ->
-                            val buffer = ByteArray(2 * 1024 * 1024)
-                            var bytes = 0L
-                            while (true) {
-                                if (isCancelled()) throw CancellationException("Extraction cancelled")
-                                val count = source.read(buffer)
-                                if (count < 0) break
-                                bytes += count
-                                require(bytes <= maxInputSize) { "Not enough free space for the ROM archive" }
-                                output.write(buffer, 0, count)
+                    val input = direct
+                        ?: descriptor?.takeIf { it.statSize > 0L }?.let { File("/proc/self/fd/${it.fd}") }?.takeIf(::canReopen)
+                        ?: File.createTempFile("_input_", ".tmp", targetDir).also { copy = it }
+                    copy?.let { temporary ->
+                        val free = StorageVolumeHelper.availableBytes(targetDir)
+                        val maxInputSize = free - free / 11
+                        onProgress(ZipExtractionProgress(isExtracting = true, statusMessage = "Preparing ROM archive..."))
+                        val stream = context.contentResolver.openInputStream(zipUri) ?: error("Could not open ROM archive")
+                        stream.use { source ->
+                            temporary.outputStream().use { output ->
+                                val buffer = ByteArray(2 * 1024 * 1024)
+                                var bytes = 0L
+                                while (true) {
+                                    if (isCancelled()) throw CancellationException("Extraction cancelled")
+                                    val count = source.read(buffer)
+                                    if (count < 0) break
+                                    bytes += count
+                                    require(bytes <= maxInputSize) { "Not enough free space for the ROM archive" }
+                                    output.write(buffer, 0, count)
+                                }
                             }
                         }
                     }
                     var lastUpdate = 0L
+                    var archivePercent = 0
                     RomArchiveExtractor.extract(input, archiveName, targetDir,
-                        StorageVolumeHelper.availableBytes(targetDir), isCancelled
+                        StorageVolumeHelper.availableBytes(targetDir), isCancelled,
+                        onPercent = { archivePercent = it }
                     ) { fileName, written ->
                         val now = System.currentTimeMillis()
                         if (now - lastUpdate >= 80) {
                             lastUpdate = now
                             onProgress(ZipExtractionProgress(isExtracting = true, currentFile = fileName,
-                                totalBytesExtracted = written, statusMessage = "Unpacking $fileName…"))
+                                totalBytesExtracted = written, percent = 3 + archivePercent * 67 / 100,
+                                statusMessage = "Unpacking $fileName…"))
                         }
                     }
                 } finally {
-                    input.delete()
+                    copy?.delete()
+                    descriptor?.close()
                 }
                 extractedFiles.addAll(targetDir.walkTopDown().filter { it.isFile && isRomFile(it.name) })
             }
@@ -474,12 +489,7 @@ object RomZipExtractor {
                         val declaredEntrySize = entry.size.coerceAtLeast(0L)
 
                         val isTarget = !entry.isDirectory && (
-                                cleanName.endsWith(".img", ignoreCase = true) ||
-                                cleanName.endsWith(".bin", ignoreCase = true) ||
-                                cleanName.endsWith(".raw", ignoreCase = true) ||
-                                cleanName.endsWith(".bat", ignoreCase = true) ||
-                                cleanName.endsWith(".sh", ignoreCase = true) ||
-                                cleanName.equals("payload.bin", ignoreCase = true) || RomArchiveExtractor.isArchiveName(cleanName)
+                            isRomFile(cleanName) || RomArchiveExtractor.isArchiveName(cleanName)
                         )
 
                         if (isTarget) {
@@ -707,8 +717,15 @@ object RomZipExtractor {
     private fun lowRamDevice(context: Context): Boolean? =
         context.getSystemService(ActivityManager::class.java)?.isLowRamDevice
 
-    private fun isRomFile(name: String): Boolean =
-        name.substringAfterLast('.').lowercase() in setOf("img", "bin", "raw", "bat", "sh")
+    /** Everything a flash script can name: images, Qualcomm firmware and Xiaomi's checksum lists (G-08). */
+    private val ROM_EXTENSIONS = setOf("img", "bin", "raw", "elf", "mbn", "melf", "bat", "sh")
+    private val ROM_LIST_FILES = setOf("crclist.txt", "sparsecrclist.txt")
+
+    internal fun isRomFile(name: String): Boolean =
+        name.substringAfterLast('.').lowercase() in ROM_EXTENSIONS || name.lowercase() in ROM_LIST_FILES
+
+    private fun canReopen(file: File): Boolean =
+        runCatching { FileInputStream(file).use { it.read() } >= 0 }.getOrDefault(false)
 
     internal fun selectBestScriptName(candidates: Collection<String>): String? {
         return candidates
@@ -1073,7 +1090,7 @@ object RomZipExtractor {
     }
 
     private fun sortZipPartitionEntries(entries: List<ZipPartitionEntry>): List<ZipPartitionEntry> {
-        return entries.sortedWith(
+        return entries.distinctBy { it.id }.sortedWith(
             compareBy<ZipPartitionEntry>(
                 { zipPartitionSortPriority(FlashScriptParser.normalizePartitionStem(it.name)) },
                 { it.outputFileName.lowercase(Locale.US) },
@@ -1558,35 +1575,59 @@ object RomZipExtractor {
         var cumulativeBytesDone = 0L
         var filesDoneCount = 0
 
-        try {
-            // 1. Extract selected payload.bin partitions
-            if (payloadSelections.isNotEmpty()) {
-                if (isCancelled()) throw CancellationException("Extraction cancelled")
-                val payloadRec = records.firstOrNull {
-                    it.name.replace('\\', '/').substringAfterLast('/').equals("payload.bin", ignoreCase = true)
-                } ?: throw IllegalStateException("payload.bin not found in archive")
-                val loc = resolveZipEntryLocation(channel, payloadRec)
-                    ?: throw IllegalStateException("Unable to locate payload.bin inside archive")
+        // 1. Extract selected payload.bin partitions
+        if (payloadSelections.isNotEmpty()) {
+            if (isCancelled()) throw CancellationException("Extraction cancelled")
+            val payloadRec = records.firstOrNull {
+                it.name.replace('\\', '/').substringAfterLast('/').equals("payload.bin", ignoreCase = true)
+            } ?: throw IllegalStateException("payload.bin not found in archive")
+            val loc = resolveZipEntryLocation(channel, payloadRec)
+                ?: throw IllegalStateException("Unable to locate payload.bin inside archive")
 
-                val payloadWeightTotal = selectedEntries
-                    .filter { it.origin == ZipPartitionOrigin.PAYLOAD_BIN }
-                    .sumOf { maxOf(0L, it.sizeBytes) }
-                    .coerceAtLeast(1L)
+            val payloadWeightTotal = selectedEntries
+                .filter { it.origin == ZipPartitionOrigin.PAYLOAD_BIN }
+                .sumOf { maxOf(0L, it.sizeBytes) }
+                .coerceAtLeast(1L)
 
-                val dumped: List<File> = when (loc.compressionMethod) {
-                    0 -> {
-                        PayloadDumper.extractPayloadFromChannel(
-                            channel = channel,
-                            baseOffset = loc.dataOffset,
-                            totalSize = loc.uncompressedSize,
-                            outputDir = outputDir,
-                            targetPartitions = payloadSelections,
-                            isCancelled = isCancelled,
-                            lowRamDevice = lowRamDevice,
-                            onSnapshot = ::forwardPayloadSnapshot
-                        )
-                    }
-                    8 -> {
+            val dumped: List<File> = when (loc.compressionMethod) {
+                0 -> {
+                    PayloadDumper.extractPayloadFromChannel(
+                        channel = channel,
+                        baseOffset = loc.dataOffset,
+                        totalSize = loc.uncompressedSize,
+                        outputDir = outputDir,
+                        targetPartitions = payloadSelections,
+                        isCancelled = isCancelled,
+                        lowRamDevice = lowRamDevice,
+                        onSnapshot = ::forwardPayloadSnapshot
+                    )
+                }
+                8 -> {
+                    try {
+                        val inflater = Inflater(true)
+                        try {
+                            InflaterInputStream(
+                                BufferedInputStream(
+                                    BoundedChannelInputStream(channel, loc.dataOffset, loc.compressedSize),
+                                    2 * 1024 * 1024
+                                ),
+                                inflater
+                            ).use { inf ->
+                                PayloadDumper.extractPayloadFromStream(
+                                    stream = inf,
+                                    outputDir = outputDir,
+                                    targetPartitions = payloadSelections,
+                                    isCancelled = isCancelled,
+                                    onSnapshot = ::forwardPayloadSnapshot
+                                )
+                            }
+                        } finally {
+                            inflater.end()
+                        }
+                    } catch (_: PayloadDumper.NonSequentialPayloadException) {
+                        // Rare fallback for out-of-order extents: spool payload.bin temporarily, extract, and delete
+                        tempRootDir.mkdirs()
+                        val tempPayload = File(tempRootDir, "payload_spool.bin")
                         try {
                             val inflater = Inflater(true)
                             try {
@@ -1597,194 +1638,166 @@ object RomZipExtractor {
                                     ),
                                     inflater
                                 ).use { inf ->
-                                    PayloadDumper.extractPayloadFromStream(
-                                        stream = inf,
-                                        outputDir = outputDir,
-                                        targetPartitions = payloadSelections,
-                                        isCancelled = isCancelled,
-                                        onSnapshot = ::forwardPayloadSnapshot
-                                    )
+                                    FileOutputStream(tempPayload).use { fos ->
+                                        val buf = ByteArray(2 * 1024 * 1024)
+                                        var r: Int
+                                        while (inf.read(buf).also { r = it } > 0) {
+                                            if (isCancelled()) throw CancellationException("Extraction cancelled")
+                                            fos.write(buf, 0, r)
+                                        }
+                                    }
                                 }
                             } finally {
                                 inflater.end()
                             }
-                        } catch (_: PayloadDumper.NonSequentialPayloadException) {
-                            // Rare fallback for out-of-order extents: spool payload.bin temporarily, extract, and delete
-                            tempRootDir.mkdirs()
-                            val tempPayload = File(tempRootDir, "payload_spool.bin")
-                            try {
-                                val inflater = Inflater(true)
-                                try {
-                                    InflaterInputStream(
-                                        BufferedInputStream(
-                                            BoundedChannelInputStream(channel, loc.dataOffset, loc.compressedSize),
-                                            2 * 1024 * 1024
-                                        ),
-                                        inflater
-                                    ).use { inf ->
-                                        FileOutputStream(tempPayload).use { fos ->
-                                            val buf = ByteArray(2 * 1024 * 1024)
-                                            var r: Int
-                                            while (inf.read(buf).also { r = it } > 0) {
-                                                if (isCancelled()) throw CancellationException("Extraction cancelled")
-                                                fos.write(buf, 0, r)
-                                            }
-                                        }
-                                    }
-                                } finally {
-                                    inflater.end()
-                                }
-                                PayloadDumper.extractPayload(
-                                    payloadFile = tempPayload,
-                                    outputDir = outputDir,
-                                    targetPartitions = payloadSelections,
-                                    isCancelled = isCancelled,
-                                    lowRamDevice = lowRamDevice,
-                                    onSnapshot = ::forwardPayloadSnapshot
-                                )
-                            } finally {
-                                try { tempPayload.delete() } catch (_: Exception) {}
-                                try { tempRootDir.deleteRecursively() } catch (_: Exception) {}
+                            PayloadDumper.extractPayload(
+                                payloadFile = tempPayload,
+                                outputDir = outputDir,
+                                targetPartitions = payloadSelections,
+                                isCancelled = isCancelled,
+                                lowRamDevice = lowRamDevice,
+                                onSnapshot = ::forwardPayloadSnapshot
+                            )
+                        } finally {
+                            try { tempPayload.delete() } catch (_: Exception) {}
+                            try { tempRootDir.deleteRecursively() } catch (_: Exception) {}
+                        }
+                    }
+                }
+                else -> throw IllegalStateException("Unsupported ZIP compression method ${loc.compressionMethod}")
+            }
+            outFiles.addAll(dumped)
+            filesDoneCount += dumped.size
+            cumulativeBytesDone += payloadWeightTotal
+        }
+
+        // 2. Extract selected direct .img/.bin entries
+        val usedNames = outFiles.mapTo(mutableSetOf()) { it.name.lowercase(Locale.US) }
+        val recordByPath = records.associateBy { it.name }
+        val buf = ByteArray(2 * 1024 * 1024)
+        var lastUiMs = 0L
+
+        for (sel in directSelections) {
+            if (isCancelled()) throw CancellationException("Extraction cancelled")
+            val cd = sel.zipEntryPath?.let { recordByPath[it] }
+                ?: records.firstOrNull {
+                    it.name.replace('\\', '/').substringAfterLast('/')
+                        .equals(sel.outputFileName, ignoreCase = true)
+                }
+                ?: throw IllegalStateException("'${sel.outputFileName}' was not found in the archive")
+            val loc = resolveZipEntryLocation(channel, cd)
+                ?: throw IllegalStateException("The ZIP entry of '${sel.outputFileName}' cannot be read (damaged local header)")
+            if (loc.encrypted) {
+                throw IllegalStateException("'${sel.outputFileName}' is encrypted inside the ZIP and cannot be extracted")
+            }
+
+            var targetName = sel.outputFileName
+            if (targetName.lowercase(Locale.US) in usedNames) {
+                val base = targetName.substringBeforeLast('.')
+                val ext = targetName.substringAfterLast('.', "img")
+                var suffix = 2
+                while ("${base}_$suffix.$ext".lowercase(Locale.US) in usedNames) suffix++
+                targetName = "${base}_$suffix.$ext"
+            }
+            usedNames.add(targetName.lowercase(Locale.US))
+
+            val outFile = File(outputDir, targetName)
+            // Written under a hidden name and renamed only after size and CRC-32 match, so a kill mid-copy never leaves
+            // a truncated image under its real name and a failed re-extract keeps the earlier good file (audit C1/C2).
+            val partFile = File(outputDir, ".$targetName.part")
+            var writtenEntryBytes = 0L
+            val entryExpected = maxOf(0L, loc.uncompressedSize)
+            var completedEntry = false
+
+            fun emitDirectProgress(force: Boolean) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastUiMs < 75L) return
+                lastUiMs = now
+                val totalNow = cumulativeBytesDone + writtenEntryBytes
+                val elapsedSec = maxOf(0.1, (now - startMs) / 1000.0)
+                val speedMb = (totalNow / (1024.0 * 1024.0)) / elapsedSec
+                val rawPct = if (filesDoneCount >= totalSelectedCount) 100 else ((totalNow * 100L) / totalExpectedBytes).toInt().coerceIn(0, 99)
+                highestPct = maxOf(highestPct, rawPct)
+                val workerPct = if (entryExpected > 0L) ((writtenEntryBytes * 100L) / entryExpected).toInt().coerceIn(0, 99) else 50
+                onProgress(
+                    ZipExtractionProgress(
+                        isExtracting = true,
+                        currentFile = targetName,
+                        filesExtracted = filesDoneCount,
+                        totalFiles = totalSelectedCount,
+                        totalBytesExtracted = totalNow,
+                        totalPayloadBytes = totalExpectedBytes,
+                        speedMbPerSec = speedMb,
+                        percent = highestPct,
+                        statusMessage = "Extracting $targetName...",
+                        activeWorkers = if (force && filesDoneCount >= totalSelectedCount) emptyList() else listOf(
+                            ActiveExtractionWorker(
+                                partitionName = targetName.substringBeforeLast('.'),
+                                fileSizeBytes = entryExpected,
+                                bytesWritten = writtenEntryBytes,
+                                percent = workerPct
+                            )
+                        )
+                    )
+                )
+            }
+
+            onLog("Extracting $targetName...")
+            emitDirectProgress(force = true)
+
+            try {
+                val entryInput: InputStream = when (loc.compressionMethod) {
+                    0 -> BoundedChannelInputStream(channel, loc.dataOffset, loc.uncompressedSize)
+                    8 -> {
+                        val inf = Inflater(true)
+                        object : InflaterInputStream(
+                            BufferedInputStream(
+                                BoundedChannelInputStream(channel, loc.dataOffset, loc.compressedSize),
+                                256 * 1024
+                            ),
+                            inf,
+                            256 * 1024
+                        ) {
+                            override fun close() {
+                                try { super.close() } finally { inf.end() }
                             }
                         }
                     }
                     else -> throw IllegalStateException("Unsupported ZIP compression method ${loc.compressionMethod}")
                 }
-                outFiles.addAll(dumped)
-                filesDoneCount += dumped.size
-                cumulativeBytesDone += payloadWeightTotal
-            }
-
-            // 2. Extract selected direct .img/.bin entries
-            val usedNames = outFiles.mapTo(mutableSetOf()) { it.name.lowercase(Locale.US) }
-            val recordByPath = records.associateBy { it.name }
-            val buf = ByteArray(2 * 1024 * 1024)
-            var lastUiMs = 0L
-
-            for (sel in directSelections) {
-                if (isCancelled()) throw CancellationException("Extraction cancelled")
-                val cd = sel.zipEntryPath?.let { recordByPath[it] }
-                    ?: records.firstOrNull {
-                        it.name.replace('\\', '/').substringAfterLast('/')
-                            .equals(sel.outputFileName, ignoreCase = true)
+                val crc = java.util.zip.CRC32()
+                entryInput.use { inStream ->
+                    FileOutputStream(partFile).use { fos ->
+                        var r: Int
+                        while (inStream.read(buf).also { r = it } > 0) {
+                            if (isCancelled()) throw CancellationException("Extraction cancelled")
+                            fos.write(buf, 0, r)
+                            crc.update(buf, 0, r)
+                            writtenEntryBytes += r
+                            emitDirectProgress(force = false)
+                        }
+                        fos.fd.sync()
                     }
-                    ?: throw IllegalStateException("'${sel.outputFileName}' was not found in the archive")
-                val loc = resolveZipEntryLocation(channel, cd)
-                    ?: throw IllegalStateException("The ZIP entry of '${sel.outputFileName}' cannot be read (damaged local header)")
-                if (loc.encrypted) {
-                    throw IllegalStateException("'${sel.outputFileName}' is encrypted inside the ZIP and cannot be extracted")
                 }
-
-                var targetName = sel.outputFileName
-                if (targetName.lowercase(Locale.US) in usedNames) {
-                    val base = targetName.substringBeforeLast('.')
-                    val ext = targetName.substringAfterLast('.', "img")
-                    var suffix = 2
-                    while ("${base}_$suffix.$ext".lowercase(Locale.US) in usedNames) suffix++
-                    targetName = "${base}_$suffix.$ext"
+                check(writtenEntryBytes == loc.uncompressedSize) {
+                    "$targetName is damaged: read $writtenEntryBytes of ${loc.uncompressedSize} bytes"
                 }
-                usedNames.add(targetName.lowercase(Locale.US))
-
-                val outFile = File(outputDir, targetName)
-                // Written under a hidden name and renamed only after size and CRC-32 match, so a kill mid-copy never leaves
-                // a truncated image under its real name and a failed re-extract keeps the earlier good file (audit C1/C2).
-                val partFile = File(outputDir, ".$targetName.part")
-                var writtenEntryBytes = 0L
-                val entryExpected = maxOf(0L, loc.uncompressedSize)
-                var completedEntry = false
-
-                fun emitDirectProgress(force: Boolean) {
-                    val now = System.currentTimeMillis()
-                    if (!force && now - lastUiMs < 75L) return
-                    lastUiMs = now
-                    val totalNow = cumulativeBytesDone + writtenEntryBytes
-                    val elapsedSec = maxOf(0.1, (now - startMs) / 1000.0)
-                    val speedMb = (totalNow / (1024.0 * 1024.0)) / elapsedSec
-                    val rawPct = if (filesDoneCount >= totalSelectedCount) 100 else ((totalNow * 100L) / totalExpectedBytes).toInt().coerceIn(0, 99)
-                    highestPct = maxOf(highestPct, rawPct)
-                    val workerPct = if (entryExpected > 0L) ((writtenEntryBytes * 100L) / entryExpected).toInt().coerceIn(0, 99) else 50
-                    onProgress(
-                        ZipExtractionProgress(
-                            isExtracting = true,
-                            currentFile = targetName,
-                            filesExtracted = filesDoneCount,
-                            totalFiles = totalSelectedCount,
-                            totalBytesExtracted = totalNow,
-                            totalPayloadBytes = totalExpectedBytes,
-                            speedMbPerSec = speedMb,
-                            percent = highestPct,
-                            statusMessage = "Extracting $targetName...",
-                            activeWorkers = if (force && filesDoneCount >= totalSelectedCount) emptyList() else listOf(
-                                ActiveExtractionWorker(
-                                    partitionName = targetName.substringBeforeLast('.'),
-                                    fileSizeBytes = entryExpected,
-                                    bytesWritten = writtenEntryBytes,
-                                    percent = workerPct
-                                )
-                            )
-                        )
-                    )
-                }
-
-                onLog("Extracting $targetName...")
+                check(crc.value == loc.crc32) { "$targetName failed its CRC-32 check; the archive is damaged" }
+                if (outFile.exists()) outFile.delete()
+                check(partFile.renameTo(outFile)) { "Cannot save $targetName" }
+                completedEntry = true
+                cumulativeBytesDone += writtenEntryBytes
+                filesDoneCount++
+                outFiles.add(outFile)
                 emitDirectProgress(force = true)
-
-                try {
-                    val entryInput: InputStream = when (loc.compressionMethod) {
-                        0 -> BoundedChannelInputStream(channel, loc.dataOffset, loc.uncompressedSize)
-                        8 -> {
-                            val inf = Inflater(true)
-                            object : InflaterInputStream(
-                                BufferedInputStream(
-                                    BoundedChannelInputStream(channel, loc.dataOffset, loc.compressedSize),
-                                    256 * 1024
-                                ),
-                                inf,
-                                256 * 1024
-                            ) {
-                                override fun close() {
-                                    try { super.close() } finally { inf.end() }
-                                }
-                            }
-                        }
-                        else -> throw IllegalStateException("Unsupported ZIP compression method ${loc.compressionMethod}")
-                    }
-                    val crc = java.util.zip.CRC32()
-                    entryInput.use { inStream ->
-                        FileOutputStream(partFile).use { fos ->
-                            var r: Int
-                            while (inStream.read(buf).also { r = it } > 0) {
-                                if (isCancelled()) throw CancellationException("Extraction cancelled")
-                                fos.write(buf, 0, r)
-                                crc.update(buf, 0, r)
-                                writtenEntryBytes += r
-                                emitDirectProgress(force = false)
-                            }
-                            fos.fd.sync()
-                        }
-                    }
-                    check(writtenEntryBytes == loc.uncompressedSize) {
-                        "$targetName is damaged: read $writtenEntryBytes of ${loc.uncompressedSize} bytes"
-                    }
-                    check(crc.value == loc.crc32) { "$targetName failed its CRC-32 check; the archive is damaged" }
-                    if (outFile.exists()) outFile.delete()
-                    check(partFile.renameTo(outFile)) { "Cannot save $targetName" }
-                    completedEntry = true
-                    cumulativeBytesDone += writtenEntryBytes
-                    filesDoneCount++
-                    outFiles.add(outFile)
-                    emitDirectProgress(force = true)
-                } finally {
-                    if (!completedEntry) {
-                        try { partFile.delete() } catch (_: Exception) {}
-                    }
+            } finally {
+                if (!completedEntry) {
+                    try { partFile.delete() } catch (_: Exception) {}
                 }
             }
-            return outFiles
-        } catch (ce: CancellationException) {
-            outFiles.forEach { f -> try { f.delete() } catch (_: Exception) {} }
-            throw ce
         }
+        // A cancel leaves finished images alone: they are verified, and may have replaced earlier good files (G-28).
+        return outFiles
     }
 
     /** Hidden `.name.part` files are copies a killed run never finished (audit C2/C7). */
@@ -2052,21 +2065,21 @@ object RomZipExtractor {
                                     if (directSelections.isEmpty()) break
                                 } else if (cleanName.lowercase(Locale.US) in wantedDirectNames) {
                                     val outFile = File(extractionDir, cleanName)
-                                    var ok = false
+                                    // Renamed only once complete (the stream checks the CRC), so a failure keeps an earlier file.
+                                    val partFile = File(extractionDir, ".$cleanName.part")
                                     try {
-                                        FileOutputStream(outFile).use { fos ->
+                                        FileOutputStream(partFile).use { fos ->
                                             var r: Int
                                             while (zipIn.read(buf).also { r = it } > 0) {
                                                 if (isCancelled()) throw CancellationException("Extraction cancelled")
                                                 fos.write(buf, 0, r)
                                             }
                                         }
-                                        ok = true
+                                        if (outFile.exists()) outFile.delete()
+                                        check(partFile.renameTo(outFile)) { "Cannot save $cleanName" }
                                         localResults.add(outFile)
                                     } finally {
-                                        if (!ok) {
-                                            try { outFile.delete() } catch (_: Exception) {}
-                                        }
+                                        partFile.delete()
                                     }
                                     if (localResults.size >= selectedEntries.size) break
                                 }
@@ -2299,9 +2312,22 @@ object RomZipExtractor {
 
     const val TEMPORARY_DESTINATION_LABEL = "App temporary storage"
 
-    private val UNSLOTTED_STEMS = setOf(
-        "userdata", "metadata", "cache", "misc", "frp", "persist", "devinfo", "efs", "modemst1", "modemst2", "fsg", "fsc"
+    internal val UNSLOTTED_STEMS = setOf(
+        "userdata", "metadata", "cache", "misc", "frp", "persist", "devinfo", "efs", "modemst1", "modemst2", "fsg", "fsc",
+        "cust", "logfs", "splash", "super", "super_empty"
     )
+
+    private val USER_DATA_STEMS = setOf("userdata", "metadata", "cache")
+
+    /**
+     * Why a generated plan leaves an image out, or null when it is flashed. A file the user attached is never left out.
+     */
+    internal fun generationSkipReason(stem: String, isOverride: Boolean, wipeData: Boolean): String? = when {
+        isOverride -> null
+        !wipeData && stem in USER_DATA_STEMS -> "flashing it erases user data and Keep Data is on"
+        stem.startsWith("gpt_") -> "partition table files are only flashed by a ROM script"
+        else -> null
+    }
 
     /**
      * Removes this app's older entries called [name] and gives [newItem] that exact name. Returns the name the file
@@ -2380,7 +2406,9 @@ object RomZipExtractor {
         wipeSuper: Boolean = false,
         wipeData: Boolean = false,
         rebootAfterFlash: Boolean = false,
-        rebootTarget: String = "system"
+        rebootTarget: String = "system",
+        /** The user picked the slot. Otherwise it is only switched when super is written (G-05). */
+        switchSlot: Boolean = true
     ): List<FlashTask> {
         val tasks = mutableListOf<FlashTask>()
         var id = 1
@@ -2499,7 +2527,10 @@ object RomZipExtractor {
         }
 
         // Any remaining loose firmware images not covered in coreOrder, vbmetaOrder, or logicalOrder
-        for (base in images.map { it.stem }.distinct()) {
+        val looseStems = images
+            .filter { generationSkipReason(it.stem, it.stemOverride != null, wipeData) == null }
+            .map { it.stem }.distinct()
+        for (base in looseStems) {
             if (base.isNotBlank() &&
                 base !in logicalOrder &&
                 base != "super" &&
@@ -2532,7 +2563,8 @@ object RomZipExtractor {
         val superEmpty = images.firstOrNull { it.name.equals("super_empty.img", ignoreCase = true) || it.stem == "super_empty" }
         val hasLogical = images.any { f -> f.stem in logicalOrder }
 
-        if (hasLogical || superImg != null || superEmpty != null) {
+        // super_empty without any logical image would wipe super and leave it empty (G-26).
+        if (hasLogical || superImg != null) {
             tasks.add(
                 FlashTask(
                     id = id++,
@@ -2595,7 +2627,10 @@ object RomZipExtractor {
         }
 
         // 5. Finalize: Set active slot, optional data wipe, and optional post-flash reboot
-        tasks.add(
+        val writesSuper = tasks.any {
+            it.type == TaskType.FLASH && (it.partition == "super" || FlashScriptParser.isKnownLogicalName(it.partition))
+        }
+        if (switchSlot || writesSuper) tasks.add(
             FlashTask(
                 id = id++,
                 type = TaskType.SET_ACTIVE,
@@ -2658,7 +2693,8 @@ object RomZipExtractor {
         wipeSuper: Boolean = false,
         wipeData: Boolean = false,
         rebootAfterFlash: Boolean = false,
-        rebootTarget: String = "system"
+        rebootTarget: String = "system",
+        switchSlot: Boolean = true
     ): List<FlashTask> {
         return generateSequenceFromImages(
             images = files.map { PartitionImageSource(it.name, it.toUri(), it.length()) },
@@ -2666,7 +2702,8 @@ object RomZipExtractor {
             wipeSuper = wipeSuper,
             wipeData = wipeData,
             rebootAfterFlash = rebootAfterFlash,
-            rebootTarget = rebootTarget
+            rebootTarget = rebootTarget,
+            switchSlot = switchSlot
         )
     }
 }

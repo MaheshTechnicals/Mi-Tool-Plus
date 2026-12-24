@@ -3,9 +3,11 @@ package com.maheshtechnicals.mitoolplus.core
 import com.maheshtechnicals.mitoolplus.data.model.FlashableRecoveryRom
 import com.maheshtechnicals.mitoolplus.data.model.MiAssistantDeviceInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.InputStream
 import java.math.BigInteger
 import java.net.HttpURLConnection
@@ -199,6 +201,48 @@ class MiAssistantClient {
     }
 
     companion object {
+        /** Sideload phase shown from the Cancel tap until the USB transfer has stopped. */
+        const val CANCELLING_LABEL = "Cancelling"
+        private const val COPY_SPACE_MARGIN = 64L * 1024 * 1024
+
+        /** miotaV3 and the erase warning need a real identity; a blank codename or version means the read failed. */
+        fun requireUsableInfo(info: MiAssistantDeviceInfo): MiAssistantDeviceInfo {
+            require(info.device.isNotBlank() && info.version.isNotBlank()) {
+                "Mi-Recovery did not report the device and its version. Reconnect in Mi-Assistant mode and try again."
+            }
+            return info
+        }
+
+        /**
+         * Buffers a ROM that cannot be read with random access (a pipe from a document provider) into [target].
+         * [expectedBytes] <= 0 means the provider did not say how large it is.
+         */
+        suspend fun copyToFile(open: () -> InputStream, target: File, expectedBytes: Long): Unit =
+            withContext(Dispatchers.IO) {
+                target.delete()
+                val free = target.absoluteFile.parentFile?.usableSpace ?: 0L
+                if (expectedBytes > 0L && free in 1L until expectedBytes + COPY_SPACE_MARGIN) {
+                    error(
+                        "Not enough free space to buffer the package: " +
+                            "${expectedBytes / (1024 * 1024)} MB needed, ${free / (1024 * 1024)} MB free"
+                    )
+                }
+                var copied = 0L
+                open().use { input ->
+                    target.outputStream().use { out ->
+                        val buffer = ByteArray(1024 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            copied += n
+                        }
+                    }
+                }
+                if (copied < expectedBytes) error("The ROM could not be read completely ($copied of $expectedBytes bytes)")
+            }
+
         const val MIOTA_V3_URL = "http://update.miui.com/updates/miotaV3.php"
         private const val MI_TUNES_UA = "MiTunes_UserAgent_v3.0"
         private val AES_KEY = "miuiotavalided11".toByteArray(StandardCharsets.US_ASCII)

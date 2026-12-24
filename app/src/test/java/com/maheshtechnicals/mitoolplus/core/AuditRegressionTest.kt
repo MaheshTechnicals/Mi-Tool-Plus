@@ -138,7 +138,9 @@ class FlashPreflightTest {
     @Test fun f06_relockNeedsKnownRollbackPair() {
         assertTrue(check(da = "", lock = true)!!.contains("Relock"))
         assertTrue(check(ra = "", lock = true)!!.contains("Relock"))
-        assertNull(check(da = "", lock = false))
+        // A ROM that declares ARB needs the phone's (audit E05); one that declares none does not.
+        assertTrue(check(da = "", lock = false)!!.contains("anti-rollback"))
+        assertNull(check(ra = "", da = "", lock = false))
     }
 }
 

@@ -148,242 +148,227 @@ fun ExtractorScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Header, inputs and results scroll together, so nothing is squeezed out on short screens and in landscape.
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 4.dp)
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-            }
-            SectionHeader(
-                title = "Remote Firmware Extractor",
-                subtitle = "ZIP64 & payload.bin partition extractor via HTTP Range"
-            )
-        }
-
-        StatusBanner(
-            message = state.errorMessage ?: state.statusMessage,
-            isError = state.errorMessage != null
-        )
-
-        // Verified Extraction Summary Pill
-        if (state.lastExtractedSummary != null && !state.isExtracting) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = StatusSuccess.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, StatusSuccess.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            item(key = "header") {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Rounded.Verified, contentDescription = null, tint = StatusSuccess, modifier = Modifier.size(20.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = state.lastExtractedSummary,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = StatusSuccess
-                        )
-                        Text(
-                            text = "Ready to patch in Magisk / KernelSU or flash via Mi Flash",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        // URL Input + Paste/Clear + Inspect / Cancel
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = state.romUrl,
-                    onValueChange = onUrlChange,
-                    label = { Text("Remote Firmware ZIP or payload.bin URL") },
-                    placeholder = { Text("https://bigota.d.miui.com/.../rom.zip") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(
-                        onGo = {
-                            keyboardController?.hide()
-                            onInspect()
-                        }
-                    ),
-                    trailingIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                    if (clip.isNotBlank()) {
-                                        onUrlChange(clip)
-                                    } else {
-                                        onShowMessage("Clipboard is empty")
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste URL", tint = MiCyan)
-                            }
-                            if (state.romUrl.isNotEmpty()) {
-                                IconButton(onClick = { onUrlChange("") }) {
-                                    Icon(Icons.Rounded.Clear, contentDescription = "Clear URL")
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            keyboardController?.hide()
-                            onInspect()
-                        },
-                        enabled = !state.isInspecting && !state.isExtracting,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
-                    ) {
-                        if (state.isInspecting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (state.isInspecting) "Inspecting..." else "Inspect Remote ROM", maxLines = 1)
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
-
-                    if (state.isInspecting || state.isExtracting) {
-                        OutlinedButton(
-                            onClick = onCancel,
-                            modifier = Modifier.height(44.dp),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel", modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Cancel")
-                        }
-                    }
+                    SectionHeader(
+                        title = "Remote Firmware Extractor",
+                        subtitle = "ZIP64 & payload.bin partition extractor via HTTP Range"
+                    )
                 }
             }
-        }
-
-        // Extraction Progress Indicator
-        if (state.isExtracting) {
-            val pct = (state.extractProgress * 100f).roundToInt().coerceIn(0, 100)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Streaming chunks over HTTP Range...", style = MaterialTheme.typography.labelMedium, color = MiCyan)
-                    Text("$pct%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                }
-                LinearProgressIndicator(
-                    progress = { state.extractProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(50))
+            item(key = "status") {
+                StatusBanner(
+                    message = state.errorMessage ?: state.statusMessage,
+                    isError = state.errorMessage != null
                 )
             }
-        }
-
-        if (state.archiveInfo != null) {
-            ArchiveTelemetryStrip(info = state.archiveInfo)
-        }
-
-        if (hasAnyResults) {
-            // Switch between OTA payload.bin partitions and raw ZIP entries when both exist
-            if (state.partitions.isNotEmpty() && state.entries.isNotEmpty()) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = state.activeTab == ExtractorSourceTab.PAYLOAD_PARTITIONS,
-                        onClick = { onTabSelect(ExtractorSourceTab.PAYLOAD_PARTITIONS) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        icon = { Icon(Icons.Rounded.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) }
+            if (state.lastExtractedSummary != null && !state.isExtracting) {
+                item(key = "summary") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StatusSuccess.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, StatusSuccess.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("OTA Partitions (${state.partitions.size})", maxLines = 1)
-                    }
-                    SegmentedButton(
-                        selected = state.activeTab == ExtractorSourceTab.ZIP_ENTRIES,
-                        onClick = { onTabSelect(ExtractorSourceTab.ZIP_ENTRIES) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        icon = { Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    ) {
-                        Text("ZIP Files (${state.entries.size})", maxLines = 1)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Verified, contentDescription = null, tint = StatusSuccess, modifier = Modifier.size(20.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.lastExtractedSummary,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = StatusSuccess
+                                )
+                                Text(
+                                    text = "Ready to patch in Magisk / KernelSU or flash via Mi Flash",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
+            item(key = "input") {
+                // URL Input + Paste/Clear + Inspect / Cancel
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = state.romUrl,
+                            onValueChange = onUrlChange,
+                            label = { Text("Remote Firmware ZIP or payload.bin URL") },
+                            placeholder = { Text("https://bigota.d.miui.com/.../rom.zip") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(
+                                onGo = {
+                                    keyboardController?.hide()
+                                    onInspect()
+                                }
+                            ),
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                            if (clip.isNotBlank()) {
+                                                onUrlChange(clip)
+                                            } else {
+                                                onShowMessage("Clipboard is empty")
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste URL", tint = MiCyan)
+                                    }
+                                    if (state.romUrl.isNotEmpty()) {
+                                        IconButton(onClick = { onUrlChange("") }) {
+                                            Icon(Icons.Rounded.Clear, contentDescription = "Clear URL")
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
 
-            // Search bar + Quick Filter chips
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = onSearchChange,
-                leadingIcon = { Icon(Icons.Rounded.FilterList, contentDescription = null) },
-                placeholder = {
-                    Text(
-                        if (state.activeTab == ExtractorSourceTab.PAYLOAD_PARTITIONS) {
-                            "Filter (boot, init_boot, vbmeta)"
-                        } else {
-                            "Filter (boot.img, payload.bin)"
-                        }
-                    )
-                },
-                singleLine = true,
-                trailingIcon = {
-                    if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Clear, contentDescription = "Clear filter")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    keyboardController?.hide()
+                                    onInspect()
+                                },
+                                enabled = !state.isInspecting && !state.isExtracting,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                            ) {
+                                if (state.isInspecting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (state.isInspecting) "Inspecting..." else "Inspect Remote ROM", maxLines = 1)
+                            }
+
+                            if (state.isInspecting || state.isExtracting) {
+                                OutlinedButton(
+                                    onClick = onCancel,
+                                    modifier = Modifier.height(44.dp),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Cancel")
+                                }
+                            }
                         }
                     }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ExtractorFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = state.quickFilter == filter,
-                        onClick = { onFilterChange(filter) },
-                        label = { Text(filter.label) }
-                    )
                 }
             }
+            if (state.archiveInfo != null) {
+                item(key = "telemetry") { ArchiveTelemetryStrip(info = state.archiveInfo) }
+            }
+            if (hasAnyResults) {
+                item(key = "controls") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Switch between OTA payload.bin partitions and raw ZIP entries when both exist
+                        if (state.partitions.isNotEmpty() && state.entries.isNotEmpty()) {
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                SegmentedButton(
+                                    selected = state.activeTab == ExtractorSourceTab.PAYLOAD_PARTITIONS,
+                                    onClick = { onTabSelect(ExtractorSourceTab.PAYLOAD_PARTITIONS) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                    icon = { Icon(Icons.Rounded.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                ) {
+                                    Text("OTA Partitions (${state.partitions.size})", maxLines = 1)
+                                }
+                                SegmentedButton(
+                                    selected = state.activeTab == ExtractorSourceTab.ZIP_ENTRIES,
+                                    onClick = { onTabSelect(ExtractorSourceTab.ZIP_ENTRIES) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                    icon = { Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                ) {
+                                    Text("ZIP Files (${state.entries.size})", maxLines = 1)
+                                }
+                            }
+                        }
 
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 4.dp)
-            ) {
+                        // Search bar + Quick Filter chips
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = onSearchChange,
+                            leadingIcon = { Icon(Icons.Rounded.FilterList, contentDescription = null) },
+                            placeholder = {
+                                Text(
+                                    if (state.activeTab == ExtractorSourceTab.PAYLOAD_PARTITIONS) {
+                                        "Filter (boot, init_boot, vbmeta)"
+                                    } else {
+                                        "Filter (boot.img, payload.bin)"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            trailingIcon = {
+                                if (state.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchChange("") }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear filter")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ExtractorFilter.entries.forEach { filter ->
+                                FilterChip(
+                                    selected = state.quickFilter == filter,
+                                    onClick = { onFilterChange(filter) },
+                                    label = { Text(filter.label) }
+                                )
+                            }
+                        }
+                    }
+                }
                 if (state.activeTab == ExtractorSourceTab.PAYLOAD_PARTITIONS) {
                     items(filteredPartitions, key = { "part_${it.partitionName}" }) { partition ->
                         PayloadPartitionCard(
@@ -407,8 +392,55 @@ fun ExtractorScreen(
                         )
                     }
                 }
+            } else {
+                item(key = "guide") {
+                    // Guide Card when no archive is loaded yet
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Supported Remote Formats", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "• HyperOS & MIUI Recovery .zip (ZIP32 & ZIP64 >4 GB)\n" +
+                                    "• Auto-parses OTA payload.bin (REPLACE, ZSTD, XZ, BZIP2, ZERO)\n" +
+                                    "• Direct payload.bin URLs & zipped Fastboot ROM archives\n" +
+                                    "• Downloads only the selected image bytes and verifies them (SHA-256 / CRC-32)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
+        }
 
+        if (state.isExtracting) {
+            val pct = (state.extractProgress * 100f).roundToInt().coerceIn(0, 100)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Streaming chunks over HTTP Range...", style = MaterialTheme.typography.labelMedium, color = MiCyan)
+                    Text("$pct%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+                LinearProgressIndicator(
+                    progress = { state.extractProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(50))
+                )
+            }
+        }
+
+        if (hasAnyResults) {
             val extractLabel = when {
                 selectedPartition != null -> "Extract ${selectedPartition.partitionName}.img (${FormatUtils.formatBytes(selectedPartition.sizeBytes)})"
                 selectedEntry != null -> "Extract ${selectedEntry.fileName.substringAfterLast('/')} (${FormatUtils.formatBytes(selectedEntry.uncompressedSize)})"
@@ -442,29 +474,6 @@ fun ExtractorScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(extractLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        } else {
-            // Guide Card when no archive is loaded yet
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Supported Remote Formats", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "• HyperOS & MIUI Recovery .zip (ZIP32 & ZIP64 >4 GB)\n" +
-                            "• Auto-parses OTA payload.bin (REPLACE, ZSTD, XZ, BZIP2, ZERO)\n" +
-                            "• Direct payload.bin URLs & zipped Fastboot ROM archives\n" +
-                            "• Downloads only the selected image bytes with SHA-256 verification",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 }
@@ -495,7 +504,8 @@ private fun ArchiveTelemetryStrip(info: RemoteArchiveInfo) {
                 else "ZIP32",
                 style = MaterialTheme.typography.labelMedium
             )
-            if (info.hasPayloadBin) {
+            // Nothing is known about the payload when its manifest could not be read.
+            if (info.hasPayloadBin && info.partitionCount > 0) {
                 Text(
                     text = if (info.payloadMinorVersion == 0) "Full OTA" else "Delta OTA v${info.payloadMinorVersion}",
                     style = MaterialTheme.typography.labelMedium,

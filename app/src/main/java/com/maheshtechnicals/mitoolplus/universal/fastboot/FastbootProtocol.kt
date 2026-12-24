@@ -29,10 +29,44 @@ class FastbootUsbDevice(
     private val connection: UsbDeviceConnection,
     private val usbInterface: UsbInterface,
     private val inEndpoint: UsbEndpoint,
-    private val outEndpoint: UsbEndpoint
+    private val outEndpoint: UsbEndpoint,
+    /** Called after a lock or unlock command went to the device: any cached lock state is stale then. */
+    private val onLockStateCommand: () -> Unit = {}
 ) : FastbootDevice {
 
     companion object {
+        private val LOCK_STATE_COMMAND = Regex("""^\s*(oem|flashing)\s+(un)?lock(?![a-z])""", RegexOption.IGNORE_CASE)
+
+        /** `oem lock/unlock` and `flashing lock/unlock[_critical]` may change the bootloader lock state. */
+        internal fun changesLockState(command: String): Boolean = LOCK_STATE_COMMAND.containsMatchIn(command)
+
+        /**
+         * Skips [count] bytes from the stream's current position. A file-backed stream may be a window into a larger file
+         * (`AssetFileDescriptor`), so it is moved relative to where it is, never to an absolute offset; a pipe cannot seek
+         * and is read through instead. @return false when the stream ended first.
+         */
+        internal fun skipExactly(stream: InputStream, count: Long): Boolean {
+            if (count <= 0L) return true
+            if (stream is FileInputStream &&
+                runCatching { stream.channel.let { it.position(it.position() + count) } }.isSuccess
+            ) {
+                return true
+            }
+            var skipped = 0L
+            val discard = ByteArray(128 * 1024)
+            while (skipped < count) {
+                val jumped = runCatching { stream.skip(count - skipped) }.getOrDefault(0L)
+                if (jumped > 0L) {
+                    skipped += jumped
+                    continue
+                }
+                val read = stream.read(discard, 0, minOf(discard.size.toLong(), count - skipped).toInt())
+                if (read <= 0) return false
+                skipped += read
+            }
+            return true
+        }
+
         /**
          * Adaptive USB bulk packet fallback schedule (`16 KB -> 4 KB -> endpoint maxPacketSize`),
          * allowing strict/custom-kernel Qualcomm xHCI host controllers to step down cleanly on OTG errors
@@ -90,7 +124,12 @@ class FastbootUsbDevice(
     ): FastbootResponse = withContext(Dispatchers.IO) {
         mutex.withLock {
             val ctx = currentCoroutineContext()
-            wire.sendCommandLocked(command, timeoutMs, { !ctx.isActive }, infoCallback)
+            try {
+                wire.sendCommandLocked(command, timeoutMs, { !ctx.isActive }, infoCallback)
+            } finally {
+                // Also after a failure or cancellation: the device may have acted on it anyway.
+                if (changesLockState(command)) onLockStateCommand()
+            }
         }
     }
 
@@ -135,8 +174,8 @@ class FastbootUsbDevice(
         val maxChunkLimit = SparseChunkHelper.effectiveChunkLimit(queriedLimit)
             ?: return@withContext FastbootResponse(ResponseType.ERROR, "Device reports an unusable max-download-size ($queriedLimit bytes)")
 
-        // Probe if image is already an Android sparse file (0xed26ff3a)
-        val isAlreadySparse = try {
+        // Probe if image is already an Android sparse file (0xed26ff3a). null = the header could not be read.
+        val sparseProbe: Boolean? = try {
             val probeStream = openStream()
             val probeHdr = ByteArray(4)
             // A single read() may legally return fewer than 4 bytes: loop until the signature is complete.
@@ -145,9 +184,11 @@ class FastbootUsbDevice(
                 while (n < 4) { val r = st.read(probeHdr, n, 4 - n); if (r < 0) break; n += r }
                 n
             } ?: 0
-            readBytes >= 4 && SparseChunkHelper.isSparse(probeHdr)
+            if (readBytes >= 4) SparseChunkHelper.isSparse(probeHdr) else null
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
-            false
+            null
         }
 
         // If file fits within hardware download limit, flash directly!
@@ -161,9 +202,13 @@ class FastbootUsbDevice(
         }
 
         // File genuinely exceeds max download size!
+        // An unreadable header must not default to "raw": slicing a sparse container as raw data corrupts the partition.
+        if (sparseProbe == null) {
+            return@withContext FastbootResponse(ResponseType.ERROR, "Cannot read the image header of $partition - nothing was flashed")
+        }
         // If image is already an Android sparse file, use chunk-aware sparse resparsing
         // rather than raw slicing to prevent corrupting the sparse container.
-        if (isAlreadySparse) {
+        if (sparseProbe) {
             val sparsePlan = SparseChunkHelper.buildSparseResparsePlan(openStream, maxChunkLimit)
             if (sparsePlan != null && sparsePlan.isNotEmpty()) {
                 return@withContext flashSparsePlan(partition, sparsePlan, totalBytes, openStream, progressCallback, infoCallback)
@@ -195,26 +240,8 @@ class FastbootUsbDevice(
             // Open stream and seek/skip BEFORE locking & sending download command
             val inStream = openStream() ?: return@withContext FastbootResponse(ResponseType.ERROR, "Cannot open stream at chunk ${sliceIndex + 1}")
             val dlAckResp: FastbootResponse = try {
-                if (sliceOffset > 0L) {
-                    if (inStream is FileInputStream) {
-                        inStream.channel.position(sliceOffset)
-                    } else {
-                        var skipped = 0L
-                        while (skipped < sliceOffset) {
-                            val n = inStream.skip(sliceOffset - skipped)
-                            if (n <= 0) break
-                            skipped += n
-                        }
-                        if (skipped < sliceOffset) {
-                            val discard = ByteArray(128 * 1024)
-                            while (skipped < sliceOffset) {
-                                val toRead = minOf(discard.size.toLong(), sliceOffset - skipped).toInt()
-                                val r = inStream.read(discard, 0, toRead)
-                                if (r <= 0) break
-                                skipped += r
-                            }
-                        }
-                    }
+                if (!skipExactly(inStream, sliceOffset)) {
+                    throw IOException("The image ended before offset $sliceOffset")
                 }
 
                 val bufferedStream = if (inStream is BufferedInputStream) inStream else BufferedInputStream(inStream, FastbootConstants.STREAM_BUFFER_SIZE)
@@ -569,6 +596,8 @@ class FastbootUsbDevice(
         suspend fun queryVar(name: String): String? {
             val resp = try {
                 sendCommand("${FastbootConstants.CMD_GETVAR}$name", FastbootConstants.FAST_QUERY_TIMEOUT_MS)
+            } catch (ce: CancellationException) {
+                throw ce   // a cancelled probe must stop here, not go on to publish the device
             } catch (_: Exception) {
                 return null
             }
@@ -628,10 +657,12 @@ class FastbootUsbDevice(
         // Reads and writes are sliced (<= 0.5 s / one chunk), so the owner of the lock leaves quickly once `connected`
         // is false. Release the native handle only after it has, never underneath a running bulkTransfer (audit A6).
         Thread({
+            var owned = wire.mutex.tryLock()
             var waited = 0
-            while (!wire.mutex.tryLock() && waited < 3000) {
+            while (!owned && waited < 3000) {
                 try { Thread.sleep(25) } catch (_: InterruptedException) { break }
                 waited += 25
+                owned = wire.mutex.tryLock()
             }
             try {
                 connection.releaseInterface(usbInterface)
@@ -639,7 +670,8 @@ class FastbootUsbDevice(
             } catch (_: Exception) {
             } finally {
                 closed = true
-                if (wire.mutex.isLocked) try { wire.mutex.unlock() } catch (_: IllegalStateException) {}
+                // Only a lock this thread got: unlocking the running owner's lock would make its withLock throw.
+                if (owned) wire.mutex.unlock()
             }
         }, "fastboot-close").apply { isDaemon = true }.start()
     }

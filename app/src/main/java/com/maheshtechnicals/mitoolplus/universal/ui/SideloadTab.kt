@@ -190,7 +190,10 @@ fun SideloadTab(
                         AdbSideloadState.CANCELLED -> StatusWarning
                         else -> MiCyan
                     }
-                    LinearProgressIndicator(
+                    // Once everything is sent the recovery reports nothing: no percentage to show for the install (C-14).
+                    if (progress.state == AdbSideloadState.INSTALLING_ON_DEVICE) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = statusTint)
+                    } else LinearProgressIndicator(
                         progress = { (progress.percent / 100f).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
                         color = statusTint

@@ -49,14 +49,19 @@ object CommandPolicy {
         tokens.drop(1).firstOrNull { it != "raw" && !it.startsWith("-") }.orEmpty()
 
     private val ADB_DANGER = Regex(
-        """(^|[\s;&|`(])(rm|dd|mkfs(\.\w+)?|mke2fs|make_f2fs|wipe|format|resize2fs|fsck\.\w+|toybox\s+rm|busybox\s+rm|""" +
+        """(^|[\s;&|`("']|/system/x?bin/)(rm|dd|mkfs(\.\w+)?|mke2fs|make_f2fs|wipe|format|resize2fs|fsck\.\w+|toybox\s+rm|busybox\s+rm|""" +
             """setenforce|su|reboot\s+(edl|emergency|download)|recovery\s+--(wipe|factory)[a-z_]*|pm\s+(clear|uninstall|disable)|""" +
             """sm\s+(partition|format)|vdc\s+\w*(format|wipe)|cmd\s+\w+\s+wipe)(\s|$)|>\s*/dev/(block|mmcblk|sd)"""
     )
 
-    /** `adb ...` typed in the terminal: shell commands that delete, overwrite or reset need the same confirmation. */
+    /**
+     * `adb ...` typed in the terminal, or any text typed while an ADB device is connected (the "adb " is optional
+     * there): shell commands that delete, overwrite or reset need the same confirmation.
+     */
     internal fun isDestructiveAdb(raw: String): Boolean {
-        val c = raw.trim().lowercase().removePrefix("adb").trim()
+        var c = raw.trim().lowercase()
+        if (c == "adb" || c.startsWith("adb ") || c.startsWith("adb\t")) c = c.substring(3).trim()
+        if (c.startsWith("reboot:")) c = "reboot " + c.substring("reboot:".length)
         val withoutSerial = if (c.startsWith("-s ")) c.drop(3).substringAfter(' ', "") else c
         val sub = withoutSerial.substringBefore(' ')
         val rest = withoutSerial.substringAfter(' ', "")
@@ -64,14 +69,18 @@ object CommandPolicy {
             "shell", "exec-out" -> ADB_DANGER.containsMatchIn(rest)
             "reboot" -> rest.trim() in setOf("edl", "emergency", "download")
             "root", "remount", "disable-verity", "enable-verity", "uninstall", "unroot" -> true
-            "sideload" -> false
-            else -> false
+            "sideload", "devices" -> false
+            // Anything else runs as a shell command on the phone (`rm -rf x`, `shell:rm x`, `dd ...`).
+            else -> ADB_DANGER.containsMatchIn(withoutSerial.removePrefix("shell:"))
         }
     }
 
-    /** True when the command can erase data, change the partition layout, write a critical partition or (un)lock. */
-    fun isDestructive(raw: String): Boolean {
-        if (raw.trim().startsWith("adb ", ignoreCase = true) || raw.trim().equals("adb", ignoreCase = true)) {
+    /**
+     * True when the command can erase data, change the partition layout, write a critical partition or (un)lock.
+     * [adbMode]: an ADB device is connected, so [raw] is judged as `adb <raw>` even without that prefix.
+     */
+    fun isDestructive(raw: String, adbMode: Boolean = false): Boolean {
+        if (adbMode || raw.trim().startsWith("adb ", ignoreCase = true) || raw.trim().equals("adb", ignoreCase = true)) {
             return isDestructiveAdb(raw)
         }
         val c = normalize(raw)
@@ -87,7 +96,8 @@ object CommandPolicy {
             head == "snapshot-update" -> true
             head == "flashing" && (arg.startsWith("lock") || arg.startsWith("unlock")) -> true
             head == "oem" && (arg.contains("lock") || arg.contains("edl") || arg == "wipe" || arg == "format" || arg == "erase") -> true
-            head == "flash" -> stripSlot(flashTarget(t)) in CRITICAL_PARTITIONS
+            // `partition:0` (GPT, normalised to "partition 0") rewrites the partition table itself.
+            head == "flash" -> flashTarget(t) == "partition" || stripSlot(flashTarget(t)) in CRITICAL_PARTITIONS
             head in setOf("reboot-edl", "reboot-emergency") || (head == "reboot" && arg in setOf("edl", "emergency")) -> true
             else -> false
         }

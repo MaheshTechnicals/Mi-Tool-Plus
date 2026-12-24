@@ -2,12 +2,15 @@ package com.maheshtechnicals.mitoolplus.viewmodel
 
 import android.app.Application
 import android.net.Uri
-import android.os.StatFs
+import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.maheshtechnicals.mitoolplus.core.FlashPreflight
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
+import com.maheshtechnicals.mitoolplus.core.displayLabel
 import com.maheshtechnicals.mitoolplus.core.MiAssistantClient
 import com.maheshtechnicals.mitoolplus.core.MiFlashRomManager
 import com.maheshtechnicals.mitoolplus.core.RecoveryRomInspector
@@ -16,7 +19,12 @@ import com.maheshtechnicals.mitoolplus.core.TgzRomParser
 import com.maheshtechnicals.mitoolplus.core.UnifiedRomInspection
 import com.maheshtechnicals.mitoolplus.core.XiaomiCommunityClient
 import com.maheshtechnicals.mitoolplus.core.XiaomiCookieParser
+import com.maheshtechnicals.mitoolplus.core.XiaomiProfileClient
 import com.maheshtechnicals.mitoolplus.core.XiaomiUnlockClient
+import com.maheshtechnicals.mitoolplus.core.timing.ApplyArmRequest
+import com.maheshtechnicals.mitoolplus.core.timing.ApplyArmSession
+import com.maheshtechnicals.mitoolplus.core.timing.ApplyArmSnapshot
+import com.maheshtechnicals.mitoolplus.core.timing.LiveApplyArmBackend
 import com.maheshtechnicals.mitoolplus.core.timing.BurstEngine
 import com.maheshtechnicals.mitoolplus.core.timing.LatencyProbe
 import com.maheshtechnicals.mitoolplus.core.timing.NtpClock
@@ -25,7 +33,6 @@ import com.maheshtechnicals.mitoolplus.data.model.AccountApplyState
 import com.maheshtechnicals.mitoolplus.data.model.ApplyHistoryRun
 import com.maheshtechnicals.mitoolplus.data.model.ApplyLogEntry
 import com.maheshtechnicals.mitoolplus.data.model.ApplyLogLevel
-import com.maheshtechnicals.mitoolplus.data.model.ApplyOutcome
 import com.maheshtechnicals.mitoolplus.data.model.ApplyRunState
 import com.maheshtechnicals.mitoolplus.data.model.AssistantTaskState
 import com.maheshtechnicals.mitoolplus.data.model.EraseConfirm
@@ -37,11 +44,13 @@ import com.maheshtechnicals.mitoolplus.data.model.ExtractorFilter
 import com.maheshtechnicals.mitoolplus.data.model.ExtractorSourceTab
 import com.maheshtechnicals.mitoolplus.data.model.ExtractorState
 import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
+import com.maheshtechnicals.mitoolplus.data.model.FastbootConnectionTracker
 import com.maheshtechnicals.mitoolplus.data.model.FastbootFlashStep
 import com.maheshtechnicals.mitoolplus.data.model.FlashMode
 import com.maheshtechnicals.mitoolplus.data.model.FlashTaskState
 import com.maheshtechnicals.mitoolplus.data.model.MiAccountSession
 import com.maheshtechnicals.mitoolplus.data.model.MiApplySettings
+import com.maheshtechnicals.mitoolplus.data.model.MiAssistantDeviceInfo
 import com.maheshtechnicals.mitoolplus.data.model.NtpServerOption
 import com.maheshtechnicals.mitoolplus.data.model.RomPackageType
 import com.maheshtechnicals.mitoolplus.data.model.SideloadProtocolMode
@@ -50,6 +59,12 @@ import com.maheshtechnicals.mitoolplus.data.model.UnlockStepState
 import com.maheshtechnicals.mitoolplus.data.repository.ApplyHistoryRepository
 import com.maheshtechnicals.mitoolplus.data.repository.SettingsRepository
 import com.maheshtechnicals.mitoolplus.ui.theme.AppThemeMode
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootConstants
+import com.maheshtechnicals.mitoolplus.universal.fastboot.FastbootDevice
+import com.maheshtechnicals.mitoolplus.universal.fastboot.ResponseType
+import com.maheshtechnicals.mitoolplus.universal.fastboot.SparseChunkHelper
+import com.maheshtechnicals.mitoolplus.universal.script.FlashScriptParser
+import com.maheshtechnicals.mitoolplus.universal.script.partitionSlot
 import com.maheshtechnicals.mitoolplus.universal.service.FlashForegroundService
 import com.maheshtechnicals.mitoolplus.universal.util.UniLogger
 import com.maheshtechnicals.mitoolplus.usb.UsbDeviceManager
@@ -58,29 +73,45 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicLong
+
+private const val ACCOUNT_CHANGED_DURING_UNLOCK =
+    "The Xiaomi account changed while unlocking. Nothing was erased; start again."
+
+private const val SIDELOAD_NOTIFICATION_TITLE = "Mi Assistant Sideload"
 
 class MiToolViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepo = SettingsRepository(application.applicationContext)
-    private val historyRepo = ApplyHistoryRepository(application.applicationContext)
+    private val historyRepo = ApplyHistoryRepository.get(application.applicationContext)
     private val usbManager = UsbDeviceManager(application.applicationContext)
     private val remoteZipExtractor = RemoteZipExtractor()
     private val communityClient = XiaomiCommunityClient()
     private val unlockClient = XiaomiUnlockClient()
+    private val profileClient = XiaomiProfileClient()
     private val assistantClient = MiAssistantClient()
     private val ntpClock = NtpClock()
     private val latencyProbe = LatencyProbe(application.applicationContext, communityClient)
     private val burstEngine = BurstEngine(ntpClock, communityClient)
+    // Process-wide: an armed burst outlives this ViewModel.
+    private val armSession = ApplyArmSession.get(application.applicationContext)
     private val logIdSeq = AtomicLong(1L)
 
     val deviceState: StateFlow<ConnectedDevice> = usbManager.deviceState
@@ -111,20 +142,29 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    private var cachedRomInspection: UnifiedRomInspection? = null
-    private var selectedRomIsTree: Boolean = false
     private var flashJob: Job? = null
     @Volatile
     private var flashPaused: Boolean = false
+    @Volatile
+    private var flashCancelRequested: Boolean = false
+    private var flashStopReason: String? = null
+    private var selectedRom: SelectedRom? = null
+    private var romInspectionJob: Job? = null
     private var sideloadJob: Job? = null
-    private var communityArmJob: Job? = null
+    private var inspectJob: Job? = null
     private var revealTokenJob: Job? = null
     private var extractorJob: Job? = null
 
     private var currentDeviceId: String = ""
 
+    // Bumped by every sign-in and sign-out, so a network result of an earlier account is never stored or used.
+    private var accountGeneration = 0
+    private var loginJob: Job? = null
+    private var sessionRefreshJob: Job? = null
+
     init {
         usbManager.register()
+        cleanUpFlashLeftovers()
         viewModelScope.launch {
             historyRepo.load()
             val saved = settingsRepo.settingsFlow.first()
@@ -137,16 +177,29 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         currentStep = 1,
                         statusMessage = if (saved.account.hasUnlockServiceSession) {
-                            "Persistent session ready for ${saved.account.displayName} (${effRegion.displayName})."
+                            "Persistent session ready (${effRegion.displayName})."
                         } else if (saved.account.hasPassportSession) {
-                            "WebView Passport session active for ${saved.account.displayName} (${effRegion.displayName})."
+                            "WebView Passport session active (${effRegion.displayName})."
                         } else {
-                            "Restored session for ${saved.account.displayName}. Tap Sign In via WebView to link Unlock API if needed."
+                            "Session restored. Tap Sign In via WebView to link the Unlock API if needed."
                         }
                     )
                 }
-                if (saved.account.hasPassportSession && !saved.account.hasUnlockServiceSession) {
-                    launch { ensureUnlockServiceSession(silent = true) }
+                if (saved.account.hasPassportSession) {
+                    // One after the other: both use the passToken, and Xiaomi may replace it on any use.
+                    sessionRefreshJob = launch {
+                        if (!saved.account.hasUnlockServiceSession) ensureUnlockServiceSession(silent = true)
+                        loadAccountName()
+                    }
+                }
+            }
+            launch {
+                val connections = FastbootConnectionTracker()
+                deviceState.collect { device ->
+                    val samePhone = connections.onDevice(device) ?: return@collect
+                    if (_unlockState.value.isWorking) return@collect
+                    UsbHub.updateCachedMiUnlockToken("") // a bootloader token is only valid for the boot it was read in
+                    _unlockState.update { it.forNewConnection(samePhone, _account.value.isSignedIn) }
                 }
             }
             val plan = TriggerPlanner.plan(
@@ -173,6 +226,25 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 appendApplyLog(ApplyLogLevel.INFO, "Session restored (${XiaomiCookieParser.maskTokenPreview(saved.communityToken)}).")
             }
             launch {
+                armSession.logs.collect { appendApplyLogEntry(it.beijingMs, it.level, it.message) }
+            }
+            launch {
+                var previous = ApplyArmSnapshot()
+                armSession.state.collect { snapshot ->
+                    applyArmSnapshot(previous, snapshot)
+                    previous = snapshot
+                }
+            }
+            launch {
+                // A token pasted or refreshed while armed is the one the burst sends.
+                _communityState.map { it.cookieToken }.distinctUntilChanged().collect { armSession.updateToken(it) }
+            }
+            armSession.reportInterrupted(historyRepo::recordRun)
+            launch {
+                // Every new (or lost) ADB connection may be another phone.
+                UsbHub.adbDeviceFlow.collect { clearAssistantIdentity() }
+            }
+            launch {
                 historyRepo.runs.collect { runs ->
                     _communityState.update { it.copy(historyRuns = runs) }
                 }
@@ -184,28 +256,24 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             }
             launch {
                 FlashForegroundService.cancelRequests.collect {
+                    cancelExtractionFromNotification()
                     if (_flashState.value.isRunning) cancelFastbootFlash()
-                    if (_assistantState.value.isRunning) cancelAssistantSideload()
+                    if (_assistantState.value.isRunning) cancelSideloadFromNotification()
                 }
             }
             launch {
                 FlashForegroundService.timeoutRequests.collect {
+                    cancelExtractionFromNotification()
                     if (_flashState.value.isRunning) {
+                        // The write in progress still finishes; the flash job reports the outcome.
+                        flashStopReason = "Foreground service time limit reached."
                         cancelFastbootFlash()
-                        _flashState.update {
-                            it.copy(
-                                isRunning = false,
-                                errorMessage = "Foreground service time limit reached — transfer stopped safely."
-                            )
-                        }
                     }
                     if (_assistantState.value.isRunning) {
                         cancelAssistantSideload()
+                        // The sideload job clears isRunning once the USB transfer has really stopped.
                         _assistantState.update {
-                            it.copy(
-                                isRunning = false,
-                                errorMessage = "Foreground service time limit reached — sideload stopped safely."
-                            )
+                            it.copy(errorMessage = "Foreground service time limit reached — sideload stopped safely.")
                         }
                     }
                 }
@@ -216,7 +284,6 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         flashJob?.cancel()
         sideloadJob?.cancel()
-        communityArmJob?.cancel()
         revealTokenJob?.cancel()
         usbManager.unregister()
         super.onCleared()
@@ -236,6 +303,11 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun scanUsbDevices() {
+        // A manual scan re-handshakes the device, which would cut off whatever is using it now (audit E02).
+        if (UsbHub.isBusy.value) {
+            _snackbarMessage.value = "Busy: ${UsbHub.busyReason.value ?: "another operation is running"}"
+            return
+        }
         viewModelScope.launch {
             val dev = usbManager.scanDevicesAndInspect()
             _snackbarMessage.value = when (dev.mode) {
@@ -249,8 +321,17 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     fun rebootDevice(target: String = "") {
         viewModelScope.launch {
-            // Never reboot the phone while a transfer owns it (audit A10).
-            val result = UsbHub.runExclusive("Reboot") { usbManager.rebootDevice(target).getOrThrow() }
+            // Never reboot the phone while a transfer owns it (audit A10). A phone in Mi-Assistant mode is an ADB device,
+            // so it takes the recovery "reboot:" service; the fastboot command could only fail there.
+            val assistant = deviceState.value.mode == ConnectionMode.MI_ASSISTANT
+            val result = UsbHub.runExclusive("Reboot") {
+                if (assistant) {
+                    usbManager.runMiAssistantCommand("reboot:$target").getOrThrow()
+                    "Reboot command sent"
+                } else {
+                    usbManager.rebootDevice(target).getOrThrow()
+                }
+            }
             _snackbarMessage.value = result.fold(
                 onSuccess = { it },
                 onFailure = { it.message ?: "Reboot failed" }
@@ -271,32 +352,31 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     fun completeWebViewLogin(auth: XiaomiCookieParser.ExtractedXiaomiAuth) {
         if (!auth.hasAnyAuth) return
-        val resolvedName = auth.userId?.takeIf { it.isNotBlank() } ?: "Xiaomi Account"
-        val resolvedPassportDeviceId = auth.deviceId?.takeIf { it.isNotBlank() } ?: currentDeviceId
-        val region = _account.value.region
-        // Keep an already-linked community token when this sign-in did not issue a new one
-        // (same account only), so re-signing in never wipes a working Mi Apply token.
-        val cleanCommunity = auth.communityToken.orEmpty().trim().ifBlank {
-            if (_account.value.userId == resolvedName) _account.value.communityToken.trim() else ""
-        }
-        val cleanPass = auth.passToken.orEmpty().trim()
-        val cleanUnlockSvc = auth.unlockServiceToken.orEmpty().trim()
-
-        _account.value = MiAccountSession(
-            isSignedIn = true,
-            userId = resolvedName,
-            displayName = resolvedName,
-            region = region,
-            detectedRegion = _account.value.detectedRegion,
-            verificationMethod = "Xiaomi WebView SSO",
-            communityToken = cleanCommunity,
-            passToken = cleanPass,
-            passportDeviceId = resolvedPassportDeviceId,
-            unlockServiceToken = cleanUnlockSvc,
-            unlockSsecurity = "",
-            unlockCookiesJson = "",
+        val previous = _account.value
+        val session = previous.afterSignIn(
+            userId = auth.userId,
+            passToken = auth.passToken,
+            communityToken = auth.communityToken,
+            passportDeviceId = auth.deviceId,
+            unlockServiceToken = auth.unlockServiceToken,
             deviceId = currentDeviceId
         )
+        val resolvedName = session.userId
+        val resolvedPassportDeviceId = session.passportDeviceId
+        val cleanCommunity = session.communityToken
+        val cleanPass = session.passToken
+        val maskedName = XiaomiCookieParser.maskUserId(resolvedName)
+        val capturedCommunity = !auth.communityToken.isNullOrBlank()
+
+        val generation = ++accountGeneration
+        loginJob?.cancel()
+        sessionRefreshJob?.cancel()
+        // The previous account's Mi Apply token (and a burst armed with it) must not carry over.
+        if (previous.isDifferentAccount(resolvedName)) {
+            forgetCommunityToken()
+            clearUnlockWait()
+        }
+        _account.value = session
 
         _unlockState.update {
             it.copy(
@@ -305,14 +385,16 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 waitHoursRemaining = null,
                 errorMessage = null,
                 isUnlockedSuccess = false,
+                deviceWillWipe = null,
+                serverNotice = null,
                 statusMessage = if (cleanPass.isNotBlank()) {
-                    "WebView sign-in succeeded ($resolvedName). Auto-linking Unlock API & server region..."
+                    "WebView sign-in succeeded. Auto-linking Unlock API & server region..."
                 } else {
-                    "Signed in ($resolvedName). Connect device in Fastboot mode."
+                    "Signed in. Connect device in Fastboot mode."
                 }
             )
         }
-        appendUnlockLog("WebView SSO completed for $resolvedName (passToken=${cleanPass.isNotBlank()}, community=${cleanCommunity.isNotBlank()}).")
+        appendUnlockLog("WebView SSO completed for $maskedName (passToken=${cleanPass.isNotBlank()}, community=${cleanCommunity.isNotBlank()}).")
 
         if (cleanCommunity.isNotBlank()) {
             _communityState.update {
@@ -321,10 +403,14 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     accountState = AccountApplyState.NotChecked,
                     errorMessage = null,
                     lastResultTitle = "Xiaomi Account Connected",
-                    lastResultDetail = "Unlock token auto-captured (${XiaomiCookieParser.maskTokenPreview(cleanCommunity)}). Ready to check status or arm burst."
+                    lastResultDetail = "Unlock token ${if (capturedCommunity) "auto-captured" else "kept"} (${XiaomiCookieParser.maskTokenPreview(cleanCommunity)}). Ready to check status or arm burst."
                 )
             }
-            appendApplyLog(ApplyLogLevel.SUCCESS, "WebView SSO succeeded ($resolvedName); community token captured.")
+            appendApplyLog(
+                ApplyLogLevel.SUCCESS,
+                "WebView SSO succeeded ($maskedName); community token ${if (capturedCommunity) "captured" else "kept"}."
+            )
+            _snackbarMessage.value = "Signed in to Xiaomi Account"
         } else {
             val note = "Signed in, but Xiaomi issued no Mi Apply community token for this account " +
                 "(common for China-region accounts). Unlock & Flash work normally; for Mi Apply tap Paste and import new_bbs_serviceToken."
@@ -335,23 +421,17 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             _snackbarMessage.value = "Signed in. Mi Apply token wasn't issued for this account — use Paste in Mi Apply."
         }
 
-        viewModelScope.launch {
-            settingsRepo.saveAccountSession(
-                userId = resolvedName,
-                region = region,
-                method = "Xiaomi WebView SSO",
-                communityToken = cleanCommunity.takeIf { it.isNotBlank() },
-                passToken = cleanPass.takeIf { it.isNotBlank() },
-                passportDeviceId = resolvedPassportDeviceId,
-                unlockServiceToken = cleanUnlockSvc.takeIf { it.isNotBlank() }
-            )
+        loginJob = viewModelScope.launch {
+            settingsRepo.saveAccountSession(session)
             if (cleanPass.isNotBlank()) {
                 val detected = unlockClient.detectAccountRegion(cleanPass, resolvedName, resolvedPassportDeviceId)
+                if (generation != accountGeneration) return@launch
                 if (detected != null) {
                     _account.update { it.copy(detectedRegion = detected) }
                     appendUnlockLog("Auto-detected account Data Center Zone: ${detected.displayName}.")
                 }
                 val svcResult = unlockClient.exchangeServiceSession(cleanPass, resolvedName, resolvedPassportDeviceId)
+                if (generation != accountGeneration) return@launch
                 svcResult.fold(
                     onSuccess = { svc ->
                         val cJson = svc.cookiesToJson()
@@ -382,23 +462,26 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         _unlockState.update {
                             it.copy(
                                 isCheckingAuth = false,
-                                statusMessage = "Signed in as $resolvedName. Unlock session will retry on demand."
+                                statusMessage = "Signed in. Unlock session will retry on demand."
                             )
                         }
                     }
                 )
+                loadAccountName()
+                if (generation != accountGeneration) return@launch
             } else {
                 _unlockState.update { it.copy(isCheckingAuth = false) }
             }
-            if (cleanCommunity.isNotBlank()) {
+            // Not when the token was cleared while the Unlock session was being linked.
+            if (cleanCommunity.isNotBlank() && _communityState.value.cookieToken.isNotBlank()) {
                 checkCommunityStatus()
             }
         }
-        _snackbarMessage.value = "Xiaomi Account signed in & linked end-to-end!"
     }
 
     fun refreshUnlockSession() {
-        viewModelScope.launch {
+        sessionRefreshJob?.cancel()
+        sessionRefreshJob = viewModelScope.launch {
             _unlockState.update { it.copy(isCheckingAuth = true, errorMessage = null) }
             val session = ensureUnlockServiceSession(forceRefresh = true, silent = false)
             _unlockState.update {
@@ -418,6 +501,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         forceRefresh: Boolean = false,
         silent: Boolean = false
     ): XiaomiUnlockClient.UnlockServiceSession? {
+        val generation = accountGeneration
         val acc = _account.value
         val devId = acc.passportDeviceId.ifBlank { currentDeviceId }
 
@@ -445,11 +529,14 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
         appendUnlockLog("Refreshing Unlock API ticket silently using persistent WebView passToken...")
         val detected = acc.detectedRegion ?: unlockClient.detectAccountRegion(acc.passToken, acc.userId, devId)
+        if (generation != accountGeneration) return null
         if (detected != null && acc.detectedRegion == null) {
             _account.update { it.copy(detectedRegion = detected) }
         }
 
         val result = unlockClient.exchangeServiceSession(acc.passToken, acc.userId, devId)
+        // Signed out or signed in again while waiting: this ticket belongs to the old account.
+        if (generation != accountGeneration) return null
         return result.fold(
             onSuccess = { svc ->
                 val cJson = svc.cookiesToJson()
@@ -482,10 +569,14 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun signOutMiAccount() {
+    private suspend fun dropUnlockTicket() {
+        _account.update { it.copy(unlockServiceToken = "", unlockSsecurity = "", unlockCookiesJson = "") }
+        settingsRepo.clearUnlockTicket()
+    }
+
+    private fun forgetCommunityToken() {
         cancelArmedAutoSubmit()
-        _account.value = MiAccountSession(deviceId = currentDeviceId)
-        _unlockState.value = UnlockStepState()
+        revealTokenJob?.cancel()
         _communityState.update {
             it.copy(
                 cookieToken = "",
@@ -495,10 +586,69 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 isApproved = false,
                 isArmed = false,
                 armedCountdown = "",
+                errorMessage = null,
                 lastResultTitle = "No request submitted yet",
                 lastResultDetail = "Quota resets daily at 00:00 Beijing Time (UTC+8)"
             )
         }
+    }
+
+    /** Removes only the Mi Apply token; the Xiaomi account and its unlock session stay signed in. */
+    fun clearCommunityToken() {
+        forgetCommunityToken()
+        _account.update { it.copy(communityToken = "") }
+        runCatching {
+            val cookies = CookieManager.getInstance()
+            XiaomiCookieParser.expireCookies(
+                names = listOf("new_bbs_serviceToken"),
+                getCookie = { cookies.getCookie(it) },
+                setCookie = { url, value -> cookies.setCookie(url, value) }
+            )
+            cookies.flush()
+        }
+        viewModelScope.launch { settingsRepo.saveCommunityToken("") }
+        appendApplyLog(ApplyLogLevel.INFO, "Community token removed.")
+        _snackbarMessage.value = "Mi Apply token cleared"
+    }
+
+    /**
+     * Fills in the account's name so the screens need not show its numeric ID. Best effort: without it they say
+     * "Xiaomi User".
+     */
+    private suspend fun loadAccountName() {
+        val account = _account.value
+        if (!account.isSignedIn || !account.hasPassportSession || account.nickname.isNotBlank()) return
+        val generation = accountGeneration
+        profileClient.fetchNickname(
+            passToken = account.passToken,
+            userId = account.userId,
+            deviceId = account.passportDeviceId.ifBlank { currentDeviceId },
+            onPassTokenRotated = { rotated ->
+                if (generation == accountGeneration) {
+                    _account.update { it.copy(passToken = rotated) }
+                    settingsRepo.saveAccountSession(_account.value)
+                }
+            }
+        ).onSuccess { name ->
+            if (generation != accountGeneration) return
+            _account.update { it.copy(nickname = name) }
+            settingsRepo.saveAccountSession(_account.value)
+        }.onFailure { UniLogger.log("[MiUnlock] Account name not available: ${it.message}") }
+    }
+
+    fun signOutMiAccount() {
+        // The pipeline ends in a data wipe; signing out must not look like it stopped that.
+        if (_unlockState.value.isWorking) {
+            _snackbarMessage.value = "Wait for the bootloader unlock to finish before signing out."
+            return
+        }
+        accountGeneration++
+        loginJob?.cancel()
+        sessionRefreshJob?.cancel()
+        forgetCommunityToken()
+        clearUnlockWait()
+        _account.value = MiAccountSession(deviceId = currentDeviceId, region = _account.value.region)
+        _unlockState.value = UnlockStepState()
         appendApplyLog(ApplyLogLevel.INFO, "Signed out and cleared saved Xiaomi cookies.")
         runCatching {
             CookieManager.getInstance().apply {
@@ -531,42 +681,29 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             val lockResult = UsbHub.runExclusive("Mi Unlock pipeline") {
+                val generation = accountGeneration
                 _unlockState.update {
                     it.copy(
                         currentStep = 2,
                         isWorking = true,
-                        activeStageLabel = "Checking Xiaomi Unlock session...",
+                        activeStageLabel = "Checking Fastboot device...",
                         waitHoursRemaining = null,
                         errorMessage = null,
                         isUnlockedSuccess = false,
-                        statusMessage = "Validating persistent Xiaomi WebView Unlock session..."
+                        statusMessage = "Checking the connected phone..."
                     )
                 }
                 appendUnlockLog("Starting end-to-end bootloader unlock pipeline...")
 
-                var session = ensureUnlockServiceSession(forceRefresh = false, silent = false)
-                if (session == null) {
-                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "") }
-                    return@runExclusive
-                }
-
-                // Step 2: Check Fastboot device & product codename
+                // Step 2: the device comes first, so nothing is sent to Xiaomi for a phone that cannot be unlocked.
                 var currentDevice = deviceState.value
-                if (currentDevice.mode != ConnectionMode.FASTBOOT) {
+                if (currentDevice.mode != ConnectionMode.FASTBOOT || currentDevice.unlockProduct == null) {
                     _unlockState.update {
                         it.copy(activeStageLabel = "Scanning USB OTG for Fastboot device...")
                     }
                     currentDevice = usbManager.scanDevicesAndInspect()
                 }
-                if (currentDevice.mode != ConnectionMode.FASTBOOT) {
-                    val msg = "Connect your Xiaomi phone in Fastboot mode via USB OTG cable first."
-                    appendUnlockLog(msg)
-                    _unlockState.update {
-                        it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg)
-                    }
-                    return@runExclusive
-                }
-                if (currentDevice.bootloaderUnlocked == true) {
+                if (currentDevice.mode == ConnectionMode.FASTBOOT && currentDevice.bootloaderUnlocked == true) {
                     val msg = "${currentDevice.codename.uppercase()} bootloader is already unlocked."
                     appendUnlockLog(msg)
                     _unlockState.update {
@@ -580,9 +717,26 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     return@runExclusive
                 }
+                val blocker = currentDevice.unlockBlocker()
+                if (blocker != null) {
+                    stopUnlockPipeline(blocker)
+                    return@runExclusive
+                }
+                val product = currentDevice.unlockProduct.orEmpty()
+
+                _unlockState.update {
+                    it.copy(
+                        activeStageLabel = "Checking Xiaomi Unlock session...",
+                        statusMessage = "Validating persistent Xiaomi WebView Unlock session..."
+                    )
+                }
+                var session = ensureUnlockServiceSession(forceRefresh = false, silent = false)
+                if (session == null) {
+                    stopUnlockPipeline(ACCOUNT_CHANGED_DURING_UNLOCK.takeIf { generation != accountGeneration })
+                    return@runExclusive
+                }
 
                 val baseUrl = _account.value.effectiveUnlockRegion.unlockBaseUrl
-                val product = currentDevice.codename.takeIf { it.isNotBlank() && it != "—" } ?: "xiaomi"
                 appendUnlockLog("Target device: $product (Serial: ${currentDevice.serialNumber}) -> $baseUrl")
 
                 // Step 3A: Request Nonce #1 & check device clear / wipe notice (with automatic 401 session refresh retry)
@@ -593,16 +747,18 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 var nonce1Res = unlockClient.fetchNonce(baseUrl, session)
-                if (nonce1Res.exceptionOrNull() is XiaomiUnlockClient.UnauthorizedSessionException &&
-                    _account.value.hasPassportSession
-                ) {
-                    session = ensureUnlockServiceSession(forceRefresh = true, silent = false) ?: session
+                if (nonce1Res.exceptionOrNull() is XiaomiUnlockClient.UnauthorizedSessionException) {
+                    dropUnlockTicket()
+                    val refreshed = ensureUnlockServiceSession(forceRefresh = true, silent = false)
+                    if (refreshed == null) {
+                        stopUnlockPipeline() // keeps the "please Re-Sign In" message of the failed refresh
+                        return@runExclusive
+                    }
+                    session = refreshed
                     nonce1Res = unlockClient.fetchNonce(baseUrl, session)
                 }
                 val nonce1 = nonce1Res.getOrElse { err ->
-                    val msg = err.message ?: "Failed to fetch Xiaomi unlock nonce"
-                    appendUnlockLog("Nonce #1 error: $msg")
-                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    failUnlockRequest("Nonce #1", err, "Failed to fetch Xiaomi unlock nonce")
                     return@runExclusive
                 }
 
@@ -615,9 +771,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     },
                     onFailure = { err ->
-                        val msg = err.message ?: "Device clear policy check failed"
-                        appendUnlockLog("Device clear error: $msg")
-                        _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                        failUnlockRequest("Device clear", err, "Device clear policy check failed")
                         return@runExclusive
                     }
                 )
@@ -636,7 +790,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
                     return@runExclusive
                 }
-                appendUnlockLog("Read Fastboot deviceToken (${deviceToken.take(20)}..., ${deviceToken.length} chars).")
+                appendUnlockLog("Read Fastboot unlock token (${deviceToken.length} chars).")
 
                 // Step 3C: Fresh single-use Nonce #2 & /api/v3/ahaUnlock
                 _unlockState.update {
@@ -646,12 +800,14 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 val nonce2 = unlockClient.fetchNonce(baseUrl, session).getOrElse { err ->
-                    val msg = err.message ?: "Failed to fetch second unlock nonce"
-                    appendUnlockLog("Nonce #2 error: $msg")
-                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    failUnlockRequest("Nonce #2", err, "Failed to fetch second unlock nonce")
                     return@runExclusive
                 }
 
+                if (generation != accountGeneration) {
+                    stopUnlockPipeline(ACCOUNT_CHANGED_DURING_UNLOCK)
+                    return@runExclusive
+                }
                 val ahaRes = unlockClient.requestAhaUnlock(
                     baseUrl = baseUrl,
                     session = session,
@@ -664,13 +820,12 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     socId = "",
                     nonce = nonce2
                 ).getOrElse { err ->
-                    val msg = err.message ?: "Unlock server request failed"
-                    appendUnlockLog("ahaUnlock error: $msg")
-                    _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = msg) }
+                    failUnlockRequest("ahaUnlock", err, "Unlock server request failed")
                     return@runExclusive
                 }
 
                 if (!ahaRes.success) {
+                    ahaRes.waitHours?.takeIf { it > 0 }?.let(::startUnlockWait)
                     appendUnlockLog("Server returned code ${ahaRes.code}: ${ahaRes.description}")
                     _unlockState.update {
                         it.copy(
@@ -692,10 +847,16 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "Staging signed certificate and unlocking bootloader..."
                     )
                 }
+                // Last check before the wipe: the certificate must still be for the signed-in account.
+                if (generation != accountGeneration) {
+                    stopUnlockPipeline(ACCOUNT_CHANGED_DURING_UNLOCK)
+                    return@runExclusive
+                }
                 val unlockExec = usbManager.stageAndUnlockBootloader(ahaRes.encryptDataHex)
                 unlockExec.fold(
                     onSuccess = { msg ->
                         appendUnlockLog("Bootloader UNLOCKED: $msg")
+                        clearUnlockWait()
                         _unlockState.update {
                             it.copy(
                                 currentStep = 3,
@@ -730,30 +891,76 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Ends the unlock pipeline with [message]; null keeps the message that is already shown. */
+    private fun stopUnlockPipeline(message: String? = null) {
+        if (message != null) appendUnlockLog(message)
+        _unlockState.update {
+            it.copy(isWorking = false, activeStageLabel = "", errorMessage = message ?: it.errorMessage)
+        }
+    }
+
+    /** A rejected service ticket is thrown away, so the next attempt asks Xiaomi for a new one. */
+    private suspend fun failUnlockRequest(step: String, error: Throwable, fallback: String) {
+        val message = if (error is XiaomiUnlockClient.UnauthorizedSessionException) {
+            dropUnlockTicket()
+            "Xiaomi rejected the Unlock session (${error.message}). Tap Verify Ticket or Re-Sign In, then try again."
+        } else {
+            error.message ?: fallback
+        }
+        appendUnlockLog("$step error: $message")
+        _unlockState.update { it.copy(isWorking = false, activeStageLabel = "", errorMessage = message) }
+    }
+
     // ---- Mi Flash ----
 
-    private fun updateFlashPlanFromCache() {
-        val inspection = cachedRomInspection ?: return
-        val actions = MiFlashRomManager.resolveActions(
-            inspection = inspection,
-            mode = _flashState.value.flashMode,
-            singlePartitionName = _flashState.value.singlePartitionName
-        )
-        val steps = actions.filterIsInstance<FastbootAction.Flash>()
-            .map { FastbootFlashStep(it.partition, it.imageFileName) }
-        val totalBytes = actions.filterIsInstance<FastbootAction.Flash>().sumOf { it.sizeBytes }
+    /** The inspected package together with the document it was read from: one can never be flashed as the other. */
+    private data class SelectedRom(val uri: Uri, val inspection: UnifiedRomInspection)
+
+    /** The phone that passed the pre-flash checks. */
+    private data class FlashTarget(val serial: String, val product: String)
+
+    /** Thrown between two steps after Cancel, never while the phone is being written. */
+    private class FlashStopped(val partlyWritten: Boolean, message: String) : Exception(message)
+
+    /** Rebuilds the step list, validity and status banner for the current mode and partition. */
+    private fun applyFlashPlan() {
+        val inspection = selectedRom?.inspection ?: return
+        if (inspection.isRecoveryOta) return
+        val state = _flashState.value
+        val actions = MiFlashRomManager.resolveActions(inspection, state.flashMode, state.singlePartitionName)
+        val problem = MiFlashRomManager.planProblem(inspection, actions, state.flashMode, state.singlePartitionName)
+        val flashes = actions.filterIsInstance<FastbootAction.Flash>()
+        val totalBytes = flashes.sumOf { it.sizeBytes }
+        val ready = buildString {
+            append("Ready (${inspection.packageType.label}): ${actions.size} step(s)")
+            if (inspection.targetProductCodename.isNotBlank()) append(" • Device: ${inspection.targetProductCodename}")
+            if (totalBytes > 0L) append(" • ${FormatUtils.formatBytes(totalBytes)}")
+        }
         _flashState.update {
             it.copy(
-                detectedSteps = steps,
+                romValid = problem == null,
+                errorMessage = problem,
+                statusMessage = problem ?: ready,
+                detectedSteps = flashes.map { step -> FastbootFlashStep(step.partition, step.imageFileName) },
                 plannedActions = actions,
                 totalPartitions = actions.size,
-                totalRomBytes = totalBytes
+                totalRomBytes = totalBytes,
+                currentPartition = "",
+                completedPartitions = 0,
+                progress = 0f,
+                isComplete = false
             )
         }
     }
 
     fun selectFastbootRom(uri: Uri, displayName: String, isTreeUri: Boolean = false) {
-        selectedRomIsTree = isTreeUri
+        if (_flashState.value.isRunning) {
+            _snackbarMessage.value = "A flash is running. Pick another ROM after it ends."
+            return
+        }
+        // A slower, earlier inspection must never overwrite this selection.
+        romInspectionJob?.cancel()
+        selectedRom = null
         _flashState.update {
             it.copy(
                 selectedFileUri = uri.toString(),
@@ -767,21 +974,28 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 detectedScripts = emptyList(),
                 detectedSteps = emptyList(),
                 plannedActions = emptyList(),
+                totalPartitions = 0,
+                completedPartitions = 0,
+                totalRomBytes = 0L,
+                currentPartition = "",
+                progress = 0f,
+                activityEvents = emptyList(),
                 statusMessage = if (isTreeUri) "Scanning extracted Fastboot ROM folder..." else "Inspecting Xiaomi ROM package...",
                 errorMessage = null,
                 isComplete = false
             )
         }
-        viewModelScope.launch {
+        romInspectionJob = viewModelScope.launch {
             val resolver = getApplication<Application>().contentResolver
+            // withContext throws if this job was cancelled meanwhile, so a stale result is never applied.
             val inspectionResult = withContext(Dispatchers.IO) {
                 runCatching {
-                    MiFlashRomManager.inspectUri(resolver, uri, displayName, isTreeUri = isTreeUri)
+                    MiFlashRomManager.inspectUri(resolver, uri, displayName, isTreeUri, isCancelled = { !isActive })
                 }
             }
             inspectionResult.fold(
                 onSuccess = { inspection ->
-                    cachedRomInspection = inspection
+                    selectedRom = SelectedRom(uri, inspection)
                     if (inspection.isRecoveryOta) {
                         _flashState.update {
                             it.copy(
@@ -794,59 +1008,23 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                                 errorMessage = inspection.recoveryOtaHint
                             )
                         }
-                        return@fold
-                    }
-
-                    val defaultSingle = inspection.defaultSinglePartition
-                    val actions = MiFlashRomManager.resolveActions(
-                        inspection = inspection,
-                        mode = _flashState.value.flashMode,
-                        singlePartitionName = defaultSingle
-                    )
-                    val flashSteps = actions.filterIsInstance<FastbootAction.Flash>()
-                        .map { FastbootFlashStep(it.partition, it.imageFileName) }
-                    if (flashSteps.isEmpty()) {
-                        _flashState.update {
-                            it.copy(
-                                isInspecting = false,
-                                romType = inspection.packageType,
-                                romValid = false,
-                                errorMessage = "No Fastboot images or flash scripts found in $displayName."
-                            )
-                        }
                     } else {
-                        val totalBytes = actions.filterIsInstance<FastbootAction.Flash>().sumOf { it.sizeBytes }
-                        val autoRebootDefault = inspection.packageType != RomPackageType.SINGLE_IMAGE
+                        val isSingle = inspection.packageType == RomPackageType.SINGLE_IMAGE
                         _flashState.update {
                             it.copy(
                                 isInspecting = false,
                                 romType = inspection.packageType,
-                                romValid = true,
-                                isRecoveryOtaWarning = false,
                                 targetProductCodename = inspection.targetProductCodename,
                                 antiRollbackRequired = inspection.antiRollbackRequired,
-                                singlePartitionName = defaultSingle,
-                                autoReboot = autoRebootDefault,
                                 detectedScripts = inspection.scripts.keys.sorted(),
-                                detectedSteps = flashSteps,
-                                plannedActions = actions,
-                                totalPartitions = actions.size,
-                                totalRomBytes = totalBytes,
-                                statusMessage = buildString {
-                                    append("Ready (${inspection.packageType.label}): ${actions.size} step(s)")
-                                    if (inspection.targetProductCodename.isNotBlank()) {
-                                        append(" • Device: ${inspection.targetProductCodename}")
-                                    }
-                                    if (totalBytes > 0L) {
-                                        append(" • ${FormatUtils.formatBytes(totalBytes)}")
-                                    }
-                                }
+                                singlePartitionName = if (isSingle) inspection.defaultSinglePartition else it.singlePartitionName,
+                                autoReboot = !isSingle
                             )
                         }
+                        applyFlashPlan()
                     }
                 },
                 onFailure = { err ->
-                    cachedRomInspection = null
                     _flashState.update {
                         it.copy(
                             isInspecting = false,
@@ -867,8 +1045,9 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setFlashMode(mode: FlashMode) {
+        if (_flashState.value.isRunning) return
         _flashState.update { it.copy(flashMode = mode) }
-        updateFlashPlanFromCache()
+        applyFlashPlan()
     }
 
     fun setAutoReboot(enabled: Boolean) {
@@ -876,14 +1055,16 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSinglePartitionName(name: String) {
+        if (_flashState.value.isRunning) return
         _flashState.update { it.copy(singlePartitionName = name) }
-        updateFlashPlanFromCache()
+        applyFlashPlan()
     }
 
     fun startFastbootFlash() {
         val state = _flashState.value
-        val inspection = cachedRomInspection
-        if (state.selectedFileUri.isBlank() || inspection == null) {
+        if (state.isRunning) return
+        val rom = selectedRom
+        if (state.isInspecting || rom == null) {
             _snackbarMessage.value = "Please select a Fastboot ROM (.tgz, .zip, folder, or .img) first"
             return
         }
@@ -900,388 +1081,54 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-
-        // Pre-flash safety checks: codename + Anti-Rollback protection (unknown values never count as a match)
-        com.maheshtechnicals.mitoolplus.core.FlashPreflight.blockReason(
-            romCodename = inspection.targetProductCodename,
-            romArb = inspection.antiRollbackRequired,
-            deviceCodename = dev.codename,
-            deviceArb = dev.antiRollbackVersion,
-            relocks = state.flashMode == FlashMode.CLEAN_ALL_AND_LOCK
-        )?.let { reason ->
+        val inspection = rom.inspection
+        // Immediate codename check. Anti-rollback and mode are read live from the phone before anything is written.
+        FlashPreflight.blockReason(inspection.targetProductCodename, "", dev.codename, "", relocks = false)?.let { reason ->
             _flashState.update { it.copy(errorMessage = reason) }
             return
         }
-
         if (UsbHub.isBusy.value) {
             _flashState.update {
                 it.copy(errorMessage = "Another USB operation is running (${UsbHub.busyReason.value ?: "busy"}).")
             }
             return
         }
-        val uri = Uri.parse(state.selectedFileUri)
         val app = getApplication<Application>()
-        val resolver = app.contentResolver
-        val stageDir = java.io.File(app.cacheDir, "miflash_stage")
+        val opTitle = if (inspection.packageType == RomPackageType.SINGLE_IMAGE) {
+            "Flash ${state.singlePartitionName.trim()}"
+        } else {
+            "Mi Flash (${state.flashMode.title})"
+        }
 
         flashPaused = false
-        flashJob?.cancel()
+        flashCancelRequested = false
+        flashStopReason = null
+        // Marked running before anything suspends, so a second tap or a ROM pick cannot slip in.
+        _flashState.update {
+            it.copy(
+                isRunning = true,
+                isPaused = false,
+                errorMessage = null,
+                isComplete = false,
+                completedPartitions = 0,
+                progress = 0f,
+                currentPartition = "",
+                statusMessage = "Checking the phone & preparing the ROM...",
+                activityEvents = listOf("Connected: ${dev.codename} (${dev.serialNumber}) • Source: ${inspection.packageType.label}")
+            )
+        }
         flashJob = viewModelScope.launch {
-            FlashForegroundService.start(app, "Mi Flash (${state.flashMode.title})", "Preparing ROM stream...", 0)
-            val lockResult = UsbHub.runExclusive("Mi Flash (${state.flashMode.title})") {
-                _flashState.update {
-                    it.copy(
-                        isRunning = true,
-                        isPaused = false,
-                        errorMessage = null,
-                        isComplete = false,
-                        completedPartitions = 0,
-                        progress = 0f,
-                        statusMessage = "Checking Fastboot parameters & preparing stream...",
-                        activityEvents = listOf(
-                            "Connected: ${dev.codename} (${dev.serialNumber}) • Source: ${inspection.packageType.label}"
-                        )
-                    )
-                }
-
-                val flashResult = withContext(Dispatchers.IO) {
-                runCatching {
-                    val slotCount = usbManager.getFastbootVar("slot-count").toIntOrNull()
-                    val isAbDevice = (slotCount ?: 0) >= 2
-                    val maxDownloadSize = usbManager.getMaxDownloadSizeBytes()
-
-                    val actions = MiFlashRomManager.resolveActions(
-                        inspection = inspection,
-                        mode = state.flashMode,
-                        singlePartitionName = state.singlePartitionName,
-                        isAbDevice = isAbDevice
-                    ).let { raw ->
-                        if (state.autoReboot) raw
-                        else raw.filterNot { it is FastbootAction.RebootTarget && it.target.isBlank() }
-                    }
-                    validateMiFlashActions(actions)
-
-                    _flashState.update {
-                        it.copy(
-                            totalPartitions = actions.size,
-                            activityEvents = it.activityEvents + "Fastboot max-download-size=${FormatUtils.formatBytes(maxDownloadSize)}, A/B=$isAbDevice (${actions.size} actions)"
-                        )
-                    }
-
-                    val neededImages = actions.filterIsInstance<FastbootAction.Flash>()
-                        .map { it.imageFileName }
-                        .toSet()
-
-                    stageDir.deleteRecursively()
-                    stageDir.mkdirs()
-
+            try {
+                UsbHub.runExclusive(opTitle) {
+                    FlashForegroundService.start(app, opTitle, "Preparing ROM stream...", 0)
                     try {
-                        val isArchiveSource = inspection.packageType == RomPackageType.TGZ_FASTBOOT ||
-                            inspection.packageType == RomPackageType.ZIP_FASTBOOT
-                        var extractedFiles: Map<String, java.io.File> = emptyMap()
-
-                        if (isArchiveSource) {
-                            val availBytes = StatFs(app.cacheDir.absolutePath).availableBytes
-                            val neededBytes = neededImages.sumOf { inspection.imageEntries[it] ?: 0L }
-                            if (neededBytes > 0L && availBytes < neededBytes + 64L * 1024L * 1024L) {
-                                error(
-                                    "Insufficient free cache space (${FormatUtils.formatBytes(availBytes)} free, need ${FormatUtils.formatBytes(neededBytes)}). Pick an extracted ROM folder instead."
-                                )
-                            }
-
-                            _flashState.update {
-                                it.copy(
-                                    currentPartition = "Extracting",
-                                    statusMessage = "Streaming archive images safely to scratch storage...",
-                                    activityEvents = it.activityEvents + "Staging ${neededImages.size} partition image(s)..."
-                                )
-                            }
-
-                            var prevWritten = 0L
-                            val estTotal = neededBytes.coerceAtLeast(1L)
-                            extractedFiles = resolver.openInputStream(uri)?.use { stream ->
-                                val cb: (String, Long, Long) -> Unit = { name, written, _ ->
-                                    val frac = ((prevWritten + written).toFloat() / estTotal.toFloat()).coerceIn(0f, 1f)
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "Staging ${name.substringAfterLast('/')}",
-                                            progress = frac * 0.25f
-                                        )
-                                    }
-                                }
-                                if (inspection.packageType == RomPackageType.ZIP_FASTBOOT) {
-                                    MiFlashRomManager.extractZipSelectedToDirectory(
-                                        rawStream = stream,
-                                        neededImageNames = neededImages,
-                                        outputDir = stageDir,
-                                        isCancelled = { !isActive },
-                                        onFileProgress = cb
-                                    )
-                                } else {
-                                    TgzRomParser.extractSelectedToDirectory(
-                                        rawStream = stream,
-                                        neededImageNames = neededImages,
-                                        outputDir = stageDir,
-                                        isCancelled = { !isActive },
-                                        onFileProgress = cb
-                                    )
-                                }
-                            } ?: error("Could not reopen Fastboot ROM archive")
-                        }
-
-                        val baseOffset = if (isArchiveSource) 0.25f else 0.0f
-                        val flashSpan = 1f - baseOffset
-
-                        actions.forEachIndexed { idx, action ->
-                            while (flashPaused && isActive) {
-                                kotlinx.coroutines.delay(150L)
-                            }
-                            if (!isActive) error("Flashing cancelled by user")
-
-                            fun updateStepProgress(stepFraction: Float) {
-                                val overall = baseOffset + flashSpan * ((idx + stepFraction) / actions.size.coerceAtLeast(1).toFloat())
-                                val clamped = overall.coerceIn(0f, 1f)
-                                _flashState.update { it.copy(progress = clamped) }
-                                FlashForegroundService.update(
-                                    app,
-                                    "Mi Flash (${state.flashMode.title})",
-                                    "${_flashState.value.currentPartition} (${(clamped * 100f).toInt()}%)",
-                                    (clamped * 100f).toInt()
-                                )
-                            }
-
-                            when (action) {
-                                is FastbootAction.Flash -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = action.partition,
-                                            completedPartitions = idx,
-                                            statusMessage = "Flashing ${action.partition}...",
-                                            activityEvents = it.activityEvents + "flash ${action.partition} <- ${action.imageFileName.substringAfterLast('/')}"
-                                        )
-                                    }
-
-                                    val directUri = inspection.imageDocumentUris[action.imageFileName]
-                                    val stagedFile = extractedFiles[action.imageFileName]
-
-                                    if (stagedFile != null && stagedFile.exists()) {
-                                        flashLocalFileRespectingSparse(
-                                            partition = action.partition,
-                                            file = stagedFile,
-                                            maxDownloadSize = maxDownloadSize,
-                                            sliceWorkDir = java.io.File(stageDir, "slices"),
-                                            onProgress = ::updateStepProgress
-                                        )
-                                        // Delete if no later step needs the same file (A/B scripts may flash both _a and _b)
-                                        val usedLater = actions.drop(idx + 1).any {
-                                            it is FastbootAction.Flash && it.imageFileName == action.imageFileName
-                                        }
-                                        if (!usedLater) stagedFile.delete()
-                                    } else if (directUri != null) {
-                                        val size = action.sizeBytes
-                                        if (size > maxDownloadSize) {
-                                            val tmpCopy = java.io.File(stageDir, "oversize_${action.partition}.img")
-                                            resolver.openInputStream(directUri)?.use { src ->
-                                                tmpCopy.outputStream().use { dst -> src.copyTo(dst, 64 * 1024) }
-                                            } ?: error("Unable to open ${action.imageFileName}")
-                                            try {
-                                                flashLocalFileRespectingSparse(
-                                                    partition = action.partition,
-                                                    file = tmpCopy,
-                                                    maxDownloadSize = maxDownloadSize,
-                                                    sliceWorkDir = java.io.File(stageDir, "slices"),
-                                                    onProgress = ::updateStepProgress
-                                                )
-                                            } finally {
-                                                tmpCopy.delete()
-                                            }
-                                        } else {
-                                            resolver.openInputStream(directUri)?.use { imgStream ->
-                                                usbManager.flashPartitionStream(action.partition, size, imgStream, ::updateStepProgress)
-                                                    .getOrThrow()
-                                            } ?: error("Unable to open ${action.imageFileName}")
-                                        }
-                                    } else {
-                                        error("Missing image ${action.imageFileName} in ROM package")
-                                    }
-                                }
-
-                                is FastbootAction.Erase -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "erase ${action.partition}",
-                                            completedPartitions = idx,
-                                            statusMessage = "Erasing ${action.partition}...",
-                                            activityEvents = it.activityEvents + "erase ${action.partition}"
-                                        )
-                                    }
-                                    usbManager.executeErasePartition(action.partition).getOrThrow()
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.SetActiveSlot -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "slot ${action.slot}",
-                                            completedPartitions = idx,
-                                            statusMessage = "Setting active slot '${action.slot}'...",
-                                            activityEvents = it.activityEvents + "set_active ${action.slot}"
-                                        )
-                                    }
-                                    usbManager.executeSetActiveSlot(action.slot).getOrThrow()
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.OemCommand -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "oem ${action.command}",
-                                            completedPartitions = idx,
-                                            statusMessage = "Running fastboot oem ${action.command}...",
-                                            activityEvents = it.activityEvents + "oem ${action.command}"
-                                        )
-                                    }
-                                    usbManager.executeOemCommand(action.command).getOrThrow()
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.RebootTarget -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = action.summaryLabel(),
-                                            completedPartitions = idx,
-                                            statusMessage = "Executing ${action.summaryLabel()}...",
-                                            activityEvents = it.activityEvents + action.summaryLabel()
-                                        )
-                                    }
-                                    usbManager.rebootDevice(action.target).getOrThrow()
-                                    if (action.target.equals("fastboot", ignoreCase = true) ||
-                                        action.target.equals("bootloader", ignoreCase = true)
-                                    ) {
-                                        val expectUserspace = action.target.equals("fastboot", ignoreCase = true)
-                                        _flashState.update {
-                                            it.copy(
-                                                statusMessage = if (expectUserspace) "Waiting for FastbootD reconnection..." else "Waiting for Bootloader reconnection..."
-                                            )
-                                        }
-                                        val reconnected = usbManager.waitForFastbootTransition(
-                                            expectUserspace = expectUserspace,
-                                            timeoutMs = 45_000L
-                                        )
-                                        if (reconnected == null) {
-                                            error("Timed out waiting for USB OTG reconnection after ${action.summaryLabel()}")
-                                        }
-                                    }
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.DeleteLogical -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "delete-logical ${action.partition}",
-                                            completedPartitions = idx,
-                                            statusMessage = "Deleting logical partition ${action.partition}...",
-                                            activityEvents = it.activityEvents + action.summaryLabel()
-                                        )
-                                    }
-                                    val delRes = usbManager.executeFastbootRawCommand("delete-logical-partition:${action.partition}")
-                                    handleMiFlashDeleteResult(action.partition, delRes)
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.CreateLogical -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "create-logical ${action.partition}",
-                                            completedPartitions = idx,
-                                            statusMessage = "Creating logical partition ${action.partition}...",
-                                            activityEvents = it.activityEvents + action.summaryLabel()
-                                        )
-                                    }
-                                    usbManager.executeFastbootRawCommand("create-logical-partition:${action.partition}:${action.sizeBytes}").getOrThrow()
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.ResizeLogical -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "resize-logical ${action.partition}",
-                                            completedPartitions = idx,
-                                            statusMessage = "Resizing logical partition ${action.partition}...",
-                                            activityEvents = it.activityEvents + action.summaryLabel()
-                                        )
-                                    }
-                                    usbManager.executeFastbootRawCommand("resize-logical-partition:${action.partition}:${action.sizeBytes}").getOrThrow()
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.WipeSuper -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "wipe-super",
-                                            completedPartitions = idx,
-                                            statusMessage = "Wiping super dynamic partition...",
-                                            activityEvents = it.activityEvents + action.summaryLabel()
-                                        )
-                                    }
-                                    val staged = extractedFiles[action.imageFileName]
-                                    val uri = inspection.imageDocumentUris[action.imageFileName]
-                                    if (staged != null && staged.exists()) {
-                                        staged.inputStream().buffered(64 * 1024).use { fis ->
-                                            usbManager.flashPartitionStream("super_empty", staged.length(), fis, ::updateStepProgress).getOrThrow()
-                                        }
-                                    } else if (uri != null) {
-                                        resolver.openInputStream(uri)?.use { inp ->
-                                            usbManager.flashPartitionStream("super_empty", action.sizeBytes, inp, ::updateStepProgress).getOrThrow()
-                                        } ?: error("Cannot open ${action.imageFileName}")
-                                    }
-                                    usbManager.executeFastbootRawCommand("update-super:super:wipe").getOrThrow()
-                                    updateStepProgress(1f)
-                                }
-
-                                FastbootAction.SnapshotCancel -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            currentPartition = "snapshot-update",
-                                            completedPartitions = idx,
-                                            statusMessage = "Cancelling pending virtual A/B snapshot...",
-                                            activityEvents = it.activityEvents + "snapshot-update cancel"
-                                        )
-                                    }
-                                    usbManager.executeFastbootRawCommand("snapshot-update:cancel")
-                                    updateStepProgress(1f)
-                                }
-
-                                is FastbootAction.SkippedNotice -> {
-                                    _flashState.update {
-                                        it.copy(
-                                            completedPartitions = idx,
-                                            activityEvents = it.activityEvents + "Note: ${action.reason}"
-                                        )
-                                    }
-                                    updateStepProgress(1f)
-                                }
-                            }
-                        }
-
-                        if (state.autoReboot && actions.none { it is FastbootAction.RebootTarget && it.target.isBlank() }) {
-                            _flashState.update {
-                                it.copy(
-                                    currentPartition = "Rebooting",
-                                    statusMessage = "Rebooting target device to system...",
-                                    activityEvents = it.activityEvents + "reboot"
-                                )
-                            }
-                            runCatching { usbManager.rebootDevice("") }
-                        }
+                        withContext(Dispatchers.IO) { runMiFlash(rom, state, opTitle) }
                     } finally {
-                        stageDir.deleteRecursively()
+                        // Also when the ViewModel is cleared mid-flash (audit B-22).
+                        FlashForegroundService.stop(app)
                     }
-                }
-            }
-
-                flashResult.fold(
-                    onSuccess = {
+                }.fold(
+                    onSuccess = { message ->
                         val count = _flashState.value.totalPartitions
                         _flashState.update {
                             it.copy(
@@ -1290,62 +1137,450 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                                 completedPartitions = count,
                                 progress = 1f,
                                 currentPartition = "Complete",
-                                statusMessage = "ROM flashing completed successfully (${state.flashMode.title}).",
+                                statusMessage = message,
                                 activityEvents = it.activityEvents + "All $count Fastboot step(s) completed."
                             )
                         }
                     },
                     onFailure = { err ->
+                        val message = err.message ?: "Fastboot flashing failed"
+                        val harmless = err is FlashStopped && !err.partlyWritten
                         _flashState.update {
                             it.copy(
                                 isRunning = false,
-                                errorMessage = err.message ?: "Fastboot flashing failed"
+                                errorMessage = if (harmless) null else message,
+                                statusMessage = message,
+                                activityEvents = it.activityEvents + message
                             )
                         }
                     }
                 )
+            } finally {
+                _flashState.update { it.copy(isRunning = false, isPaused = false) }
             }
-            FlashForegroundService.stop(app)
-            lockResult.onFailure { err ->
+        }
+    }
+
+    /** Checks the phone, stages the images, then runs the plan. @return the success message. */
+    private suspend fun runMiFlash(rom: SelectedRom, state: FlashTaskState, opTitle: String): String {
+        val app = getApplication<Application>()
+        val inspection = rom.inspection
+        val fullRom = inspection.packageType != RomPackageType.SINGLE_IMAGE
+        val relocks = fullRom && state.flashMode == FlashMode.CLEAN_ALL_AND_LOCK
+        val job = currentCoroutineContext().job
+        fun stopRequested() = flashCancelRequested || !job.isActive
+        var writtenSteps = 0
+        fun stopped() = FlashStopped(
+            partlyWritten = writtenSteps > 0,
+            message = flashStopReason?.let { "$it " }.orEmpty() + if (writtenSteps == 0) {
+                "Flashing cancelled. Nothing was written."
+            } else {
+                "Flashing cancelled after $writtenSteps step(s). The phone is only partly flashed: run the whole flash again before rebooting it."
+            }
+        )
+
+        val target = verifyMiFlashTarget(inspection, relocks, fullRom)
+
+        // A failed getvar must not be read as "not A/B" (audit B-08).
+        val isAbDevice = if (fullRom) readAbLayout() else null
+        val actions = MiFlashRomManager.resolveActions(inspection, state.flashMode, state.singlePartitionName, isAbDevice)
+            .let { raw ->
+                if (state.autoReboot) raw
+                else raw.filterNot { it is FastbootAction.RebootTarget && it.target.isBlank() }
+            }
+        validateMiFlashActions(actions)
+        if (fullRom && isAbDevice == null) {
+            check(actions.none { it.namesSlot() }) {
+                "Could not read whether the phone has A/B slots, and this ROM depends on it. Nothing was written. Replug the phone and try again."
+            }
+        }
+        val maxDownloadSize = usbManager.getMaxDownloadSizeBytes()
+        _flashState.update {
+            it.copy(
+                totalPartitions = actions.size,
+                activityEvents = it.activityEvents + "Fastboot max-download-size=${FormatUtils.formatBytes(maxDownloadSize)}, A/B=${isAbDevice ?: "n/a"} (${actions.size} actions)"
+            )
+        }
+
+        val neededImages = actions.mapNotNullTo(LinkedHashSet<String>()) { it.imageName() }
+        val stageDir = File(app.noBackupFilesDir, MIFLASH_STAGE_DIR)
+        stageDir.deleteRecursively()
+        try {
+            val staged = if (inspection.packageType == RomPackageType.TGZ_FASTBOOT ||
+                inspection.packageType == RomPackageType.ZIP_FASTBOOT
+            ) {
+                try {
+                    stageMiFlashImages(rom, neededImages, stageDir, ::stopRequested)
+                } catch (e: Exception) {
+                    if (stopRequested()) throw stopped()
+                    throw e
+                }
+            } else {
+                emptyMap()
+            }
+            // Every image must be complete before the first write (audit B-10).
+            requireImagesReady(inspection, neededImages, staged)
+
+            val baseOffset = if (staged.isNotEmpty()) 0.25f else 0f
+            actions.forEachIndexed { idx, action ->
+                // Pause and Cancel act only between steps: a running write is never cut (audit B-03).
+                if (flashPaused && !stopRequested()) {
+                    _flashState.update { it.copy(statusMessage = "Flashing paused between steps.") }
+                }
+                while (flashPaused && !stopRequested()) delay(150L)
+                if (stopRequested()) throw stopped()
+
+                fun updateStepProgress(stepFraction: Float) {
+                    val overall = baseOffset + (1f - baseOffset) * ((idx + stepFraction) / actions.size.coerceAtLeast(1).toFloat())
+                    val clamped = overall.coerceIn(0f, 1f)
+                    _flashState.update { it.copy(progress = clamped) }
+                    FlashForegroundService.update(
+                        app,
+                        opTitle,
+                        "${_flashState.value.currentPartition} (${(clamped * 100f).toInt()}%)",
+                        (clamped * 100f).toInt()
+                    )
+                }
+
+                if (action is FastbootAction.SkippedNotice) {
+                    _flashState.update {
+                        it.copy(completedPartitions = idx, activityEvents = it.activityEvents + "Note: ${action.reason}")
+                    }
+                } else {
+                    // The phone may have been swapped while extracting, paused or rebooting (audit B-18).
+                    requireSameTarget(target)
+                    // Not even a cleared ViewModel cuts a command the phone is already executing.
+                    withContext(NonCancellable) {
+                        runMiFlashAction(action, idx, actions, inspection, staged, ::updateStepProgress)
+                    }
+                    if (action !is FastbootAction.RebootTarget) writtenSteps++
+                }
+                updateStepProgress(1f)
+            }
+
+            if (state.autoReboot && actions.none { it is FastbootAction.RebootTarget && it.target.isBlank() }) {
+                if (stopRequested()) return "All steps had already run when Cancel was pressed. The phone was not rebooted."
                 _flashState.update {
-                    it.copy(isRunning = false, errorMessage = err.message ?: "Fastboot flashing failed")
+                    it.copy(
+                        currentPartition = "Rebooting",
+                        statusMessage = "Rebooting target device to system...",
+                        activityEvents = it.activityEvents + "reboot"
+                    )
+                }
+                usbManager.rebootDevice("")
+            }
+            return if (fullRom) "ROM flashing completed successfully (${state.flashMode.title})."
+            else "Flashed ${state.singlePartitionName.trim()} successfully."
+        } finally {
+            stageDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun runMiFlashAction(
+        action: FastbootAction,
+        step: Int,
+        actions: List<FastbootAction>,
+        inspection: UnifiedRomInspection,
+        staged: Map<String, File>,
+        onProgress: (Float) -> Unit
+    ) {
+        val resolver = getApplication<Application>().contentResolver
+        fun announce(partition: String, status: String) {
+            _flashState.update {
+                it.copy(
+                    currentPartition = partition,
+                    completedPartitions = step,
+                    statusMessage = if (flashCancelRequested) it.statusMessage else status,
+                    activityEvents = it.activityEvents + action.displayLabel()
+                )
+            }
+        }
+        fun openImage(name: String): () -> InputStream? = {
+            staged[name]?.inputStream() ?: inspection.imageDocumentUris[name]?.let { resolver.openInputStream(it) }
+        }
+
+        when (action) {
+            is FastbootAction.Flash -> {
+                announce(action.partition, "Flashing ${action.partition}...")
+                val size = staged[action.imageFileName]?.length() ?: action.sizeBytes
+                val open = openImage(action.imageFileName)
+                var partition = action.partition
+                // FastbootD neither resolves slots nor grows logical partitions by itself (audit B-19).
+                if (isUserspaceFastboot()) {
+                    partition = slotTarget(partition)
+                    if (usbManager.getFastbootVar("is-logical:$partition").trim().equals("yes", ignoreCase = true)) {
+                        val expanded = (open() ?: error("Unable to open ${action.imageFileName}")).use {
+                            SparseChunkHelper.computeTargetPartitionSize(it, size)
+                        }
+                        usbManager.executeFastbootRawCommand("resize-logical-partition:$partition:$expanded").getOrThrow()
+                    }
+                }
+                // Splits by the limit of the device as it is now: bootloader and FastbootD differ (audit B-07).
+                usbManager.flashPartitionChunked(
+                    partition = partition,
+                    totalBytes = size,
+                    openStream = FlashScriptParser.wrapStreamWithAvbPatch(open, action.disableVerity, action.disableVerification),
+                    onProgress = onProgress,
+                    onInfo = { info -> if (!flashCancelRequested) _flashState.update { it.copy(statusMessage = info) } }
+                ).getOrThrow()
+                // Free the staged copy once no later step needs it (A/B scripts flash both _a and _b).
+                if (actions.drop(step + 1).none { it.imageName() == action.imageFileName }) staged[action.imageFileName]?.delete()
+            }
+
+            is FastbootAction.Erase -> {
+                announce("erase ${action.partition}", "Erasing ${action.partition}...")
+                val partition = if (isUserspaceFastboot()) slotTarget(action.partition) else action.partition
+                usbManager.executeErasePartition(partition).getOrThrow()
+            }
+
+            is FastbootAction.SetActiveSlot -> {
+                announce("slot ${action.slot}", "Setting active slot '${action.slot}'...")
+                usbManager.executeSetActiveSlot(action.slot).getOrThrow()
+            }
+
+            is FastbootAction.OemCommand -> {
+                announce(action.displayLabel(), "Running fastboot ${action.displayLabel()}...")
+                // `flashing lock` is its own command; sent as `oem flashing lock` the bootloader rejects it.
+                if (TgzRomParser.isFlashingCommand(action.command)) {
+                    usbManager.executeFastbootRawCommand(action.command.trim()).getOrThrow()
+                } else {
+                    usbManager.executeOemCommand(action.command).getOrThrow()
+                }
+            }
+
+            is FastbootAction.RebootTarget -> {
+                announce(action.summaryLabel(), "Executing ${action.summaryLabel()}...")
+                rebootAndWait(action.target)
+            }
+
+            is FastbootAction.DeleteLogical -> {
+                announce("delete-logical ${action.partition}", "Deleting logical partition ${action.partition}...")
+                val result = usbManager.executeFastbootRawCommand("delete-logical-partition:${action.partition}")
+                handleMiFlashDeleteResult(action.partition, result)
+            }
+
+            is FastbootAction.CreateLogical -> {
+                announce("create-logical ${action.partition}", "Creating logical partition ${action.partition}...")
+                usbManager.executeFastbootRawCommand("create-logical-partition:${action.partition}:${action.sizeBytes}").getOrThrow()
+            }
+
+            is FastbootAction.ResizeLogical -> {
+                announce("resize-logical ${action.partition}", "Resizing logical partition ${action.partition}...")
+                val partition = if (isUserspaceFastboot()) slotTarget(action.partition) else action.partition
+                usbManager.executeFastbootRawCommand("resize-logical-partition:$partition:${action.sizeBytes}").getOrThrow()
+            }
+
+            is FastbootAction.WipeSuper -> {
+                announce("wipe-super", "Wiping super dynamic partition...")
+                // `update-super` exists only in FastbootD (AOSP UpdateSuperTask): the image is uploaded, not flashed.
+                val fromBootloader = !isUserspaceFastboot()
+                if (fromBootloader) rebootAndWait("fastboot")
+                val superName = usbManager.getFastbootVar("super-partition-name").trim().ifBlank { "super" }
+                val fb = usbManager.getActiveFastbootDevice() ?: error("The phone disconnected before the super wipe.")
+                val size = staged[action.imageFileName]?.length() ?: action.sizeBytes
+                val stream = openImage(action.imageFileName)() ?: error("Cannot open ${action.imageFileName}")
+                val upload = stream.use {
+                    fb.downloadData(it, size) { sent, total -> onProgress(sent.toFloat() / total.coerceAtLeast(1L).toFloat()) }
+                }
+                check(upload.isSuccess) { "Could not upload the super layout: ${upload.payload}" }
+                usbManager.executeFastbootRawCommand("update-super:$superName:wipe").getOrThrow()
+                // The script carries on where it was: its next flashes may be bootloader partitions.
+                if (fromBootloader && actions.getOrNull(step + 1) !is FastbootAction.RebootTarget) rebootAndWait("bootloader")
+            }
+
+            FastbootAction.SnapshotCancel -> {
+                announce("snapshot-update", "Cancelling pending virtual A/B snapshot...")
+                usbManager.executeFastbootRawCommand("snapshot-update:cancel")
+            }
+
+            is FastbootAction.SkippedNotice -> Unit
+        }
+    }
+
+    private suspend fun rebootAndWait(target: String) {
+        usbManager.rebootDevice(target).getOrThrow()
+        val userspace = target.equals("fastboot", ignoreCase = true)
+        if (!userspace && !target.equals("bootloader", ignoreCase = true)) return
+        if (!flashCancelRequested) {
+            _flashState.update {
+                it.copy(statusMessage = if (userspace) "Waiting for FastbootD reconnection..." else "Waiting for Bootloader reconnection...")
+            }
+        }
+        usbManager.waitForFastbootTransition(expectUserspace = userspace, timeoutMs = 45_000L)
+            ?: error("Timed out waiting for USB OTG reconnection after reboot-$target")
+    }
+
+    /** Codename, FastbootD and anti-rollback checks against the phone as it answers right now. */
+    private suspend fun verifyMiFlashTarget(
+        inspection: UnifiedRomInspection,
+        relocks: Boolean,
+        fullRom: Boolean
+    ): FlashTarget {
+        val fb = usbManager.getActiveFastbootDevice() ?: error("The phone is no longer connected in Fastboot mode.")
+        val product = fb.getVariable("product").orEmpty().trim().ifBlank { deviceState.value.codename }
+        val fastbootd = fullRom && fb.getVariable("is-userspace").orEmpty().trim().equals("yes", ignoreCase = true)
+        var arb = ""
+        if (inspection.antiRollbackRequired.isNotBlank() || relocks) {
+            var answer = fb.sendCommand("getvar:anti", FastbootConstants.FAST_QUERY_TIMEOUT_MS)
+            if (answer.type != ResponseType.OKAY && answer.type != ResponseType.FAIL) {
+                answer = fb.sendCommand("getvar:anti", FastbootConstants.FAST_QUERY_TIMEOUT_MS)
+            }
+            arb = FlashPreflight.deviceArbFrom(
+                answered = answer.type == ResponseType.OKAY || answer.type == ResponseType.FAIL,
+                value = if (answer.isSuccess) answer.payload else "",
+                relocks = relocks
+            )
+        }
+        FlashPreflight.blockReason(
+            inspection.targetProductCodename, inspection.antiRollbackRequired, product, arb, relocks, fastbootd
+        )?.let { error(it) }
+        return FlashTarget(readSerial(fb), product)
+    }
+
+    private suspend fun requireSameTarget(target: FlashTarget) {
+        val fb = usbManager.getActiveFastbootDevice() ?: error("The phone disconnected. Reconnect it and start again.")
+        val product = fb.getVariable("product").orEmpty().trim()
+        check(FlashPreflight.isSameTarget(target.serial, target.product, readSerial(fb), product)) {
+            "A different phone is connected now. Flashing stopped before writing to it."
+        }
+    }
+
+    private suspend fun readSerial(fb: FastbootDevice): String =
+        fb.getVariable("serialno").orEmpty().trim().ifBlank { fb.serialNumber }
+
+    /** True, false, or null when the phone would not say whether it has A/B slots. */
+    private suspend fun readAbLayout(): Boolean? {
+        val count = usbManager.getFastbootVar("slot-count").trim().toIntOrNull()
+            ?: usbManager.getFastbootVar("slot-count").trim().toIntOrNull()
+        if (count != null) return count >= 2
+        return when (usbManager.getFastbootVar("has-slot:boot").trim().lowercase()) {
+            "yes" -> true
+            "no" -> false
+            else -> null
+        }
+    }
+
+    private suspend fun isUserspaceFastboot(): Boolean =
+        usbManager.getFastbootVar("is-userspace").trim().equals("yes", ignoreCase = true)
+
+    /** What PC fastboot does in FastbootD: an unsuffixed slotted partition means the current slot. */
+    private suspend fun slotTarget(partition: String): String {
+        if (partitionSlot(partition) != null ||
+            !usbManager.getFastbootVar("has-slot:$partition").trim().equals("yes", ignoreCase = true)
+        ) return partition
+        val slot = usbManager.getFastbootVar("current-slot").trim().removePrefix("_").lowercase()
+        check(slot == "a" || slot == "b") { "Could not read the active slot for $partition." }
+        return "${partition}_$slot"
+    }
+
+    private fun FastbootAction.imageName(): String? = when (this) {
+        is FastbootAction.Flash -> imageFileName
+        is FastbootAction.WipeSuper -> imageFileName
+        else -> null
+    }
+
+    private fun FastbootAction.namesSlot(): Boolean = when (this) {
+        is FastbootAction.SetActiveSlot -> true
+        is FastbootAction.Flash -> partitionSlot(partition) != null
+        is FastbootAction.Erase -> partitionSlot(partition) != null
+        else -> false
+    }
+
+    private fun stageMiFlashImages(
+        rom: SelectedRom,
+        neededImages: Set<String>,
+        stageDir: File,
+        isCancelled: () -> Boolean
+    ): Map<String, File> {
+        val inspection = rom.inspection
+        stageDir.mkdirs()
+        val neededBytes = neededImages.sumOf { inspection.imageEntries[it] ?: 0L }
+        reserveStagingSpace(stageDir, neededBytes)
+        _flashState.update {
+            it.copy(
+                currentPartition = "Extracting",
+                statusMessage = if (flashCancelRequested) it.statusMessage else "Streaming archive images safely to scratch storage...",
+                activityEvents = it.activityEvents + "Staging ${neededImages.size} partition image(s)..."
+            )
+        }
+
+        val total = neededBytes.coerceAtLeast(1L).toFloat()
+        var finishedBytes = 0L
+        var lastName = ""
+        var lastWritten = 0L
+        var shownStep = -1
+        val onFile: (String, Long, Long) -> Unit = { name, written, _ ->
+            if (name != lastName) {
+                finishedBytes += lastWritten
+                lastName = name
+            }
+            lastWritten = written
+            val fraction = ((finishedBytes + written) / total).coerceIn(0f, 1f)
+            val step = (fraction * 400).toInt()
+            if (step != shownStep) {
+                shownStep = step
+                _flashState.update {
+                    it.copy(currentPartition = "Staging ${name.substringAfterLast('/')}", progress = fraction * 0.25f)
                 }
             }
         }
+        val stream = getApplication<Application>().contentResolver.openInputStream(rom.uri)
+            ?: error("Could not reopen Fastboot ROM archive")
+        return stream.use {
+            if (inspection.packageType == RomPackageType.ZIP_FASTBOOT) {
+                MiFlashRomManager.extractZipSelectedToDirectory(it, neededImages, stageDir, isCancelled, onFile)
+            } else {
+                TgzRomParser.extractSelectedToDirectory(it, neededImages, stageDir, isCancelled, onFile)
+            }
+        }
     }
 
-    private suspend fun flashLocalFileRespectingSparse(
-        partition: String,
-        file: java.io.File,
-        maxDownloadSize: Long,
-        sliceWorkDir: java.io.File,
-        onProgress: (Float) -> Unit
-    ) {
-        val len = file.length()
-        if (len <= maxDownloadSize) {
-            file.inputStream().buffered(64 * 1024).use { fis ->
-                usbManager.flashPartitionStream(partition, len, fis, onProgress).getOrThrow()
-            }
-            return
+    /** Staging lives in non-purgeable storage; the space is checked and reserved before extraction starts. */
+    private fun reserveStagingSpace(dir: File, neededBytes: Long) {
+        if (neededBytes <= 0L) return
+        val storage = getApplication<Application>().getSystemService(StorageManager::class.java)
+        val volume = storage.getUuidForPath(dir)
+        val wanted = neededBytes + STAGING_MARGIN_BYTES
+        val free = storage.getAllocatableBytes(volume)
+        check(free >= wanted) {
+            "Insufficient free space (${FormatUtils.formatBytes(free)} free, need ${FormatUtils.formatBytes(wanted)}). Pick an extracted ROM folder instead."
         }
+        // Drops cached files of other apps now if that is what makes the room.
+        storage.allocateBytes(volume, wanted)
+    }
 
-        // Uses SparseChunkHelper (supports both already-sparse resparsing & raw->sparse on-the-fly chunking)
-        usbManager.flashPartitionChunked(
-            partition = partition,
-            totalBytes = len,
-            openStream = { file.inputStream().buffered(64 * 1024) },
-            onProgress = onProgress,
-            onInfo = { info ->
-                _flashState.update { it.copy(statusMessage = info) }
+    private fun requireImagesReady(
+        inspection: UnifiedRomInspection,
+        neededImages: Set<String>,
+        staged: Map<String, File>
+    ) {
+        val resolver = getApplication<Application>().contentResolver
+        for (name in neededImages) {
+            val size = inspection.imageEntries[name] ?: 0L
+            val uri = inspection.imageDocumentUris[name]
+            val ready = size > 0L && if (uri == null) {
+                staged[name]?.length() == size
+            } else {
+                runCatching { resolver.openInputStream(uri)?.use { true } == true }.getOrDefault(false)
             }
-        ).getOrThrow()
-        onProgress(1f)
+            check(ready) { "Image ${name.substringAfterLast('/')} is missing or incomplete. Nothing was written." }
+        }
+    }
+
+    /** Staging copies (gigabytes) left behind by a killed process. */
+    private fun cleanUpFlashLeftovers() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (UsbHub.isBusy.value) return@launch
+            File(app.noBackupFilesDir, MIFLASH_STAGE_DIR).deleteRecursively()
+            File(app.cacheDir, MIFLASH_STAGE_DIR).deleteRecursively() // where earlier versions staged
+        }
     }
 
     fun pauseFastbootFlash() {
-        if (!_flashState.value.isRunning) return
+        if (!_flashState.value.isRunning || flashCancelRequested) return
         flashPaused = true
-        _flashState.update { it.copy(isPaused = true, statusMessage = "Flashing paused between steps.") }
+        _flashState.update { it.copy(isPaused = true, statusMessage = "Will pause after this step...") }
     }
 
     fun resumeFastbootFlash() {
@@ -1355,13 +1590,13 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelFastbootFlash() {
+        if (!_flashState.value.isRunning) return
+        // The job is never cancelled: a write in progress finishes on the phone anyway, so the lock, the notification
+        // and the "do not unplug" protection stay until it has, and nothing after it is started (audit B-03).
+        flashCancelRequested = true
         flashPaused = false
-        flashJob?.cancel()
-        flashJob = null
-        FlashForegroundService.stop(getApplication())
-        java.io.File(getApplication<Application>().cacheDir, "miflash_stage").deleteRecursively()
         _flashState.update {
-            it.copy(isRunning = false, isPaused = false, statusMessage = "Flashing cancelled.", errorMessage = null)
+            it.copy(isPaused = false, statusMessage = "Cancelling after the current step… Keep the cable connected.")
         }
     }
 
@@ -1380,6 +1615,38 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         appendAssistantLog("Sideload mode set to: ${mode.label}")
     }
 
+    private fun clearAssistantIdentity() {
+        _assistantState.update {
+            if (!it.deviceInfo.isLoaded && it.allowedRoms.isEmpty()) {
+                it
+            } else {
+                it.copy(
+                    deviceInfo = MiAssistantDeviceInfo(),
+                    allowedRoms = emptyList(),
+                    deviceCodename = "—",
+                    deviceMiuiVersion = "—",
+                    statusMessage = if (it.isRunning || it.isComplete) it.statusMessage else AssistantTaskState().statusMessage
+                )
+            }
+        }
+    }
+
+    /** Always asks the phone: a cached identity may belong to another phone or to the ROM before an update. */
+    private suspend fun readFreshAssistantInfo(): MiAssistantDeviceInfo {
+        val info = MiAssistantClient.requireUsableInfo(usbManager.readMiAssistantDeviceInfo().getOrThrow())
+        _assistantState.update {
+            it.copy(deviceInfo = info, deviceCodename = info.device, deviceMiuiVersion = info.version)
+        }
+        return info
+    }
+
+    /** The Validate ticket is bound to one serial number, and hashing plus the erase dialog take minutes. */
+    private suspend fun isStillSamePhone(connection: Any?, info: MiAssistantDeviceInfo): Boolean {
+        if (connection == null || UsbHub.adbDeviceFlow.value !== connection) return false
+        if (info.serialNumber.isBlank()) return true
+        return usbManager.runMiAssistantCommand("getsn:").getOrNull()?.trim() == info.serialNumber.trim()
+    }
+
     fun readAssistantDeviceInfo() {
         if (deviceState.value.mode != ConnectionMode.MI_ASSISTANT) {
             _assistantState.update {
@@ -1390,22 +1657,20 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _assistantState.update { it.copy(isLoadingInfo = true, errorMessage = null) }
             appendAssistantLog("Querying Mi-Assistant device telemetry...")
-            UsbHub.runExclusive("Reading device info") { usbManager.readMiAssistantDeviceInfo().getOrThrow() }.fold(
+            UsbHub.runExclusive("Reading device info") { readFreshAssistantInfo() }.fold(
                 onSuccess = { info ->
                     appendAssistantLog("Read device info: ${info.device} • ${info.version} (Zone ${info.romZone}, SN ${info.serialNumber})")
                     _assistantState.update {
                         it.copy(
                             isLoadingInfo = false,
-                            deviceInfo = info,
-                            deviceCodename = info.device.ifBlank { it.deviceCodename },
-                            deviceMiuiVersion = info.version.ifBlank { it.deviceMiuiVersion },
-                            statusMessage = "Connected: ${info.device.uppercase()} • ${info.version.ifBlank { "Mi-Recovery" }}"
+                            statusMessage = "Connected: ${info.device.uppercase()} • ${info.version}"
                         )
                     }
                 },
                 onFailure = { err ->
                     val msg = err.message ?: "Could not read Mi-Assistant device info"
                     appendAssistantLog("Read info failed: $msg")
+                    clearAssistantIdentity()
                     _assistantState.update { it.copy(isLoadingInfo = false, errorMessage = msg) }
                 }
             )
@@ -1420,27 +1685,24 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            _assistantState.update { it.copy(isCheckingRoms = true, errorMessage = null) }
-            var info = _assistantState.value.deviceInfo
-            if (!info.isLoaded) {
-                info = UsbHub.runExclusive("Reading device info") {
-                    usbManager.readMiAssistantDeviceInfo().getOrThrow()
-                }.getOrElse { err ->
-                    _assistantState.update {
-                        it.copy(isCheckingRoms = false, errorMessage = err.message ?: "Failed reading device telemetry")
-                    }
-                    return@launch
-                }
+            _assistantState.update { it.copy(isCheckingRoms = true, errorMessage = null, allowedRoms = emptyList()) }
+            val connection = UsbHub.adbDeviceFlow.value
+            val info = UsbHub.runExclusive("Reading device info") { readFreshAssistantInfo() }.getOrElse { err ->
+                clearAssistantIdentity()
                 _assistantState.update {
-                    it.copy(
-                        deviceInfo = info,
-                        deviceCodename = info.device.ifBlank { it.deviceCodename },
-                        deviceMiuiVersion = info.version.ifBlank { it.deviceMiuiVersion }
-                    )
+                    it.copy(isCheckingRoms = false, errorMessage = err.message ?: "Failed reading device telemetry")
                 }
+                return@launch
             }
             appendAssistantLog("Checking permitted official Recovery ROMs on update.miui.com for ${info.device}...")
-            assistantClient.findFlashableRoms(info).fold(
+            val found = assistantClient.findFlashableRoms(info)
+            if (UsbHub.adbDeviceFlow.value !== connection) {
+                _assistantState.update {
+                    it.copy(isCheckingRoms = false, errorMessage = "The phone changed while checking. Run the check again.")
+                }
+                return@launch
+            }
+            found.fold(
                 onSuccess = { roms ->
                     appendAssistantLog("Server returned ${roms.size} flashable Recovery ROM(s) for ${info.device}.")
                     _assistantState.update {
@@ -1472,7 +1734,10 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            _assistantState.update { it.copy(isRunning = true, errorMessage = null, statusMessage = "Executing $label...") }
+            _assistantState.update {
+                // A blank phase label marks a command (not a transfer): no progress bar or Cancel Sideload.
+                it.copy(isRunning = true, isComplete = false, sideloadPhaseLabel = "", errorMessage = null, statusMessage = "Executing $label...")
+            }
             appendAssistantLog("Sending Mi-Assistant command: $command")
             UsbHub.runExclusive(label) { usbManager.runMiAssistantCommand(command).getOrThrow() }.fold(
                 onSuccess = { reply ->
@@ -1495,6 +1760,12 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectRecoveryRom(uri: Uri, displayName: String) {
+        // The progress card and erase dialog name the file being sent; it must not change under them.
+        if (_assistantState.value.isRunning) {
+            _snackbarMessage.value = "A Mi Assistant operation is running. Pick the ROM again when it ends."
+            return
+        }
+        inspectJob?.cancel()
         _assistantState.update {
             it.copy(
                 selectedRomUri = uri.toString(),
@@ -1508,7 +1779,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 isComplete = false
             )
         }
-        viewModelScope.launch {
+        inspectJob = viewModelScope.launch {
             val resolver = getApplication<Application>().contentResolver
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1517,6 +1788,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     } ?: error("Unable to open selected ZIP")
                 }
             }
+            // A newer selection replaced this one while it was being read.
+            if (_assistantState.value.selectedRomUri != uri.toString()) return@launch
             result.fold(
                 onSuccess = { info ->
                     if (info.isValidZip) {
@@ -1559,250 +1832,290 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
             _snackbarMessage.value = "Select an official Xiaomi Recovery ROM (.zip) first"
             return
         }
-        if (!state.romValid) {
-            _assistantState.update {
-                it.copy(errorMessage = state.errorMessage ?: "Selected file is not a valid Recovery ROM (.zip).")
-            }
-            return
+        val refusal = when {
+            !state.romValid -> state.errorMessage ?: "Selected file is not a valid Recovery ROM (.zip)."
+            deviceState.value.mode != ConnectionMode.MI_ASSISTANT ->
+                "Connect phone in Mi-Assistant mode (Volume Up + Power -> Connect with MiAssistant)."
+            UsbHub.isBusy.value -> "Another USB operation is running (${UsbHub.busyReason.value ?: "busy"})."
+            else -> null
         }
-        if (deviceState.value.mode != ConnectionMode.MI_ASSISTANT) {
-            _assistantState.update {
-                it.copy(errorMessage = "Connect phone in Mi-Assistant mode (Volume Up + Power -> Connect with MiAssistant).")
-            }
+        if (refusal != null) {
+            // Also as a snackbar: the card with the error is at the top, out of sight from the button.
+            _assistantState.update { it.copy(errorMessage = refusal) }
+            _snackbarMessage.value = refusal
             return
         }
 
-        if (UsbHub.isBusy.value) {
-            _assistantState.update {
-                it.copy(errorMessage = "Another USB operation is running (${UsbHub.busyReason.value ?: "busy"}).")
-            }
-            return
-        }
         val app = getApplication<Application>()
         val uri = Uri.parse(state.selectedRomUri)
         sideloadJob?.cancel()
         sideloadJob = viewModelScope.launch {
-            FlashForegroundService.start(app, "Mi Assistant Sideload", "Inspecting Recovery ROM...", 0)
-            val lockResult = UsbHub.runExclusive("Mi Assistant Sideload") {
-                _assistantState.update {
-                    it.copy(
-                        isRunning = true,
-                        isComplete = false,
-                        errorMessage = null,
-                        progress = 0f,
-                        sideloadPhaseLabel = "Preparing",
-                        statusMessage = "Inspecting file size & Recovery session..."
-                    )
-                }
-                appendAssistantLog("Starting Mi-Assistant sideload (${state.sideloadMode.label})...")
-
-                val resolver = app.contentResolver
-                val totalSize = withContext(Dispatchers.IO) {
-                    val queried = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-                        val idx = c.getColumnIndex(OpenableColumns.SIZE)
-                        if (c.moveToFirst() && idx >= 0 && !c.isNull(idx)) c.getLong(idx) else -1L
-                    } ?: -1L
-                    val descriptorSize = if (queried > 0L) -1L else {
-                        resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-                    }
-                    resolveValidContentLength(queried, descriptorSize)
-                }
-
-                if (totalSize <= 0L) {
+            var bufferedCopy: java.io.File? = null
+            var notified = ""
+            fun notifyProgress(phase: String, percent: Int) {
+                val key = "$phase|$percent"
+                if (key == notified || !isActive) return
+                notified = key
+                FlashForegroundService.update(app, SIDELOAD_NOTIFICATION_TITLE, if (percent < 0) phase else "$phase • $percent%", percent)
+            }
+            FlashForegroundService.start(app, SIDELOAD_NOTIFICATION_TITLE, "Inspecting Recovery ROM...", 0)
+            try {
+                val lockResult = UsbHub.runExclusive("Mi Assistant Sideload") {
                     _assistantState.update {
-                        it.copy(isRunning = false, errorMessage = "Unable to determine ROM file size for sideloading.")
+                        it.copy(
+                            isRunning = true,
+                            isComplete = false,
+                            errorMessage = null,
+                            progress = 0f,
+                            sideloadPhaseLabel = "Preparing",
+                            statusMessage = "Inspecting file size & Recovery session..."
+                        )
                     }
-                    return@runExclusive
-                }
+                    appendAssistantLog("Starting Mi-Assistant sideload (${state.sideloadMode.label})...")
 
-                var validateToken: String? = null
-                if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
-                    var devInfo = _assistantState.value.deviceInfo
-                    if (!devInfo.isLoaded) {
+                    val resolver = app.contentResolver
+                    val queriedSize = withContext(Dispatchers.IO) {
+                        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (c.moveToFirst() && idx >= 0 && !c.isNull(idx)) c.getLong(idx) else -1L
+                        } ?: -1L
+                    }
+
+                    // Some document providers hand out a pipe (or no descriptor at all). Buffer those into a cache
+                    // file: the block-addressed sideload and Xiaomi's Validate ticket both need a seekable file.
+                    val seekable = withContext(Dispatchers.IO) {
+                        runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize >= 0L } }.getOrNull() == true
+                    }
+                    if (!seekable) {
+                        _assistantState.update {
+                            it.copy(sideloadPhaseLabel = "Buffering package", statusMessage = "Copying the package to app storage...")
+                        }
+                        val target = java.io.File(app.cacheDir, "assistant_sideload.zip")
+                        bufferedCopy = target
+                        try {
+                            MiAssistantClient.copyToFile(
+                                open = { resolver.openInputStream(uri) ?: error("Cannot open ROM stream") },
+                                target = target,
+                                expectedBytes = queriedSize
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ensureActive()
+                            _assistantState.update { it.copy(isRunning = false, errorMessage = e.message ?: "Could not copy the ROM") }
+                            return@runExclusive
+                        }
+                    }
+
+                    val totalSize = bufferedCopy?.length() ?: withContext(Dispatchers.IO) {
+                        val descriptorSize = if (queriedSize > 0L) -1L else {
+                            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                        }
+                        resolveValidContentLength(queriedSize, descriptorSize)
+                    }
+                    if (totalSize <= 0L) {
+                        _assistantState.update {
+                            it.copy(isRunning = false, errorMessage = "Unable to determine ROM file size for sideloading.")
+                        }
+                        return@runExclusive
+                    }
+
+                    var validateToken: String? = null
+                    if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
                         _assistantState.update {
                             it.copy(sideloadPhaseLabel = "Reading Device Info", statusMessage = "Reading Mi-Assistant telemetry...")
                         }
-                        devInfo = usbManager.readMiAssistantDeviceInfo().getOrElse { err ->
-                            val msg = err.message ?: "Failed reading device info from Mi-Recovery"
+                        val connection = UsbHub.adbDeviceFlow.value
+                        val devInfo = try {
+                            readFreshAssistantInfo()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val msg = e.message ?: "Failed reading device info from Mi-Recovery"
                             appendAssistantLog("Error: $msg")
+                            clearAssistantIdentity()
                             _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
                             return@runExclusive
                         }
-                        _assistantState.update {
-                            it.copy(
-                                deviceInfo = devInfo,
-                                deviceCodename = devInfo.device.ifBlank { it.deviceCodename },
-                                deviceMiuiVersion = devInfo.version.ifBlank { it.deviceMiuiVersion }
-                            )
-                        }
-                    }
 
-                    _assistantState.update {
-                        it.copy(sideloadPhaseLabel = "Computing MD5 / SHA-1", statusMessage = "Calculating MD5 & SHA-1 checksums (${FormatUtils.formatBytes(totalSize)})...")
-                    }
-                    appendAssistantLog("Computing MD5 + SHA-1 for ${state.selectedRomName}...")
-                    val hashes = runCatching {
-                        resolver.openInputStream(uri)?.use { stream ->
-                            assistantClient.computeMd5AndSha1(
-                                stream = stream,
-                                totalBytes = totalSize,
-                                onProgress = { hp ->
-                                    _assistantState.update {
-                                        it.copy(
-                                            progress = hp * 0.2f,
-                                            statusMessage = "Hashing Recovery ZIP (${(hp * 100).toInt()}%)..."
-                                        )
-                                    }
-                                },
-                                isCancelled = { !isActive }
-                            )
-                        } ?: error("Unable to open ROM stream for checksum verification")
-                    }.getOrElse { err ->
-                        _assistantState.update { it.copy(isRunning = false, errorMessage = err.message ?: "Checksum failed") }
-                        return@runExclusive
-                    }
-                    appendAssistantLog("MD5: ${hashes.md5.take(12)}... • SHA1: ${hashes.sha1.take(12)}...")
-
-                    _assistantState.update {
-                        it.copy(
-                            sideloadPhaseLabel = "Server Verification",
-                            statusMessage = "Verifying package signature with update.miui.com..."
-                        )
-                    }
-                    val verified = assistantClient.verifyPackageForDevice(devInfo, hashes.md5, hashes.sha1).getOrElse { err ->
-                        val msg = err.message ?: "Xiaomi server rejected Recovery ROM validation"
-                        appendAssistantLog("Validation failed: $msg")
-                        _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
-                        return@runExclusive
-                    }
-                    validateToken = verified.validateToken
-                    // The server's erase flag is a data-loss warning: pause and require an explicit decision for
-                    // THIS device and package (flag "0" = no erase; anything else, including unknown, asks).
-                    if (verified.eraseWarning) {
-                        val decision = CompletableDeferred<Boolean>()
-                        eraseDecision = decision
                         _assistantState.update {
-                            it.copy(
-                                eraseConfirm = EraseConfirm(it.deviceCodename, it.selectedRomName, verified.eraseFlag.ifBlank { "unknown" }),
-                                statusMessage = "Waiting for your decision: this package may erase data"
-                            )
+                            it.copy(sideloadPhaseLabel = "Computing MD5 / SHA-1", statusMessage = "Calculating MD5 & SHA-1 checksums (${FormatUtils.formatBytes(totalSize)})...")
                         }
-                        val accepted = try { decision.await() } finally {
-                            eraseDecision = null
-                            _assistantState.update { it.copy(eraseConfirm = null) }
-                        }
-                        if (!accepted) {
-                            appendAssistantLog("Sideload stopped: data-erase warning was declined.")
-                            _assistantState.update { it.copy(isRunning = false, errorMessage = "Cancelled - nothing was sent to the phone.") }
+                        appendAssistantLog("Computing MD5 + SHA-1 for ${state.selectedRomName}...")
+                        val hashes = try {
+                            (bufferedCopy?.inputStream() ?: resolver.openInputStream(uri))?.use { stream ->
+                                assistantClient.computeMd5AndSha1(
+                                    stream = stream,
+                                    totalBytes = totalSize,
+                                    onProgress = { hp ->
+                                        if (isActive) {
+                                            _assistantState.update {
+                                                it.copy(
+                                                    progress = hp * 0.2f,
+                                                    statusMessage = "Hashing Recovery ZIP (${(hp * 100).toInt()}%)..."
+                                                )
+                                            }
+                                            notifyProgress("Checking package", (hp * 20).toInt())
+                                        }
+                                    },
+                                    isCancelled = { !isActive }
+                                )
+                            } ?: error("Unable to open ROM stream for checksum verification")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ensureActive()
+                            _assistantState.update { it.copy(isRunning = false, errorMessage = e.message ?: "Checksum failed") }
                             return@runExclusive
                         }
-                        appendAssistantLog("User accepted the data-erase warning.")
-                    }
-                    appendAssistantLog("Server issued RSA Validate ticket (Erase=${verified.eraseFlag.ifBlank { "unknown" }}).")
-                }
+                        appendAssistantLog("MD5: ${hashes.md5.take(12)}... • SHA1: ${hashes.sha1.take(12)}...")
 
-            // Use seekable FileChannel random-access block sideload when ParcelFileDescriptor is supported
-            val pfd = withContext(Dispatchers.IO) {
-                runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
-            }
-
-            if (pfd != null) {
-                val channelRes = pfd.use { fd ->
-                    usbManager.sideloadZipChannel(
-                        totalBytes = totalSize,
-                        channelProvider = { java.io.FileInputStream(fd.fileDescriptor).channel },
-                        validateToken = validateToken,
-                        onProgress = { phaseLabel, p ->
-                            val scaled = if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
-                                0.2f + p * 0.8f
-                            } else {
-                                p
-                            }
+                        _assistantState.update {
+                            it.copy(
+                                sideloadPhaseLabel = "Server Verification",
+                                statusMessage = "Verifying package signature with update.miui.com..."
+                            )
+                        }
+                        val verified = assistantClient.verifyPackageForDevice(devInfo, hashes.md5, hashes.sha1).getOrElse { err ->
+                            val msg = err.message ?: "Xiaomi server rejected Recovery ROM validation"
+                            appendAssistantLog("Validation failed: $msg")
+                            _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                            return@runExclusive
+                        }
+                        validateToken = verified.validateToken
+                        // The server's erase flag is a data-loss warning: pause and require an explicit decision for
+                        // THIS device and package (flag "0" = no erase; anything else, including unknown, asks).
+                        if (verified.eraseWarning) {
+                            val decision = CompletableDeferred<Boolean>()
+                            eraseDecision = decision
                             _assistantState.update {
                                 it.copy(
-                                    sideloadPhaseLabel = phaseLabel,
-                                    progress = scaled.coerceIn(0f, 1f),
-                                    statusMessage = "$phaseLabel (${(p * 100).toInt()}%)..."
+                                    eraseConfirm = EraseConfirm(it.deviceCodename, it.selectedRomName, verified.eraseFlag.ifBlank { "unknown" }),
+                                    statusMessage = "Waiting for your decision: this package may erase data"
+                                )
+                            }
+                            val accepted = try { decision.await() } finally {
+                                eraseDecision = null
+                                _assistantState.update { it.copy(eraseConfirm = null) }
+                            }
+                            if (!accepted) {
+                                appendAssistantLog("Sideload stopped: data-erase warning was declined.")
+                                _assistantState.update { it.copy(isRunning = false, errorMessage = "Cancelled - nothing was sent to the phone.") }
+                                return@runExclusive
+                            }
+                            appendAssistantLog("User accepted the data-erase warning.")
+                        }
+                        if (!isStillSamePhone(connection, devInfo)) {
+                            val msg = "The phone was disconnected or swapped while preparing. Nothing was sent; start again."
+                            appendAssistantLog(msg)
+                            _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                            return@runExclusive
+                        }
+                        appendAssistantLog("Server issued RSA Validate ticket (Erase=${verified.eraseFlag.ifBlank { "unknown" }}).")
+                    }
+
+                    // Seekable FileChannel random-access block sideload.
+                    val copy = bufferedCopy
+                    val pfd = if (copy != null) null else withContext(Dispatchers.IO) {
+                        runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+                    }
+                    if (copy == null && pfd == null) {
+                        _assistantState.update { it.copy(isRunning = false, errorMessage = "Cannot reopen the selected ROM file.") }
+                        return@runExclusive
+                    }
+                    val channelRes = try {
+                        usbManager.sideloadZipChannel(
+                            totalBytes = totalSize,
+                            channelProvider = { (copy?.inputStream() ?: java.io.FileInputStream(pfd!!.fileDescriptor)).channel },
+                            validateToken = validateToken,
+                            onProgress = { phaseLabel, p ->
+                                // After Cancel the label stays "Cancelling" while the current block finishes.
+                                if (isActive) {
+                                    val scaled = if (state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED) {
+                                        0.2f + p * 0.8f
+                                    } else {
+                                        p
+                                    }.coerceIn(0f, 1f)
+                                    // Without Xiaomi's token recovery reports nothing while it installs: no percentage to show (C-14).
+                                    val blindInstall = validateToken.isNullOrBlank() && phaseLabel.contains("Installing")
+                                    _assistantState.update {
+                                        it.copy(
+                                            sideloadPhaseLabel = phaseLabel,
+                                            progress = scaled,
+                                            statusMessage = if (blindInstall) "$phaseLabel..." else "$phaseLabel (${(p * 100).toInt()}%)..."
+                                        )
+                                    }
+                                    notifyProgress(phaseLabel, if (blindInstall) -1 else (scaled * 100).toInt())
+                                }
+                            },
+                            isCancelled = { !isActive }
+                        )
+                    } finally {
+                        runCatching { pfd?.close() }
+                    }
+                    channelRes.fold(
+                        onSuccess = { msg ->
+                            appendAssistantLog("Sideload finished: $msg")
+                            _assistantState.update {
+                                it.copy(
+                                    isRunning = false,
+                                    isComplete = true,
+                                    progress = 1f,
+                                    sideloadPhaseLabel = "Complete",
+                                    statusMessage = msg
                                 )
                             }
                         },
-                        isCancelled = { !isActive }
+                        onFailure = { err ->
+                            val msg = err.message ?: "Mi-Assistant sideload failed"
+                            appendAssistantLog("Sideload error: $msg")
+                            _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                        }
                     )
                 }
-                channelRes.fold(
-                    onSuccess = { msg ->
-                        appendAssistantLog("Sideload finished: $msg")
-                        _assistantState.update {
-                            it.copy(
-                                isRunning = false,
-                                isComplete = true,
-                                progress = 1f,
-                                sideloadPhaseLabel = "Complete",
-                                statusMessage = msg
-                            )
-                        }
-                    },
-                    onFailure = { err ->
-                        val msg = err.message ?: "Mi-Assistant sideload failed"
-                        appendAssistantLog("Sideload error: $msg")
-                        _assistantState.update { it.copy(isRunning = false, errorMessage = msg) }
+                lockResult.onFailure { err ->
+                    _assistantState.update {
+                        it.copy(isRunning = false, errorMessage = err.message ?: "Mi-Assistant sideload failed")
                     }
-                )
-            } else {
-                val result = usbManager.sideloadZipStream(
-                    totalBytes = totalSize,
-                    streamProvider = { resolver.openInputStream(uri) ?: error("Cannot open ROM stream") },
-                    onProgress = { progress ->
-                        _assistantState.update {
-                            it.copy(
-                                sideloadPhaseLabel = "Transferring",
-                                progress = progress,
-                                statusMessage = "Sideloading ROM package (${(progress * 100).toInt()}%)..."
-                            )
-                        }
-                    },
-                    isCancelled = { !isActive }
-                )
-
-                result.fold(
-                    onSuccess = {
-                        appendAssistantLog("Sideload stream finished cleanly.")
-                        _assistantState.update {
-                            it.copy(
-                                isRunning = false,
-                                isComplete = true,
-                                progress = 1f,
-                                sideloadPhaseLabel = "Complete",
-                                statusMessage = "Recovery ROM sideloaded successfully."
-                            )
-                        }
-                    },
-                    onFailure = { err ->
-                        val msg = err.message ?: "Mi-Assistant sideload failed"
-                        appendAssistantLog("Sideload error: $msg")
-                        _assistantState.update {
-                            it.copy(isRunning = false, errorMessage = msg)
-                        }
+                }
+            } finally {
+                bufferedCopy?.delete()
+                // Also reached on cancel and when the Activity is finished, so the service never outlives the job.
+                FlashForegroundService.stop(app)
+                if (!isActive) {
+                    appendAssistantLog("Sideload cancelled.")
+                    _assistantState.update {
+                        it.copy(isRunning = false, sideloadPhaseLabel = "", eraseConfirm = null, statusMessage = "Sideload cancelled.")
                     }
-                )
-            }
-            }
-            FlashForegroundService.stop(app)
-            lockResult.onFailure { err ->
-                _assistantState.update {
-                    it.copy(isRunning = false, errorMessage = err.message ?: "Mi-Assistant sideload failed")
                 }
             }
         }
     }
 
     fun cancelAssistantSideload() {
-        sideloadJob?.cancel()
-        sideloadJob = null
-        FlashForegroundService.stop(getApplication())
-        appendAssistantLog("Sideload cancelled by user.")
+        val job = sideloadJob?.takeIf { it.isActive } ?: return
+        appendAssistantLog("Cancel requested.")
         _assistantState.update {
-            it.copy(isRunning = false, sideloadPhaseLabel = "", statusMessage = "Sideload cancelled.", errorMessage = null)
+            it.copy(
+                sideloadPhaseLabel = MiAssistantClient.CANCELLING_LABEL,
+                statusMessage = "Cancelling... waiting for the USB transfer to stop",
+                errorMessage = null
+            )
+        }
+        // The job's finally block clears isRunning and stops the service once the transfer has really ended.
+        job.cancel()
+    }
+
+    /** The notification's Cancel cannot ask first, so it never aborts an install that is writing the phone. */
+    private fun cancelSideloadFromNotification() {
+        if (sideloadJob?.isActive != true) return
+        if (_assistantState.value.sideloadPhaseLabel.contains("Install", ignoreCase = true)) {
+            appendAssistantLog("Notification Cancel ignored during install; cancel from Mi Assistant.")
+            _snackbarMessage.value = "The phone is installing. Cancel from Mi Assistant if you really need to."
+            // Replaces the service's "Cancelling..." notification and clears its stop timer.
+            FlashForegroundService.update(getApplication(), SIDELOAD_NOTIFICATION_TITLE, "Installing: open the app to cancel", -1)
+        } else {
+            cancelAssistantSideload()
         }
     }
 
@@ -1810,8 +2123,10 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     fun currentBeijingMs(): Long = ntpClock.beijingNowMs()
 
-    fun appendApplyLog(level: ApplyLogLevel, message: String) {
-        val nowMs = ntpClock.beijingNowMs()
+    fun appendApplyLog(level: ApplyLogLevel, message: String) =
+        appendApplyLogEntry(ntpClock.beijingNowMs(), level, message)
+
+    private fun appendApplyLogEntry(nowMs: Long, level: ApplyLogLevel, message: String) {
         val entry = ApplyLogEntry(
             id = logIdSeq.getAndIncrement(),
             timestampMs = nowMs,
@@ -1825,6 +2140,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearApplyLogs() {
+        armSession.clearLogs()
         _communityState.update { it.copy(logs = emptyList()) }
     }
 
@@ -1838,6 +2154,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateCommunityCookie(token: String) {
         val normalized = XiaomiCookieParser.extractServiceTokenFromCookies(token) ?: token
+        // The account keeps its own copy (Settings, Unlock chip, next sign-in); it must not hold the old token.
+        _account.update { it.copy(communityToken = normalized) }
         _communityState.update {
             it.copy(
                 cookieToken = normalized,
@@ -1870,7 +2188,13 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateApplySettings(transform: (MiApplySettings) -> MiApplySettings) {
-        val updated = transform(_communityState.value.applySettings)
+        val current = _communityState.value.applySettings
+        val updated = transform(current)
+        // The armed schedule was built from the current settings: changing them would only change what is shown.
+        if (armSession.isActive && updated.changesScheduleComparedTo(current)) {
+            _snackbarMessage.value = "Cancel the armed schedule to change burst settings."
+            return
+        }
         _communityState.update { it.copy(applySettings = updated) }
         recomputeTriggerPlan()
         viewModelScope.launch { settingsRepo.saveApplySettings(updated) }
@@ -1910,6 +2234,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun recomputeTriggerPlan() {
+        if (armSession.isActive) return // the targets on screen stay the ones that will fire
         val st = _communityState.value
         val plan = TriggerPlanner.plan(
             nowBeijingMs = ntpClock.beijingNowMs(),
@@ -2049,11 +2374,7 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isSubmitting = false,
                     isApproved = resp.approved,
-                    accountState = when {
-                        resp.approved -> AccountApplyState.Approved("Active")
-                        resp.tokenExpired -> AccountApplyState.TokenExpired
-                        else -> it.accountState
-                    },
+                    accountState = resp.accountState ?: it.accountState,
                     lastResultTitle = resp.title,
                     lastResultDetail = resp.detail
                 )
@@ -2066,173 +2387,58 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun armApplyBurst(forceTomorrow: Boolean = false) {
-        val token = _communityState.value.cookieToken.trim()
+        val st = _communityState.value
+        val token = st.cookieToken.trim()
         if (token.isBlank()) {
             _snackbarMessage.value = "Sign in via Xiaomi WebView or paste token first"
             return
         }
-        communityArmJob?.cancel()
-        communityArmJob = viewModelScope.launch {
-            val st = _communityState.value
-            val settings = st.applySettings
-            val devId = currentDeviceId.ifBlank { XiaomiCookieParser.generateDeviceId() }
-
-            // Sync NTP clock if not yet synced
-            if (!ntpClock.isSynced() && st.ntpSync?.usedDeviceClockFallback != true) {
-                appendApplyLog(ApplyLogLevel.INFO, "Auto-syncing NTP clock before arming...")
-                val syncRes = ntpClock.sync(primary = settings.ntpServer)
-                syncRes.onSuccess { sync ->
-                    _communityState.update { it.copy(ntpSync = sync, ntpFailedNeedsConfirm = false) }
-                    appendApplyLog(ApplyLogLevel.SUCCESS, "NTP synced (${sync.serverUsed}): offset ${sync.offsetMs} ms.")
-                }.onFailure {
-                    _communityState.update { it.copy(ntpFailedNeedsConfirm = true) }
-                    appendApplyLog(ApplyLogLevel.WARNING, "NTP sync unreachable. Nothing was armed: choose \"Use Clock\" to accept the device clock, then arm again.")
-                }
-                // Stop here (audit T01): arming on an unconfirmed device clock is a decision only the user may take.
-                if (_communityState.value.ntpFailedNeedsConfirm) return@launch
-            }
-
-            if (st.latency == null) {
-                appendApplyLog(ApplyLogLevel.INFO, "Measuring API latency before computing trigger...")
-                latencyProbe.measure(token, devId).onSuccess { lat ->
-                    _communityState.update { it.copy(latency = lat) }
-                    appendApplyLog(ApplyLogLevel.SUCCESS, "Measured avg latency: ${lat.avgLatencyMs} ms (${lat.quality.name}).")
-                }
-            }
-
-            val nowBeijing = ntpClock.beijingNowMs()
-            var plan = TriggerPlanner.plan(
-                nowBeijingMs = nowBeijing,
-                profile = settings.timingProfile,
-                avgLatencyMs = _communityState.value.latency?.avgLatencyMs ?: 0L,
-                customTimingsMs = settings.customTimingsMs
-            )
-            if (forceTomorrow && !plan.isTomorrow) {
-                plan = TriggerPlanner.plan(
-                    nowBeijingMs = plan.midnightBeijingMs + 60_000L,
-                    profile = settings.timingProfile,
-                    avgLatencyMs = _communityState.value.latency?.avgLatencyMs ?: 0L,
-                    customTimingsMs = settings.customTimingsMs
-                ).copy(isTomorrow = true)
-            }
-
-            val burstCount = settings.burstCount
-            val primaryTrigger = plan.primaryTriggerBeijingMs
-            val primaryDisplay = FormatUtils.formatBeijingDisplay(
-                beijingEpochMs = primaryTrigger,
-                use12Hour = settings.use12HourClock,
-                showMillis = settings.showMilliseconds
-            )
-
-            _communityState.update {
-                it.copy(
-                    isArmed = true,
-                    triggerPlan = plan,
-                    runState = ApplyRunState.Armed(
-                        triggerAtBeijingMs = primaryTrigger,
-                        triggerMomentsBeijingMs = plan.triggerMomentsBeijingMs,
-                        isTomorrow = plan.isTomorrow
-                    ),
-                    lastResultTitle = "Burst Armed (${settings.timingProfile.displayName})",
-                    lastResultDetail = "First shot at $primaryDisplay UTC+8 ($burstCount shots @ ${settings.burstIntervalMs} ms)."
-                )
-            }
-            appendApplyLog(
-                ApplyLogLevel.INFO,
-                "Armed ${settings.timingProfile.displayName} profile for $primaryDisplay UTC+8 (${plan.triggerMomentsBeijingMs.size} triggers × $burstCount shots)."
-            )
-
-            // T-60s NTP clock re-sync, T-30s DNS pre-resolve, T-10s TLS pre-warm, then T-2s precision window
-            var resyncedAt60 = false
-            var dnsWarmedAt30 = false
-            var preWarmedAt10 = false
-            while (isActive) {
-                val remainingMs = primaryTrigger - ntpClock.beijingNowMs()
-                if (remainingMs <= 2_000L) break
-                if (!resyncedAt60 && remainingMs <= 60_000L) {
-                    resyncedAt60 = true
-                    launch {
-                        ntpClock.sync(primary = settings.ntpServer).onSuccess { sync ->
-                            _communityState.update { it.copy(ntpSync = sync) }
-                            appendApplyLog(ApplyLogLevel.INFO, "T-60s NTP re-sync: ${sync.offsetMs} ms (${sync.serverUsed}).")
-                        }
-                    }
-                }
-                if (!dnsWarmedAt30 && remainingMs <= 30_000L) {
-                    dnsWarmedAt30 = true
-                    launch(Dispatchers.IO) {
-                        runCatching { java.net.InetAddress.getAllByName(XiaomiCommunityClient.API_HOST) }
-                        appendApplyLog(ApplyLogLevel.INFO, "T-30s DNS pre-resolved for ${XiaomiCommunityClient.API_HOST}.")
-                    }
-                }
-                if (!preWarmedAt10 && remainingMs <= 10_000L) {
-                    preWarmedAt10 = true
-                    appendApplyLog(ApplyLogLevel.INFO, "T-10s Pre-warming TLS connection to ${XiaomiCommunityClient.API_HOST}...")
-                    launch { communityClient.preWarmConnection(token, devId) }
-                }
-                _communityState.update { it.copy(armedCountdown = FormatUtils.formatCountdown(remainingMs, settings.showMilliseconds)) }
-                delay(minOf(250L, remainingMs - 2_000L).coerceAtLeast(50L))
-            }
-            if (!isActive) return@launch
-
-            val totalShots = plan.triggerMomentsBeijingMs.size * burstCount
-            val startedAtMs = System.currentTimeMillis()
-            _communityState.update {
-                it.copy(
-                    isArmed = false,
-                    armedCountdown = "",
-                    runState = ApplyRunState.Running(0, totalShots)
-                )
-            }
-            appendApplyLog(ApplyLogLevel.INFO, "Entering final precision window — firing $totalShots requests...")
-
-            val summary = burstEngine.executeBurst(
+        armSession.arm(
+            ApplyArmRequest(
                 token = token,
-                deviceId = devId,
-                triggerMomentsBeijingMs = plan.triggerMomentsBeijingMs,
-                burstCount = burstCount,
-                burstIntervalMs = settings.burstIntervalMs,
-                onProgress = { sent, total ->
-                    _communityState.update { it.copy(runState = ApplyRunState.Running(sent, total)) }
-                },
-                onLog = { level, msg -> appendApplyLog(level, msg) }
-            )
+                deviceId = currentDeviceId.ifBlank { XiaomiCookieParser.generateDeviceId() },
+                settings = st.applySettings,
+                latency = st.latency,
+                skipLastMidnight = forceTomorrow
+            ),
+            LiveApplyArmBackend(ntpClock, latencyProbe, communityClient, burstEngine, historyRepo)
+        )
+    }
 
-            val finished = ApplyRunState.Finished(
-                outcome = summary.outcome,
-                validUntil = summary.validUntil,
-                retryAfter = summary.retryAfter,
-                requestsSent = summary.requestsSent,
-                avgDriftMs = summary.avgDriftMs,
-                badResponseCount = summary.badResponseCount
-            )
-            _communityState.update {
-                it.copy(
-                    runState = finished,
-                    isApproved = summary.outcome == ApplyOutcome.APPROVED || it.isApproved,
-                    lastResultTitle = "Run Finished: ${summary.outcome.name}",
-                    lastResultDetail = "${summary.requestsSent} requests sent • Avg drift: ${String.format(java.util.Locale.US, "%.1f", summary.avgDriftMs)} ms"
+    /** Copies what changed in the armed session into the screen state, leaving other edits alone. */
+    private fun applyArmSnapshot(previous: ApplyArmSnapshot, next: ApplyArmSnapshot) {
+        _communityState.update {
+            var state = it
+            if (next.runState != previous.runState) {
+                state = state.copy(
+                    runState = next.runState,
+                    isArmed = next.runState is ApplyRunState.Armed || next.runState is ApplyRunState.Preparing
                 )
             }
-            historyRepo.recordRun(
-                ApplyHistoryRun(
-                    id = startedAtMs,
-                    startedAtMs = startedAtMs,
-                    profile = settings.timingProfile.name,
-                    outcome = summary.outcome,
-                    requestsSent = summary.requestsSent,
-                    avgDriftMs = summary.avgDriftMs,
-                    ntpOffsetMs = ntpClock.currentOffsetMs(),
-                    burstCount = burstCount,
-                    burstIntervalMs = settings.burstIntervalMs,
-                    logs = _communityState.value.logs.takeLast(120)
+            if (next.countdown != previous.countdown) state = state.copy(armedCountdown = next.countdown)
+            if (next.plan != previous.plan && next.plan != null) state = state.copy(triggerPlan = next.plan)
+            if (next.resultTitle != previous.resultTitle || next.resultDetail != previous.resultDetail) {
+                if (next.resultTitle.isNotBlank()) {
+                    state = state.copy(lastResultTitle = next.resultTitle, lastResultDetail = next.resultDetail)
+                }
+            }
+            if (next.accountState != previous.accountState && next.accountState != null) {
+                state = state.copy(
+                    accountState = next.accountState,
+                    isApproved = next.accountState is AccountApplyState.Approved
                 )
-            )
+            }
+            if (next.latency != previous.latency && next.latency != null) state = state.copy(latency = next.latency)
+            if (next.ntpSync != previous.ntpSync && next.ntpSync != null) {
+                state = state.copy(ntpSync = next.ntpSync, ntpFailedNeedsConfirm = false)
+            }
+            if (next.ntpNeedsConfirm && !previous.ntpNeedsConfirm) state = state.copy(ntpFailedNeedsConfirm = true)
+            state
         }
     }
 
     fun toggleArmedAutoSubmit() {
-        if (_communityState.value.isArmed || _communityState.value.runState is ApplyRunState.Running) {
+        if (armSession.isActive) {
             cancelArmedAutoSubmit()
         } else {
             armApplyBurst(forceTomorrow = false)
@@ -2240,44 +2446,16 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelArmedAutoSubmit() {
-        val wasActive = _communityState.value.isArmed ||
-            _communityState.value.runState is ApplyRunState.Armed ||
-            _communityState.value.runState is ApplyRunState.Running
-        communityArmJob?.cancel()
-        communityArmJob = null
-        val settings = _communityState.value.applySettings
-        _communityState.update {
-            it.copy(
-                isArmed = false,
-                armedCountdown = "",
-                runState = ApplyRunState.Idle,
-                lastResultTitle = "Schedule Cancelled",
-                lastResultDetail = "Quota resets daily at 00:00 Beijing Time (UTC+8)"
-            )
-        }
-        if (wasActive) {
-            appendApplyLog(ApplyLogLevel.WARNING, "Armed burst schedule cancelled.")
-            viewModelScope.launch {
-                val now = System.currentTimeMillis()
-                historyRepo.recordRun(
-                    ApplyHistoryRun(
-                        id = now,
-                        startedAtMs = now,
-                        profile = settings.timingProfile.name,
-                        outcome = ApplyOutcome.CANCELLED,
-                        requestsSent = 0,
-                        avgDriftMs = 0.0,
-                        ntpOffsetMs = ntpClock.currentOffsetMs(),
-                        burstCount = settings.burstCount,
-                        burstIntervalMs = settings.burstIntervalMs,
-                        logs = _communityState.value.logs.takeLast(60)
-                    )
-                )
-            }
+        if (armSession.isActive) {
+            armSession.cancel()
+            recomputeTriggerPlan()
+        } else {
+            armSession.dismissResult()
         }
     }
 
     fun dismissApplyResult() {
+        armSession.dismissResult()
         if (_communityState.value.runState is ApplyRunState.Finished) {
             _communityState.update { it.copy(runState = ApplyRunState.Idle) }
         }
@@ -2343,16 +2521,26 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun inspectRemoteZip() {
-        val url = _extractorState.value.romUrl.trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        // The keyboard's "Go" works while the button is disabled: never cancel a running extraction that way.
+        if (_extractorState.value.isExtracting) {
+            _snackbarMessage.value = "Wait for the extraction to finish, or cancel it first"
+            return
+        }
+        val typed = _extractorState.value.romUrl.trim()
+        if (!typed.startsWith("http://", ignoreCase = true) && !typed.startsWith("https://", ignoreCase = true)) {
             _extractorState.update { it.copy(errorMessage = "Enter a valid http:// or https:// firmware .zip or payload.bin URL") }
             return
         }
+        // Cleartext is blocked on the device (update.miui.com excepted): ask for https instead.
+        val url = RemoteZipExtractor.toHttps(typed)
         extractorJob?.cancel()
         extractorJob = viewModelScope.launch {
             _extractorState.update {
                 it.copy(
+                    romUrl = url,
                     isInspecting = true,
+                    isExtracting = false,
+                    extractProgress = 0f,
                     errorMessage = null,
                     lastExtractedSummary = null,
                     archiveInfo = null,
@@ -2381,7 +2569,8 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                             entries = inspection.entries,
                             partitions = inspection.partitions,
                             activeTab = defaultTab,
-                            statusMessage = summaryMsg
+                            statusMessage = summaryMsg,
+                            errorMessage = inspection.payloadError?.let { why -> "Partitions unavailable: $why" }
                         )
                     }
                 },
@@ -2398,6 +2587,9 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Counts extractions, so a cancelled one that ends late cannot stop the service of the next. */
+    private var extractionRun = 0
+
     fun extractSelectedToUri(targetUri: Uri) {
         val st = _extractorState.value
         val activeTab = st.activeTab
@@ -2410,10 +2602,13 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
 
         if (selectedPartition == null && selectedEntry == null) {
             _snackbarMessage.value = "Select a partition or file from the list first"
+            // The picker has already created the (empty) file.
+            viewModelScope.launch { deleteExtractedDocument(targetUri) }
             return
         }
 
         extractorJob?.cancel()
+        val run = ++extractionRun
         extractorJob = viewModelScope.launch {
             val label = selectedPartition?.let { "${it.partitionName}.img" } ?: selectedEntry!!.fileName.substringAfterLast("/")
             _extractorState.update {
@@ -2425,59 +2620,92 @@ class MiToolViewModel(application: Application) : AndroidViewModel(application) 
                     statusMessage = "Streaming & extracting $label via HTTP Range..."
                 )
             }
-            val resolver = getApplication<Application>().contentResolver
-            val result = runCatching {
-                resolver.openOutputStream(targetUri)?.use { out ->
-                    if (selectedPartition != null) {
-                        val info = st.archiveInfo ?: error("Inspect the remote archive first.")
-                        val extractRes = remoteZipExtractor.extractPayloadPartitionToStream(
-                            zipUrl = st.romUrl.trim(),
-                            partition = selectedPartition,
-                            archiveInfo = info,
-                            output = out
-                        ) { progress ->
-                            _extractorState.update { it.copy(extractProgress = progress) }
-                        }.getOrThrow()
-                        val shaTag = if (extractRes.sha256Verified) " • SHA-256 verified ✓" else ""
-                        "$label (${FormatUtils.formatBytes(extractRes.bytesWritten)})$shaTag"
-                    } else {
-                        val entry = selectedEntry!!
-                        val bytes = remoteZipExtractor.extractEntryToStream(
-                            zipUrl = st.archiveInfo?.resolvedUrl?.ifBlank { st.romUrl.trim() } ?: st.romUrl.trim(),
-                            entry = entry,
-                            output = out
-                        ) { progress ->
-                            _extractorState.update { it.copy(extractProgress = progress) }
-                        }.getOrThrow()
-                        "$label (${FormatUtils.formatBytes(bytes)})"
-                    }
-                } ?: error("Could not open destination file for writing")
-            }
-            result.fold(
-                onSuccess = { summaryText ->
-                    _extractorState.update {
-                        it.copy(
-                            isExtracting = false,
-                            extractProgress = 1f,
-                            lastExtractedSummary = summaryText,
-                            statusMessage = "Extracted $summaryText successfully!"
-                        )
-                    }
-                    _snackbarMessage.value = "Saved $label"
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) return@fold
-                    _extractorState.update {
-                        it.copy(
-                            isExtracting = false,
-                            errorMessage = err.message ?: "Extraction failed"
-                        )
-                    }
+            val app = getApplication<Application>()
+            val resolver = app.contentResolver
+            // Keeps a long download alive with the screen off. It has its own owner: it holds no USB lease.
+            FlashForegroundService.start(app, EXTRACTOR_NOTIFICATION_TITLE, "Extracting $label", 0, EXTRACTOR_SERVICE_OWNER)
+            var shownPercent = 0
+            val onProgress: (Float) -> Unit = { progress ->
+                _extractorState.update { it.copy(extractProgress = progress) }
+                val percent = (progress * 100f).toInt()
+                // A running USB operation keeps the notification text to itself.
+                if (percent != shownPercent && !UsbHub.isBusy.value) {
+                    shownPercent = percent
+                    FlashForegroundService.update(app, EXTRACTOR_NOTIFICATION_TITLE, "$label ($percent%)", percent, EXTRACTOR_SERVICE_OWNER)
                 }
-            )
+            }
+            var saved = false
+            try {
+                val summaryText = withContext(Dispatchers.IO) {
+                    // "wt" truncates: no bytes of a longer file that was there before may survive.
+                    resolver.openOutputStream(targetUri, "wt")?.use { out ->
+                        if (selectedPartition != null) {
+                            val info = st.archiveInfo ?: error("Inspect the remote archive first.")
+                            val extractRes = remoteZipExtractor.extractPayloadPartitionToStream(
+                                zipUrl = st.romUrl.trim(),
+                                partition = selectedPartition,
+                                archiveInfo = info,
+                                output = out,
+                                onProgress = onProgress
+                            ).getOrThrow()
+                            val shaTag = if (extractRes.sha256Verified) " • SHA-256 verified ✓" else ""
+                            "$label (${FormatUtils.formatBytes(extractRes.bytesWritten)})$shaTag"
+                        } else {
+                            val bytes = remoteZipExtractor.extractEntryToStream(
+                                zipUrl = st.archiveInfo?.resolvedUrl?.ifBlank { st.romUrl.trim() } ?: st.romUrl.trim(),
+                                entry = selectedEntry!!,
+                                output = out,
+                                onProgress = onProgress
+                            ).getOrThrow()
+                            "$label (${FormatUtils.formatBytes(bytes)}) • CRC-32 verified ✓"
+                        }
+                    } ?: error("Could not open destination file for writing")
+                }
+                saved = true
+                _extractorState.update {
+                    it.copy(
+                        isExtracting = false,
+                        extractProgress = 1f,
+                        lastExtractedSummary = summaryText,
+                        statusMessage = "Extracted $summaryText successfully!"
+                    )
+                }
+                _snackbarMessage.value = "Saved $label"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _extractorState.update {
+                    it.copy(isExtracting = false, errorMessage = e.message ?: "Extraction failed")
+                }
+            } finally {
+                // A partial or unverified image must never stay behind under a real name (audit B-13).
+                if (!saved) deleteExtractedDocument(targetUri)
+                if (run == extractionRun) FlashForegroundService.stop(app, EXTRACTOR_SERVICE_OWNER)
+            }
+        }
+    }
+
+    private suspend fun deleteExtractedDocument(uri: Uri) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching { DocumentsContract.deleteDocument(getApplication<Application>().contentResolver, uri) }
+        }
+    }
+
+    /** The notification's Cancel also covers an extraction, when no USB operation is what it was meant for. */
+    private fun cancelExtractionFromNotification() {
+        // isBusy also covers the Universal Flasher.
+        if (!UsbHub.isBusy.value && !_flashState.value.isRunning && !_assistantState.value.isRunning &&
+            _extractorState.value.isExtracting
+        ) {
+            cancelExtractorOperation()
         }
     }
 }
+
+private const val MIFLASH_STAGE_DIR = "miflash_stage"
+private const val STAGING_MARGIN_BYTES = 256L * 1024L * 1024L
+private const val EXTRACTOR_NOTIFICATION_TITLE = "Firmware Extractor"
+private const val EXTRACTOR_SERVICE_OWNER = "extractor"
 
 internal fun resolveValidContentLength(queriedSize: Long, descriptorSize: Long): Long = when {
     queriedSize > 0L -> queriedSize

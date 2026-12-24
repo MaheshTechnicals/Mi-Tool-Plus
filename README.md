@@ -99,9 +99,11 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 ### 🔓 Mi Unlock - unlock the bootloader
 
 - Sign in with your Xiaomi account inside the app. The login is saved safely on your phone, so you do not have to sign in again for every step.
+- The **Unlock** tab shows your account name. The account ID stays hidden until you tap the eye, and you can copy it.
+- See your **unlock permission** (approved, blocked, not applied yet, account too new) and, when Xiaomi asks you to wait, a **countdown** to the date you can unlock.
 - Pick the Xiaomi server region (**Automatic**, Global, India, Europe, Russia or China). Automatic detects the right one for your account.
 - Read the unlock token from the target phone over USB while it is in **Fastboot** mode.
-- Ask Xiaomi's server for permission. If you must wait, the app shows how many hours are left.
+- Ask Xiaomi's server for permission. If you must wait, the app keeps the countdown for you.
 - Unlock the bootloader in a clear three-step flow: **Sign in → Connect in Fastboot → Verify & Unlock**.
 - A confirmation dialog warns you that unlocking erases all data.
 
@@ -133,7 +135,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 - Counts down to Xiaomi's midnight quota reset.
 - **Latency measurement** so the request leaves slightly early to arrive exactly on time.
 - **Timing profiles** (Auto, Europe, Asia, USA/Africa, Custom), adjustable **burst size and interval**, and an option to keep the screen on while armed.
-- **Arm Midnight Burst** to send the requests automatically, or **Apply Now** to try right away.
+- **Arm Midnight Burst** to send the requests automatically, or **Apply Now** to try right away. An armed burst keeps running with the screen off; its notification has **Cancel**.
 - Check your account status (ready, approved, blocked, too new).
 - Execution log and **run history** you can review later.
 - Your Community token is filled in automatically after you sign in. If Xiaomi does not issue one for your account (this can happen with some China-region accounts), you can paste it yourself.
@@ -152,12 +154,18 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 - **Sideload** - universal ADB sideload for recovery ZIPs.
 - **Tools** - custom Fastboot / ADB command runner, reboot into System, Bootloader, FastbootD, Recovery or EDL, switch the active A/B slot, erase / format user data, and export diagnostic logs. Extra ADB diagnostics can request root access when you turn on the opt-in switch.
 
+### ⬇️ Download Hub
+
+- **Fastboot and Recovery ROMs** for Xiaomi, Redmi and POCO, with search by name or codename; send a finished ROM straight to Mi Flash or Mi Assistant.
+- **Custom recoveries** (TWRP, OrangeFox, PitchBlack), **root managers** (Magisk, KernelSU, APatch and more) and **Magisk / KernelSU modules**.
+- Fast multi-connection downloads with pause, resume and checksum checks.
+
 ### 🎨 App experience
 
 - Modern **Material 3** design with **dark, light and system** themes.
 - Responsive layout: bottom navigation on phones and a side rail on tablets.
 - Friendly dialogs and messages, plus a clear exit warning when a USB job is running.
-- **Private by design:** no ads and no analytics libraries. Account tokens are encrypted on the device with the Android Keystore. Network access is used only for Xiaomi services and the links you give it.
+- **Private by design:** no ads and no analytics libraries. Account tokens are encrypted on the device with the Android Keystore. Network access is used for Xiaomi services, time servers (Mi Apply), the Download Hub catalogs and downloads, GitHub for app updates, and the links you give it.
 
 ## 🚀 How to use
 
@@ -214,7 +222,7 @@ Publishing a GitHub release from CI is explained in [CONTRIBUTING.md](CONTRIBUTI
 | Application ID | `com.maheshtechnicals.mitoolplus` |
 | Min / Target SDK | 26 / 37 |
 | Language / UI | Kotlin / Jetpack Compose (Material 3) |
-| Build | Android Gradle Plugin 9.5.3, Gradle 9.9.3, JDK 17 |
+| Build | Android Gradle Plugin 9.5.3, Gradle 9.9.4, Kotlin 2.5.0, JDK 17 |
 
 ## 🗂 Project structure
 
@@ -234,7 +242,7 @@ app/src/main/java/com/maheshtechnicals/mitoolplus/
 
 **Will this work on non-Xiaomi phones?** Mi Unlock, Mi Assistant and Mi Apply are Xiaomi-specific. The **Universal Flasher** works with other Android phones that support Fastboot or ADB sideload.
 
-**Why does Mi Unlock make me wait?** Xiaomi enforces a waiting period on new unlock requests. The app shows the hours left that Xiaomi returns.
+**Why does Mi Unlock make me wait?** Xiaomi enforces a waiting period on new unlock requests. The Unlock tab shows a countdown based on the hours Xiaomi returns.
 
 **The Mi Apply token did not appear after signing in.** Open Mi Apply and tap **Link Token**. If your account region does not get a Community token, paste `new_bbs_serviceToken` manually.
 

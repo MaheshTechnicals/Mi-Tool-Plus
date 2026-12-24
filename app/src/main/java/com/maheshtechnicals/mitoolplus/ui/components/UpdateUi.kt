@@ -50,6 +50,16 @@ fun UpdateDialogHost() {
             confirm = { InstallButton() },
             dismiss = { TextButton(onClick = AppUpdater::dismissDialog) { Text("Later") } }
         )
+        // A failed download or verification must say why instead of just closing the popup. Errors without a
+        // release (a failed check) stay on the Settings card.
+        is UpdateState.Error -> s.info?.let { info ->
+            UpdateDialog(
+                info = info,
+                body = { StatusLine(false, s.message) },
+                confirm = { Button(onClick = { AppUpdater.download(context) }) { Text("Retry") } },
+                dismiss = { TextButton(onClick = AppUpdater::dismissDialog) { Text("Later") } }
+            )
+        } ?: Unit
         else -> Unit
     }
 }
@@ -120,6 +130,8 @@ fun UpdateSettingsCard() {
     val context = LocalContext.current
     val state by AppUpdater.state.collectAsState()
     Surface(
+        // Nothing inside stretches on its own, so without this the card is narrower than its neighbours.
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))

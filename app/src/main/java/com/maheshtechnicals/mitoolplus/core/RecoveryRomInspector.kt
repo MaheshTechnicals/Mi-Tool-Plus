@@ -40,7 +40,7 @@ object RecoveryRomInspector {
                 count++
                 when {
                     entry.name == "payload.bin" -> hasPayload = true
-                    entry.name.endsWith("updater-script") -> hasUpdater = true
+                    entry.name.endsWith("updater-script") || entry.name.endsWith("update-binary") -> hasUpdater = true
                     entry.name.equals("META-INF/com/android/metadata", ignoreCase = true) &&
                         entry.size in -1..65_536L -> {
                         val out = ByteArrayOutputStream()
@@ -69,12 +69,19 @@ object RecoveryRomInspector {
             )
         }
 
-        val kv = parseMetadata(metadataText)
-        val typeLabel = when {
-            hasPayload -> "A/B payload.bin OTA"
-            hasUpdater -> "Xiaomi Recovery OTA"
-            else -> "ZIP archive ($count files)"
+        // Any other ZIP (a Fastboot ROM, a wrapper around a .tgz) cannot be sideloaded.
+        if (!hasPayload && !hasUpdater) {
+            return RecoveryRomInspection(
+                isValidZip = false,
+                entryCount = count,
+                hasPayloadBin = false,
+                hasUpdaterScript = false,
+                summary = "Not a Recovery ROM: the ZIP has no payload.bin or updater-script."
+            )
         }
+
+        val kv = parseMetadata(metadataText)
+        val typeLabel = if (hasPayload) "A/B payload.bin OTA" else "Xiaomi Recovery OTA"
         return RecoveryRomInspection(
             isValidZip = true,
             entryCount = count,

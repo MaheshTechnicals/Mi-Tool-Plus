@@ -227,10 +227,10 @@ class FlashScriptParserTest {
         val tasks = FlashScriptParser.parseScript(script)
         assertEquals(2, tasks.size)
 
-        // Case 1: apusys_1.img in folder
+        // Case 1: apusys_1.img is not the image the step names, and the executor would not find it either (G-08)
         val mockFileMap1 = mapOf("apusys_1.img" to "uri://apusys_1.img")
         FlashScriptParser.analyzeScript(tasks, mockFileMap1)
-        assertTrue("apusys partition must match apusys_1.img", tasks[0].isFilePresent)
+        assertFalse("a look-alike name must not count as present", tasks[0].isFilePresent)
 
         // Case 2: apusys.bin in folder
         val mockFileMap2 = mapOf("apusys.bin" to "uri://apusys.bin")

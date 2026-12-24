@@ -1,6 +1,10 @@
 package com.maheshtechnicals.mitoolplus.ui.theme
 
-import android.app.Activity
+import android.graphics.Color as AndroidColor
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -9,10 +13,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 
 private val DarkColorScheme = darkColorScheme(
     primary = MiOrange,
@@ -109,12 +112,22 @@ fun MiToolTheme(
 
     if (useLightPalette == darkTheme) useLightPalette = !darkTheme   // set before any child reads the colours
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
-            WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !darkTheme
+    // System bar icons follow the APP theme, not the system one. enableEdgeToEdge keeps the detector and applies it again
+    // after rotation; setting the flags by hand left dark icons on a dark bar there, and on Android 8-9 white navigation
+    // buttons on a white bar.
+    val activity = LocalActivity.current as? ComponentActivity
+    if (activity != null) {
+        // Keyed on the configuration too: after rotation the activity re-applies the style it started with, and this
+        // must run again after that.
+        DisposableEffect(activity, darkTheme, LocalConfiguration.current) {
+            activity.enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { darkTheme },
+                navigationBarStyle = SystemBarStyle.auto(
+                    AndroidColor.argb(0xe6, 0xFF, 0xFF, 0xFF),
+                    AndroidColor.argb(0x80, 0x1b, 0x1b, 0x1b)
+                ) { darkTheme }
+            )
+            onDispose { }
         }
     }
 

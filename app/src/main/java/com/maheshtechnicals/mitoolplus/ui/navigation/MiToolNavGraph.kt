@@ -1,5 +1,14 @@
 package com.maheshtechnicals.mitoolplus.ui.navigation
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.core.content.ContextCompat
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +23,7 @@ import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
 import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.*
@@ -86,6 +96,24 @@ fun MiToolApp(viewModel: MiToolViewModel) {
         }
     }
 
+    // A second Back (or double tap) while a screen is still leaving used to pop the Dashboard too and leave a blank app.
+    val goBack: () -> Unit = {
+        val current = navController.currentBackStackEntry
+        if (navController.previousBackStackEntry != null && current?.lifecycle?.currentState == Lifecycle.State.RESUMED) {
+            navController.popBackStack()
+        }
+    }
+
+    // A long flash or sideload shows its progress and Cancel button in a notification (Android 13+ must be asked).
+    val notificationContext = LocalContext.current
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val longOperation = flashState.isRunning || assistantState.isRunning
+    LaunchedEffect(longOperation) {
+        if (longOperation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(notificationContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     val openXiaomiLogin: () -> Unit = {
         navController.navigate(Route.XiaomiLogin.path) {
             launchSingleTop = true
@@ -101,7 +129,10 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                         if (navController.currentDestination?.route != Route.Assistant.path) navController.navigate(Route.Assistant.path) { launchSingleTop = true }
                     } else {
                         viewModel.selectFastbootRom(uri, name, false)
-                        navController.popBackStack()
+                        // Leave the Download Hub screens first: switching tabs with them still on the stack saved them, and
+                        // the Home tab then reopened the Hub instead of the Dashboard.
+                        val tabs = topLevelTabs.map { it.path }
+                        while (navController.currentDestination?.route !in tabs && navController.popBackStack()) Unit
                         if (navController.currentDestination?.route != Route.Flash.path) navigateToTab(Route.Flash.path)
                     }
                 }
@@ -117,7 +148,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
             accent = if (usbBusy) StatusDanger else MaterialTheme.colorScheme.primary,
             icon = {
                 Icon(
-                    if (usbBusy) Icons.Rounded.WarningAmber else Icons.Rounded.ExitToApp,
+                    if (usbBusy) Icons.Rounded.WarningAmber else Icons.AutoMirrored.Rounded.ExitToApp,
                     contentDescription = null,
                     tint = if (usbBusy) StatusDanger else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
@@ -142,6 +173,20 @@ fun MiToolApp(viewModel: MiToolViewModel) {
             }
         )
     }
+    // Removing the community token is not a sign-out, and one stray tap must not do either (audit C-06).
+    var confirmClearToken by remember { mutableStateOf(false) }
+    if (confirmClearToken) {
+        MiAlertDialog(
+            onDismissRequest = { confirmClearToken = false },
+            title = { Text("Clear community token?") },
+            text = { Text("Mi Apply will need a new token. Your Xiaomi sign-in and Mi Unlock session stay as they are.") },
+            dismissButton = { TextButton(onClick = { confirmClearToken = false }) { Text("Keep") } },
+            confirmButton = {
+                TextButton(onClick = { confirmClearToken = false; viewModel.clearCommunityToken() }) { Text("Clear token") }
+            }
+        )
+    }
+
     val showNav = currentRoute in topLevelTabs.map { it.path }
 
     Scaffold(
@@ -159,7 +204,8 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                         modifier = Modifier
                             .windowInsetsPadding(NavigationBarDefaults.windowInsets)
                             .fillMaxWidth()
-                            .height(60.dp)
+                            // 60 dp, growing only with large text so the labels are not clipped.
+                            .height((60 * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)).dp)
                             .selectableGroup(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -184,7 +230,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
             }
         }
     ) { innerPadding ->
-      Row(Modifier.padding(innerPadding).fillMaxSize()) {
+      Row(Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).fillMaxSize()) {
         if (showNav && isWide) {
             NavigationRail(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -223,9 +269,9 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onOpenUnlock = { navigateToTab(Route.Unlock.path) },
                     onOpenFlash = { navigateToTab(Route.Flash.path) },
                     onOpenUniversal = { navigateToTab(Route.Universal.path) },
-                    onOpenAssistant = { navController.navigate(Route.Assistant.path) },
-                    onOpenCommunity = { navController.navigate(Route.Community.path) },
-                    onOpenExtractor = { navController.navigate(Route.Extractor.path) },
+                    onOpenAssistant = { navController.navigate(Route.Assistant.path) { launchSingleTop = true } },
+                    onOpenCommunity = { navController.navigate(Route.Community.path) { launchSingleTop = true } },
+                    onOpenExtractor = { navController.navigate(Route.Extractor.path) { launchSingleTop = true } },
                     onOpenDownloadHub = { navController.navigate(Route.DownloadHub.path) { launchSingleTop = true } }
                 )
             }
@@ -241,7 +287,13 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onSignOut = viewModel::signOutMiAccount,
                     onScanUsb = viewModel::scanUsbDevices,
                     onFetchTokenAndUnlock = viewModel::fetchUnlockTokenAndVerify,
-                    onTokenCopied = { viewModel.showMessage("Unlock token copied to clipboard") }
+                    onTokenCopied = { viewModel.showMessage("Unlock token copied to clipboard") },
+                    permission = communityState.accountState,
+                    hasCommunityToken = communityState.cookieToken.isNotBlank(),
+                    waitEndMs = communityState.applySettings.unlockWaitEndMs,
+                    onRefreshPermission = viewModel::checkCommunityStatus,
+                    onOpenMiApply = { navController.navigate(Route.Community.path) { launchSingleTop = true } },
+                    onIdCopied = { viewModel.showMessage("Account ID copied to clipboard") }
                 )
             }
 
@@ -273,14 +325,14 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                 RomDownloadScreen(
                     initialQuery = device.codename.takeIf { it.isNotBlank() && it != "—" }.orEmpty(),
                     initialMethod = entry.arguments?.getString("method").orEmpty(),
-                    onBack = { navController.popBackStack() },
+                    onBack = goBack,
                     onUseRom = romHandoff
                 )
             }
 
             composable(Route.DownloadHub.path) {
                 com.maheshtechnicals.mitoolplus.ui.screens.DownloadHubScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = goBack,
                     onOpenFastboot = { navController.navigate(Route.RomDownload.go("Fastboot")) { launchSingleTop = true } },
                     onOpenRecoveryRom = { navController.navigate(Route.RomDownload.go("Recovery")) { launchSingleTop = true } },
                     onOpenCustomRecovery = { navController.navigate(Route.RecoveryDownload.path) { launchSingleTop = true } },
@@ -291,21 +343,21 @@ fun MiToolApp(viewModel: MiToolViewModel) {
             }
             composable(Route.AllDownloads.path) {
                 com.maheshtechnicals.mitoolplus.ui.screens.AllDownloadsScreen(
-                    onBack = { navController.popBackStack() },
+                    onBack = goBack,
                     onUseRom = romHandoff
                 )
             }
             composable(Route.RecoveryDownload.path) {
                 com.maheshtechnicals.mitoolplus.ui.screens.RecoveryDownloadScreen(
                     initialQuery = device.codename.takeIf { it.isNotBlank() && it != "—" }.orEmpty(),
-                    onBack = { navController.popBackStack() }
+                    onBack = goBack
                 )
             }
             composable(Route.ModulesDownload.path) {
-                com.maheshtechnicals.mitoolplus.ui.screens.ModulesDownloadScreen(onBack = { navController.popBackStack() })
+                com.maheshtechnicals.mitoolplus.ui.screens.ModulesDownloadScreen(onBack = goBack)
             }
             composable(Route.RootDownload.path) {
-                com.maheshtechnicals.mitoolplus.ui.screens.RootManagerScreen(onBack = { navController.popBackStack() })
+                com.maheshtechnicals.mitoolplus.ui.screens.RootManagerScreen(onBack = goBack)
             }
 
             composable(Route.Universal.path) {
@@ -330,7 +382,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onOpenRomDownload = { navController.navigate(Route.RomDownload.go("Recovery")) { launchSingleTop = true } },
                     onRunUtilityCommand = viewModel::runAssistantUtilityCommand,
                     onShowMessage = viewModel::showMessage,
-                    onBack = { navController.popBackStack() }
+                    onBack = goBack
                 )
             }
 
@@ -343,7 +395,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onCookieChange = viewModel::updateCommunityCookie,
                     onRevealPress = viewModel::revealTokenTemporarily,
                     onRevealRelease = viewModel::hideRevealedToken,
-                    onClearToken = viewModel::signOutMiAccount,
+                    onClearToken = { confirmClearToken = true },
                     onCheckStatus = viewModel::checkCommunityStatus,
                     onSyncNtp = viewModel::syncNtpClock,
                     onConfirmDeviceClockFallback = viewModel::confirmDeviceClockFallback,
@@ -366,7 +418,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onCopyLogs = viewModel::copyRedactedApplyLogs,
                     onClearLogs = viewModel::clearApplyLogs,
                     onShowMessage = viewModel::showMessage,
-                    onBack = { navController.popBackStack() }
+                    onBack = goBack
                 )
             }
 
@@ -383,7 +435,7 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onSelectPartition = viewModel::selectPayloadPartition,
                     onExtractToUri = viewModel::extractSelectedToUri,
                     onShowMessage = viewModel::showMessage,
-                    onBack = { navController.popBackStack() }
+                    onBack = goBack
                 )
             }
 
@@ -394,14 +446,16 @@ fun MiToolApp(viewModel: MiToolViewModel) {
                     onThemeChange = viewModel::setThemeMode,
                     onRegionChange = viewModel::updateRegion,
                     onOpenWebLogin = openXiaomiLogin,
-                    onSignOut = viewModel::signOutMiAccount
+                    onSignOut = viewModel::signOutMiAccount,
+                    signOutEnabled = !unlockState.isWorking
                 )
             }
 
             composable(Route.XiaomiLogin.path) {
                 XiaomiLoginScreen(
                     onLoginSuccess = viewModel::completeWebViewLogin,
-                    onBack = { navController.popBackStack() }
+                    // Pops the login screen only: a manual Back during the success delay must not pop a second screen.
+                    onBack = { navController.popBackStack(Route.XiaomiLogin.path, inclusive = true) }
                 )
             }
         }

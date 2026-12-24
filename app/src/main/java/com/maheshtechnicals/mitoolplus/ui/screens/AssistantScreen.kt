@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.maheshtechnicals.mitoolplus.core.MiAssistantClient
 import com.maheshtechnicals.mitoolplus.data.model.AssistantTaskState
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
@@ -67,6 +68,13 @@ fun AssistantScreen(
     val context = LocalContext.current
     var pendingConfirm by remember { mutableStateOf<PendingUtilityConfirm?>(null) }
     var showLogs by remember { mutableStateOf(false) }
+    var confirmCancel by remember { mutableStateOf(false) }
+    // A recovery command (format, reboot) also sets isRunning but has no phase label: it cannot be cancelled.
+    val isSideloading = state.isRunning && state.sideloadPhaseLabel.isNotBlank()
+    val isCancelling = state.sideloadPhaseLabel == MiAssistantClient.CANCELLING_LABEL
+    val isInstalling = state.sideloadPhaseLabel.contains("Install", ignoreCase = true)
+    // The transfer may end while the dialog is open: it must not reappear over the next one.
+    LaunchedEffect(isSideloading) { if (!isSideloading) confirmCancel = false }
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -412,7 +420,9 @@ fun AssistantScreen(
                     }
                 }
 
-                if (state.isRunning || state.isComplete) {
+                if (isSideloading || state.isComplete) {
+                    val blindInstall = !state.isComplete && isInstalling &&
+                        state.sideloadMode == SideloadProtocolMode.STANDARD_AOSP
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -424,18 +434,17 @@ fun AssistantScreen(
                                 color = MiCyan
                             )
                             Text(
-                                text = "${(state.progress * 100).toInt()}%",
+                                text = if (blindInstall) "…" else "${(state.progress * 100).toInt()}%",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MiOrange
                             )
                         }
-                        LinearProgressIndicator(
-                            progress = { state.progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(50))
-                        )
+                        val barModifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50))
+                        if (blindInstall) LinearProgressIndicator(modifier = barModifier)
+                        else LinearProgressIndicator(progress = { state.progress }, modifier = barModifier)
                     }
                 }
 
@@ -452,6 +461,7 @@ fun AssistantScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         when {
+                            isCancelling -> "Cancelling..."
                             state.isRunning -> "Sideloading in Progress..."
                             state.sideloadMode == SideloadProtocolMode.OFFICIAL_VALIDATED -> "Verify & Flash Recovery ROM"
                             else -> "Start ADB Sideload"
@@ -459,13 +469,14 @@ fun AssistantScreen(
                     )
                 }
 
-                if (state.isRunning) {
+                if (isSideloading) {
                     OutlinedButton(
-                        onClick = onCancelSideload,
+                        onClick = { confirmCancel = true },
+                        enabled = !isCancelling,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Cancel Sideload")
+                        Text(if (isCancelling) "Cancelling..." else "Cancel Sideload")
                     }
                 }
             }
@@ -577,6 +588,35 @@ fun AssistantScreen(
                 }
             }
         }
+    }
+
+    if (confirmCancel && isSideloading && !isCancelling) {
+        MiAlertDialog(
+            accent = StatusDanger,
+            onDismissRequest = { confirmCancel = false },
+            icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusDanger) },
+            title = { Text(if (isInstalling) "Stop while the phone is installing?" else "Cancel this sideload?") },
+            text = {
+                Text(
+                    if (isInstalling) {
+                        "The phone is writing the update. Stopping now can leave it unable to boot until a ROM is " +
+                            "flashed again. Keep the cable connected and let it finish unless you are sure."
+                    } else {
+                        "The transfer stops and you have to start it again from the beginning."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmCancel = false
+                        onCancelSideload()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusDanger)
+                ) { Text(if (isInstalling) "Stop anyway" else "Cancel sideload") }
+            },
+            dismissButton = { TextButton(onClick = { confirmCancel = false }) { Text("Keep going") } }
+        )
     }
 
     state.eraseConfirm?.let { e ->

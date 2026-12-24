@@ -40,6 +40,9 @@ internal data class ReconnectIdentity(
 
 internal enum class ReconnectMatch { MATCH, MISMATCH, AMBIGUOUS }
 
+/** Why a plugged-in phone is not connected yet: the Android USB permission dialog is open, or was refused. */
+enum class UsbPermissionState { PENDING, DENIED }
+
 internal object ReconnectIdentityMatcher {
     private val PLACEHOLDER_SERIALS = setOf(
         "unknown", "usb", "device", "null", "none", "n/a", "na", "0123456789abcdef", "1234567890abcdef",
@@ -54,6 +57,14 @@ internal object ReconnectIdentityMatcher {
         if (lower in PLACEHOLDER_SERIALS) return true
         return t.all { it == t[0] }
     }
+
+    /**
+     * Cheap pre-filter before a candidate is opened: true only when both serials are real and differ. A bootloader that
+     * reports a placeholder such as 0123456789ABCDEF must not rule out the same phone's real FastbootD serial.
+     */
+    internal fun usbSerialRulesOut(expected: String?, usbSerial: String?): Boolean =
+        !isPlaceholderSerial(expected) && !isPlaceholderSerial(usbSerial) &&
+            !expected?.trim().equals(usbSerial?.trim(), ignoreCase = true)
 
     private fun cleanSerial(raw: String?): String? =
         raw?.trim()?.takeIf { !isPlaceholderSerial(it) }
@@ -175,6 +186,13 @@ class FastbootUsbManager(private val context: Context) {
     val modeFlow: StateFlow<FastbootMode> = _modeFlow.asStateFlow()
 
     var onDiagnosticLog: ((String) -> Unit)? = null
+    /** True while an operation owns the connected device; a manual scan must then leave the session alone. */
+    var isSessionInUse: () -> Boolean = { false }
+    /** A lock or unlock command went to the fastboot device. */
+    var onLockStateCommand: () -> Unit = {}
+
+    private val _permissionFlow = MutableStateFlow<UsbPermissionState?>(null)
+    val permissionFlow: StateFlow<UsbPermissionState?> = _permissionFlow.asStateFlow()
 
     private var activityRef: WeakReference<Activity>? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -184,6 +202,8 @@ class FastbootUsbManager(private val context: Context) {
     private val permissionCooldownUntil = ConcurrentHashMap<Int, Long>()
     private val retryCooldownUntil = ConcurrentHashMap<Int, Long>()
     private var connectionProbeJob: Job? = null
+    /** The latest probe even after it was cancelled: the next one waits for it to release the interface. */
+    private var lastProbeJob: Job? = null
     @Volatile private var pendingProbeDeviceId: Int? = null
     private var missingPollCount = 0
     private var lastDiagMessage = ""
@@ -203,6 +223,36 @@ class FastbootUsbManager(private val context: Context) {
 
     /** Devices whose permission request was denied; not asked again until unplugged or an explicit scan (audit A17). */
     private val permissionDenied = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val permissionPending = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
+    private fun publishPermissionState() {
+        _permissionFlow.value = when {
+            permissionPending.isNotEmpty() -> UsbPermissionState.PENDING
+            permissionDenied.isNotEmpty() -> UsbPermissionState.DENIED
+            else -> null
+        }
+    }
+
+    /** Covers a missed detach broadcast, and permission granted through the system's "open with" dialog. */
+    private fun prunePermissionState(devices: Collection<UsbDevice>) {
+        if (permissionPending.isEmpty() && permissionDenied.isEmpty()) return
+        val present = devices.associateBy { it.deviceId }
+        permissionPending.removeAll { id -> present[id]?.let { usbManager.hasPermission(it) } != false }
+        permissionDenied.removeAll { id -> id !in present }
+        publishPermissionState()
+    }
+
+    private fun otherSessionLive(deviceId: Int): Boolean {
+        val fb = _deviceFlow.value
+        if (fb != null && fb.isConnected && (fb as? FastbootUsbDevice)?.usbDevice?.deviceId != deviceId) return true
+        val adb = _adbDeviceFlow.value
+        return adb != null && adb.isConnected && adb.usbDevice.deviceId != deviceId
+    }
+
+    /** True when [deviceId] is a second phone that must not replace the session in use (audit A2 / E14). */
+    private fun isSecondDevice(deviceId: Int): Boolean = UsbAttachPolicy.shouldIgnoreSecondDevice(
+        otherSessionLive(deviceId), _modeFlow.value == FastbootMode.RECONNECTING, isReconnectionWaitActive
+    )
 
     private val connectMutex = Mutex()
     private val reconnectMutex = Mutex()
@@ -231,16 +281,21 @@ class FastbootUsbManager(private val context: Context) {
                             val isGranted = extraGranted || (targetDev != null && usbManager.hasPermission(targetDev))
                             Log.d(TAG, "USB permission callback: granted=$isGranted (extra=$extraGranted), device=${targetDev?.deviceName}")
 
+                            if (device != null) permissionPending.remove(device.deviceId) else permissionPending.clear()
                             if (isGranted && targetDev != null) {
                                 permissionCooldownUntil.remove(targetDev.deviceId)
                                 retryCooldownUntil.remove(targetDev.deviceId)
+                                permissionDenied.remove(targetDev.deviceId)
+                                publishPermissionState()
                                 if (!isReconnectionWaitActive) connectToUsbDevice(targetDev)
                             } else if (isGranted) {
+                                publishPermissionState()
                                 scanForConnectedDevices(userTriggered = false)
                             } else {
                                 device?.let { permissionDenied.add(it.deviceId) }
+                                publishPermissionState()
                                 Log.w(TAG, "USB permission denied for ${device?.deviceName}")
-                                logDiag("Note: USB permission denied — tap status card to retry", force = true)
+                                logDiag("Note: USB permission denied — tap Scan to ask again", force = true)
                             }
                         } catch (e: Exception) {
                             Log.e(TAG, "Error handling USB permission result", e)
@@ -344,6 +399,7 @@ class FastbootUsbManager(private val context: Context) {
                         val adbAlive = currentAdb != null && currentAdb.isConnected
 
                         val deviceList = usbManager.deviceList
+                        if (deviceList != null) prunePermissionState(deviceList.values)
                         if (!fbAlive && !adbAlive) {
                             missingPollCount = 0
                             if (deviceList != null) {
@@ -352,6 +408,16 @@ class FastbootUsbManager(private val context: Context) {
                                     ?: deviceList.values.firstOrNull { isAdbDevice(it) }
                                 if (matchDev != null) {
                                     handleDeviceAttached(matchDev)
+                                }
+                                // A session that closed itself and whose phone is gone must not stay published.
+                                synchronized(lock) {
+                                    val deadId = (_deviceFlow.value as? FastbootUsbDevice)?.usbDevice?.deviceId
+                                        ?: _adbDeviceFlow.value?.usbDevice?.deviceId
+                                    if (deadId != null && connectionProbeJob?.isActive != true &&
+                                        deviceList.values.none { it.deviceId == deadId }
+                                    ) {
+                                        disconnect()
+                                    }
                                 }
                             }
                         } else if (adbAlive) {
@@ -396,11 +462,19 @@ class FastbootUsbManager(private val context: Context) {
         if (isReconnectionWaitActive && !userTriggered) return
         try {
             if (userTriggered) {
+                // Never tear down or talk over a session an operation is using (a Scan tap during a log grab).
+                val live = _deviceFlow.value?.isConnected == true || _adbDeviceFlow.value?.isConnected == true
+                if (live && isSessionInUse()) {
+                    logDiag("Note: scan skipped while a USB operation is running", force = true)
+                    return
+                }
                 // Only manual scans reset cooldowns & stalled probes; passive onResume() must not cancel an active dialog
                 permissionDenied.clear()
+                publishPermissionState()
                 permissionCooldownUntil.clear()
                 retryCooldownUntil.clear()
-                if (_modeFlow.value == FastbootMode.DISCONNECTED) {
+                // A probe waiting for "Allow USB debugging" is not stalled: restarting it only prompts the target again.
+                if (_modeFlow.value == FastbootMode.DISCONNECTED && !_adbAwaitingAuthFlow.value) {
                     synchronized(lock) {
                         connectionProbeJob?.cancel()
                         connectionProbeJob = null
@@ -449,8 +523,9 @@ class FastbootUsbManager(private val context: Context) {
         if (!forcePermissionPrompt && now < (retryCooldownUntil[device.deviceId] ?: 0L)) return
         if (!forcePermissionPrompt && device.deviceId in permissionDenied) return
 
-        val currentFb = (_deviceFlow.value as? FastbootUsbDevice)?.usbDevice
-        val currentAdb = _adbDeviceFlow.value?.usbDevice
+        // Only live sessions count: the protocol layer may have closed one that is still published (audit T2).
+        val currentFb = (_deviceFlow.value?.takeIf { it.isConnected } as? FastbootUsbDevice)?.usbDevice
+        val currentAdb = _adbDeviceFlow.value?.takeIf { it.isConnected }?.usbDevice
         if ((currentFb != null && currentFb.deviceId == device.deviceId) ||
             (currentAdb != null && currentAdb.deviceId == device.deviceId)
         ) {
@@ -475,6 +550,8 @@ class FastbootUsbManager(private val context: Context) {
             permissionCooldownUntil.remove(device.deviceId)
             retryCooldownUntil.remove(device.deviceId)
             permissionDenied.remove(device.deviceId)
+            permissionPending.remove(device.deviceId)
+            publishPermissionState()
             if (pendingProbeDeviceId == device.deviceId) {
                 connectionProbeJob?.cancel()
                 connectionProbeJob = null
@@ -543,6 +620,8 @@ class FastbootUsbManager(private val context: Context) {
                     flags
                 )
                 usbManager.requestPermission(device, permissionIntent)
+                permissionPending.add(device.deviceId)
+                publishPermissionState()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to request USB permission", e)
             }
@@ -676,30 +755,41 @@ class FastbootUsbManager(private val context: Context) {
             if (isAdb && currentAdb != null && currentAdb.isConnected && currentAdb.usbDevice.deviceId == device.deviceId) {
                 return true
             }
-            if (connectionProbeJob?.isActive == true) {
-                if (pendingProbeDeviceId == device.deviceId) {
-                    return true
-                }
-                // Cancel stale probe (e.g. Recovery adbd auth timeout) when a new USB deviceId enumerates
-                connectionProbeJob?.cancel()
-                connectionProbeJob = null
-                _adbAwaitingAuthFlow.value = false
+            // The permission callback reaches here without handleDeviceAttached's check (audit E14).
+            if (isSecondDevice(device.deviceId)) {
+                logDiag("Note: a second USB device was ignored while another phone is connected")
+                return false
             }
+            if (connectionProbeJob?.isActive == true && pendingProbeDeviceId == device.deviceId) {
+                return true
+            }
+            // One probe at a time: cancel a stale one (e.g. Recovery adbd auth timeout) and wait until it has let go of
+            // the interface, or the new force-claim makes both fail over and over (audit T8).
+            val previous = lastProbeJob
+            previous?.cancel()
+            _adbAwaitingAuthFlow.value = false
 
             pendingProbeDeviceId = device.deviceId
-            connectionProbeJob = CoroutineScope(Dispatchers.IO).launch {
+            val job = CoroutineScope(Dispatchers.IO).launch {
+                val self = coroutineContext[Job]
                 try {
+                    // Non-cancellable so that a probe replaced while still waiting does not overtake its predecessor.
+                    withContext(NonCancellable) { previous?.join() }
+                    ensureActive()
                     if (isFb) {
                         connectAndVerifyDevice(device)
                     } else {
                         connectAndVerifyAdbDevice(device)
                     }
                 } finally {
-                    if (pendingProbeDeviceId == device.deviceId) {
-                        pendingProbeDeviceId = null
+                    synchronized(lock) {
+                        // Job identity, not device id: a newer probe for the same phone keeps its own marker.
+                        if (connectionProbeJob === self) pendingProbeDeviceId = null
                     }
                 }
             }
+            connectionProbeJob = job
+            lastProbeJob = job
             return true
         }
     }
@@ -752,7 +842,8 @@ class FastbootUsbManager(private val context: Context) {
             connection = connection,
             usbInterface = intf,
             inEndpoint = match.inEndpoint,
-            outEndpoint = match.outEndpoint
+            outEndpoint = match.outEndpoint,
+            onLockStateCommand = { onLockStateCommand() }
         )
 
         var handedOff = false
@@ -767,17 +858,24 @@ class FastbootUsbManager(private val context: Context) {
                 info = fastbootUsb.fetchDeviceInfo()
             }
 
+            val probeJob = currentCoroutineContext()[Job]
             if (!info.isVerifiedFastboot || !info.mode.isBootloaderOrFastbootd) {
                 retryCooldownUntil[device.deviceId] = System.currentTimeMillis() + RETRY_COOLDOWN_MS
                 if (!keepReconnectingOnFail) {
                     logDiag("Note: Fastboot handshake timed out — retrying automatically")
-                    _deviceFlow.value?.takeIf { it !== fastbootUsb }?.close()
-                    _deviceFlow.value = null
-                    _adbDeviceFlow.value?.close()
-                    _adbDeviceFlow.value = null
-                    _adbAwaitingAuthFlow.value = false
-                    _deviceInfoFlow.value = null
-                    _modeFlow.value = FastbootMode.DISCONNECTED
+                    synchronized(lock) {
+                        probeJob?.ensureActive()
+                        // Another phone's live session is not torn down because this one failed.
+                        if (!otherSessionLive(device.deviceId)) {
+                            _deviceFlow.value?.takeIf { it !== fastbootUsb }?.close()
+                            _deviceFlow.value = null
+                            _adbDeviceFlow.value?.close()
+                            _adbDeviceFlow.value = null
+                            _adbAwaitingAuthFlow.value = false
+                            _deviceInfoFlow.value = null
+                            _modeFlow.value = FastbootMode.DISCONNECTED
+                        }
+                    }
                 }
                 return@withLock null
             }
@@ -789,8 +887,12 @@ class FastbootUsbManager(private val context: Context) {
             }
 
             synchronized(lock) {
+                probeJob?.ensureActive()
+                if (isSecondDevice(device.deviceId)) return@withLock null
                 retryCooldownUntil.remove(device.deviceId)
                 permissionCooldownUntil.remove(device.deviceId)
+                permissionPending.remove(device.deviceId)
+                publishPermissionState()
                 _adbAwaitingAuthFlow.value = false
                 _adbDeviceFlow.value?.close()
                 _adbDeviceFlow.value = null
@@ -813,6 +915,8 @@ class FastbootUsbManager(private val context: Context) {
         keepReconnectingOnFail: Boolean = false,
         accept: ((DeviceInfo) -> Boolean)? = null
     ): AdbUsbDevice? {
+        // A reconnect wait checks the phone's identity itself; an ordinary probe must not publish past it (audit T17).
+        if (isReconnectionWaitActive && !keepReconnectingOnFail) return null
         val match = findAdbInterface(device) ?: return null
         val intf = match.usbInterface
 
@@ -873,7 +977,9 @@ class FastbootUsbManager(private val context: Context) {
                 }
             }
 
+            val probeJob = currentCoroutineContext()[Job]
             if (banner == null) {
+                probeJob?.ensureActive()
                 val authRequested = adbUsb.lastAuthRequestedByTarget
                 _adbAwaitingAuthFlow.value = false
                 retryCooldownUntil[device.deviceId] = System.currentTimeMillis() + if (authRequested) 1200L else RETRY_COOLDOWN_MS
@@ -883,12 +989,16 @@ class FastbootUsbManager(private val context: Context) {
                     } else {
                         logDiag("Note: ADB handshake timed out — check Sideload/Recovery mode and tap Status card")
                     }
-                    _deviceFlow.value?.close()
-                    _deviceFlow.value = null
-                    _adbDeviceFlow.value?.takeIf { it !== adbUsb }?.close()
-                    _adbDeviceFlow.value = null
-                    _deviceInfoFlow.value = null
-                    _modeFlow.value = FastbootMode.DISCONNECTED
+                    synchronized(lock) {
+                        if (!otherSessionLive(device.deviceId)) {
+                            _deviceFlow.value?.close()
+                            _deviceFlow.value = null
+                            _adbDeviceFlow.value?.takeIf { it !== adbUsb }?.close()
+                            _adbDeviceFlow.value = null
+                            _deviceInfoFlow.value = null
+                            _modeFlow.value = FastbootMode.DISCONNECTED
+                        }
+                    }
                 }
                 return null
             }
@@ -919,8 +1029,12 @@ class FastbootUsbManager(private val context: Context) {
             }
 
             synchronized(lock) {
+                probeJob?.ensureActive()
+                if (isSecondDevice(device.deviceId) || (isReconnectionWaitActive && !keepReconnectingOnFail)) return null
                 retryCooldownUntil.remove(device.deviceId)
                 permissionCooldownUntil.remove(device.deviceId)
+                permissionPending.remove(device.deviceId)
+                publishPermissionState()
                 _adbAwaitingAuthFlow.value = false
                 _deviceFlow.value?.close()
                 _deviceFlow.value = null
@@ -939,6 +1053,7 @@ class FastbootUsbManager(private val context: Context) {
             return adbUsb
         } finally {
             if (!handedOff) {
+                _adbAwaitingAuthFlow.value = false
                 runCatching { adbUsb.close() }
             }
         }
@@ -978,9 +1093,13 @@ class FastbootUsbManager(private val context: Context) {
                 attempts++
             }
             if (info.isVerifiedFastboot && info.mode.isBootloaderOrFastbootd) {
-                _deviceInfoFlow.value = info
-                _modeFlow.value = info.mode
-                info
+                synchronized(lock) {
+                    // A disconnect between the getvars must not republish a device that is gone (audit T22).
+                    if (_deviceFlow.value !== current || !current.isConnected) return@synchronized null
+                    _deviceInfoFlow.value = info
+                    _modeFlow.value = info.mode
+                    info
+                }
             } else {
                 val fbId = (current as? FastbootUsbDevice)?.usbDevice?.deviceId
                 val present = fbId == null || usbManager.deviceList?.values?.any { it.deviceId == fbId } == true
@@ -988,7 +1107,7 @@ class FastbootUsbManager(private val context: Context) {
                     logDiag("Note: the device did not answer in time; keeping the connection")
                     _deviceInfoFlow.value
                 } else {
-                    disconnect()
+                    synchronized(lock) { if (_deviceFlow.value === current) disconnect() }
                     null
                 }
             }
@@ -1029,11 +1148,16 @@ class FastbootUsbManager(private val context: Context) {
                 permissionCooldownUntil.clear()
                 retryCooldownUntil.clear()
 
+                // The old session can still be listed seconds after the reboot command: it is no candidate until it has
+                // gone once, or the wait "reconnects" to the device that is about to reboot (audit T16).
+                var previousGone = previousDeviceId == null
+
                 // Allow previous bootloader/recovery USB session to drop cleanly before grabbing new enumeration
                 while (System.currentTimeMillis() - startTime < minResettleDelayMs) {
                     val stillPresent = previousDeviceId != null && try {
                         usbManager.deviceList?.values?.any { it.deviceId == previousDeviceId } == true
                     } catch (_: Exception) { false }
+                    if (!stillPresent) previousGone = true
                     if (!stillPresent && (System.currentTimeMillis() - startTime) >= 2200L) {
                         break
                     }
@@ -1051,19 +1175,15 @@ class FastbootUsbManager(private val context: Context) {
                     try {
                         val deviceList = usbManager.deviceList
                         if (deviceList != null) {
-                            val fastbootCandidates = deviceList.values.filter { isFastbootDevice(it) }
+                            if (!previousGone && deviceList.values.none { it.deviceId == previousDeviceId }) previousGone = true
+                            val fastbootCandidates = deviceList.values.filter {
+                                (previousGone || it.deviceId != previousDeviceId) && isFastbootDevice(it)
+                            }
                             val candidateCount = fastbootCandidates.size
                             for (device in fastbootCandidates) {
                                 if (usbManager.hasPermission(device)) {
                                     val devUsbSerial = runCatching { device.serialNumber }.getOrNull()
-                                    val preMatch = if (!devUsbSerial.isNullOrBlank() &&
-                                        !expectedIdentity.serialNumber.isNullOrBlank() &&
-                                        !expectedIdentity.serialNumber.equals("Unknown", true) &&
-                                        !expectedIdentity.serialNumber.equals("USB", true)
-                                    ) {
-                                        devUsbSerial.equals(expectedIdentity.serialNumber, ignoreCase = true)
-                                    } else true
-                                    if (!preMatch) continue
+                                    if (ReconnectIdentityMatcher.usbSerialRulesOut(expectedIdentity.serialNumber, devUsbSerial)) continue
 
                                     val verified = connectAndVerifyDevice(device, keepReconnectingOnFail = true) { found ->
                                         ReconnectIdentityMatcher.evaluate(
@@ -1150,10 +1270,12 @@ class FastbootUsbManager(private val context: Context) {
                 permissionCooldownUntil.clear()
                 retryCooldownUntil.clear()
 
+                var previousGone = previousDeviceId == null
                 while (System.currentTimeMillis() - startTime < minResettleDelayMs) {
                     val stillPresent = previousDeviceId != null && try {
                         usbManager.deviceList?.values?.any { it.deviceId == previousDeviceId } == true
                     } catch (_: Exception) { false }
+                    if (!stillPresent) previousGone = true
                     if (!stillPresent && (System.currentTimeMillis() - startTime) >= 1800L) {
                         break
                     }
@@ -1173,8 +1295,10 @@ class FastbootUsbManager(private val context: Context) {
                         if (deviceList != null) {
                             val preferAdb = expectedMode?.isAdbConnected == true
                             val preferFastboot = expectedMode?.isBootloaderOrFastbootd == true
+                            if (!previousGone && deviceList.values.none { it.deviceId == previousDeviceId }) previousGone = true
                             val candidates = deviceList.values.filter { d ->
-                                (!preferAdb && isFastbootDevice(d)) || (!preferFastboot && isAdbDevice(d))
+                                (previousGone || d.deviceId != previousDeviceId) &&
+                                    ((!preferAdb && isFastbootDevice(d)) || (!preferFastboot && isAdbDevice(d)))
                             }
                             val candidateCount = candidates.size
 

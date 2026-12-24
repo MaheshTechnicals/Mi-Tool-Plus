@@ -3,6 +3,7 @@ package com.maheshtechnicals.mitoolplus.core
 import com.maheshtechnicals.mitoolplus.data.model.RemoteArchiveInfo
 import com.maheshtechnicals.mitoolplus.data.model.RemotePayloadPartition
 import com.maheshtechnicals.mitoolplus.data.model.RemoteZipEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -15,13 +16,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.CRC32
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 
 data class RemoteInspectionResult(
     val archiveInfo: RemoteArchiveInfo,
     val entries: List<RemoteZipEntry>,
-    val partitions: List<RemotePayloadPartition>
+    val partitions: List<RemotePayloadPartition>,
+    /** Why the partitions of the payload.bin inside the ZIP could not be listed. */
+    val payloadError: String? = null
 )
 
 /**
@@ -46,6 +50,29 @@ class RemoteZipExtractor {
         private val CONTENT_RANGE_TOTAL_REGEX = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
         private val CONTENT_RANGE_INTERVAL_REGEX = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
         private const val MAX_METADATA_RANGE_BYTES = 32L * 1024L * 1024L
+        private const val DATA_DESCRIPTOR_SIGNATURE = 0x08074b50
+        private const val DATA_DESCRIPTOR_FLAG = 0x08
+        // The only host network_security_config allows cleartext for.
+        private const val CLEARTEXT_HOST = "update.miui.com"
+        private val XIAOMI_DOMAINS = listOf("miui.com", "xiaomi.com", "mi.com")
+
+        /** The https form of an `http://` link, because cleartext requests are blocked on the device. */
+        fun toHttps(url: String): String {
+            if (!url.startsWith("http://", ignoreCase = true)) return url
+            val authority = url.substring(7).substringBefore('/').substringBefore('?')
+            if (authority.substringAfterLast('@').substringBefore(':').equals(CLEARTEXT_HOST, ignoreCase = true)) return url
+            val rest = url.substring(7 + authority.length)
+            return "https://" + authority.removeSuffix(":80") + rest
+        }
+
+        /** Redirects never downgrade to cleartext, and Xiaomi's CDNs always speak https. */
+        internal fun secureRedirect(from: URL, to: URL): String {
+            val host = to.host.lowercase()
+            val xiaomi = XIAOMI_DOMAINS.any { host == it || host.endsWith(".$it") }
+            return if (to.protocol.equals("http", true) && (from.protocol.equals("https", true) || xiaomi)) {
+                toHttps(to.toString())
+            } else to.toString()
+        }
 
         internal fun parseCentralDirectoryBytes(cd: ByteArray): List<RemoteZipEntry> {
             val entries = mutableListOf<RemoteZipEntry>()
@@ -97,7 +124,8 @@ class RemoteZipExtractor {
                 }
                 pos += 46 + nameLen + extraLen + commentLen
             }
-            return entries
+            // Two entries of one name: the later one wins, as unzip tools do (and the list keys stay unique).
+            return entries.associateBy { it.fileName }.values.toList()
         }
 
         private fun readZip64ExtraField(
@@ -249,34 +277,38 @@ class RemoteZipExtractor {
                 var payloadBlockSize = 4096
                 var payloadMinorVersion = 0
                 var securityPatch = ""
+                var payloadError: String? = null
 
-                if (payloadEntry != null && payloadEntry.compressionMethod == 0 && payloadEntry.uncompressedSize > RemotePayloadParser.HEADER_BYTES) {
-                    runCatching {
+                if (payloadEntry != null && payloadEntry.compressionMethod != 0) {
+                    payloadError = "payload.bin is compressed inside this ZIP, so its partitions cannot be read remotely. " +
+                        "Extract payload.bin from the ZIP list instead."
+                } else if (payloadEntry != null) {
+                    try {
                         val lh = fetchRange(resolvedUrl, payloadEntry.localHeaderOffset, payloadEntry.localHeaderOffset + 29L)
-                        if (lh.size == 30) {
-                            val lhBuf = ByteBuffer.wrap(lh).order(ByteOrder.LITTLE_ENDIAN)
-                            if (lhBuf.getInt(0) == LOCAL_HEADER_SIGNATURE) {
-                                val nameLen = lhBuf.getShort(26).toInt() and 0xFFFF
-                                val extraLen = lhBuf.getShort(28).toInt() and 0xFFFF
-                                val dataStart = payloadEntry.localHeaderOffset + 30L + nameLen + extraLen
-                                val crAuBytes = fetchRange(resolvedUrl, dataStart, dataStart + RemotePayloadParser.HEADER_BYTES - 1L)
-                                if (RemotePayloadParser.isCrAuHeader(crAuBytes)) {
-                                    val header = RemotePayloadParser.parseHeader(crAuBytes)
-                                    val manifestBytes = fetchRange(
-                                        resolvedUrl,
-                                        dataStart + RemotePayloadParser.HEADER_BYTES,
-                                        dataStart + RemotePayloadParser.HEADER_BYTES + header.manifestSize - 1L
-                                    )
-                                    val manifest = RemotePayloadParser.parseManifest(manifestBytes)
-                                    payloadDataStart = dataStart
-                                    payloadBlobsOffset = header.blobsOffsetInPayload
-                                    payloadBlockSize = manifest.blockSize
-                                    payloadMinorVersion = manifest.minorVersion
-                                    securityPatch = manifest.securityPatchLevel
-                                    partitions = manifest.partitions
-                                }
-                            }
-                        }
+                        val lhBuf = ByteBuffer.wrap(lh).order(ByteOrder.LITTLE_ENDIAN)
+                        require(lh.size == 30 && lhBuf.getInt(0) == LOCAL_HEADER_SIGNATURE) { "Invalid ZIP local file header." }
+                        val nameLen = lhBuf.getShort(26).toInt() and 0xFFFF
+                        val extraLen = lhBuf.getShort(28).toInt() and 0xFFFF
+                        val dataStart = payloadEntry.localHeaderOffset + 30L + nameLen + extraLen
+                        val crAuBytes = fetchRange(resolvedUrl, dataStart, dataStart + RemotePayloadParser.HEADER_BYTES - 1L)
+                        val header = RemotePayloadParser.parseHeader(crAuBytes)
+                        val manifestBytes = fetchRange(
+                            resolvedUrl,
+                            dataStart + RemotePayloadParser.HEADER_BYTES,
+                            dataStart + RemotePayloadParser.HEADER_BYTES + header.manifestSize - 1L
+                        )
+                        val manifest = RemotePayloadParser.parseManifest(manifestBytes)
+                        payloadDataStart = dataStart
+                        payloadBlobsOffset = header.blobsOffsetInPayload
+                        payloadBlockSize = manifest.blockSize
+                        payloadMinorVersion = manifest.minorVersion
+                        securityPatch = manifest.securityPatchLevel
+                        partitions = manifest.partitions
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // The ZIP entries are still usable, so report this instead of failing the inspection.
+                        payloadError = e.message ?: "payload.bin could not be read."
                     }
                 }
 
@@ -295,7 +327,8 @@ class RemoteZipExtractor {
                         partitionCount = partitions.size
                     ),
                     entries = entries,
-                    partitions = partitions
+                    partitions = partitions,
+                    payloadError = payloadError
                 )
             }
         }
@@ -371,7 +404,8 @@ class RemoteZipExtractor {
                     }
                 }
 
-                when (entry.compressionMethod) {
+                val crc = CRC32()
+                val written = when (entry.compressionMethod) {
                     0 -> { // STORED
                         val buf = ByteArray(16 * 1024)
                         var total = 0L
@@ -380,10 +414,10 @@ class RemoteZipExtractor {
                             val read = countingStream.read(buf)
                             if (read == -1) break
                             output.write(buf, 0, read)
+                            crc.update(buf, 0, read)
                             total += read
                         }
                         output.flush()
-                        onProgress(1f)
                         total
                     }
                     8 -> { // DEFLATED
@@ -397,10 +431,10 @@ class RemoteZipExtractor {
                                 val read = inflaterStream.read(buf)
                                 if (read == -1) break
                                 output.write(buf, 0, read)
+                                crc.update(buf, 0, read)
                                 total += read
                             }
                             output.flush()
-                            onProgress(1f)
                             total
                         } finally {
                             runCatching { inflaterStream.close() }
@@ -409,8 +443,25 @@ class RemoteZipExtractor {
                     }
                     else -> error("Unsupported ZIP compression method: ${entry.compressionMethod}")
                 }
+                check(written == entry.uncompressedSize) {
+                    "Extracted size is wrong: $written of ${entry.uncompressedSize} bytes."
+                }
+                check(crc.value == expectedCrc32(zipUrl, lhBuf, dataEnd)) {
+                    "CRC-32 check failed: the extracted file does not match the archive."
+                }
+                onProgress(1f)
+                written
             }
         }
+    }
+
+    /** CRC-32 from the local header, or from the data descriptor behind the data when the header leaves it open. */
+    private fun expectedCrc32(zipUrl: String, localHeader: ByteBuffer, dataEnd: Long): Long {
+        val flags = localHeader.getShort(6).toInt()
+        if (flags and DATA_DESCRIPTOR_FLAG == 0) return localHeader.getInt(14).toLong() and 0xFFFFFFFFL
+        val descriptor = ByteBuffer.wrap(fetchRange(zipUrl, dataEnd + 1, dataEnd + 16)).order(ByteOrder.LITTLE_ENDIAN)
+        val at = if (descriptor.getInt(0) == DATA_DESCRIPTOR_SIGNATURE) 4 else 0
+        return descriptor.getInt(at).toLong() and 0xFFFFFFFFL
     }
 
     private fun resolveAndFetchLength(urlStr: String): Pair<String, Long> {
@@ -625,7 +676,7 @@ class RemoteZipExtractor {
                 if (location.isNullOrBlank()) {
                     error("Redirect HTTP $code without Location header.")
                 }
-                current = URL(parsedUrl, location).toString()
+                current = secureRedirect(parsedUrl, URL(parsedUrl, location))
                 continue
             }
             return current to conn

@@ -48,7 +48,9 @@ data class ExecutionProgress(
     val totalBytes: Long = 0L,
     val transferSpeedMbPerSec: Double = 0.0,
     val state: FlashExecutionState = FlashExecutionState.IDLE,
-    val statusMessage: String = "Ready"
+    val statusMessage: String = "Ready",
+    /** Pause was asked for; the run is only PAUSED once the current step has finished (G-18). */
+    val pauseRequested: Boolean = false
 )
 
 class FlashExecutor internal constructor(
@@ -92,6 +94,62 @@ class FlashExecutor internal constructor(
         private const val PROGRESS_EMIT_INTERVAL_MS = 65L
         fun isLogicalPartitionTarget(target: String): Boolean = FlashScriptParser.isKnownLogicalName(target)
 
+        private val PARTITION_NAME = Regex("[A-Za-z0-9_.-]+|partition:[0-9]+")
+
+        /** A name the bootloader accepts. `partition:0` is how Qualcomm and Xiaomi scripts address the GPT (G-09). */
+        internal fun isValidPartitionName(name: String): Boolean = name.matches(PARTITION_NAME)
+
+        internal fun isBenignMissingPartition(message: String): Boolean {
+            val text = message.lowercase()
+            return listOf("not found", "does not exist", "no such", "unknown partition", "failed to find")
+                .any(text::contains)
+        }
+
+        /**
+         * The line sent for a script step the app has no task type for. `format` is a PC-side command, so it becomes the
+         * erase the phone understands; `oem` arguments go out exactly as written (G-17).
+         */
+        internal fun rawWireCommand(rawCommandLine: String): String {
+            val line = rawCommandLine.trim()
+            val args = if (line.startsWith("fastboot ", ignoreCase = true)) line.substring("fastboot ".length).trim() else line
+            val words = args.split(Regex("\\s+"))
+            val verb = words.first().lowercase()
+            return when {
+                verb == "oem" -> "oem " + args.substring(verb.length).trim()
+                verb == "flashing" -> words.joinToString(" ").lowercase()
+                verb == "snapshot-update" -> words.joinToString(":").lowercase()
+                verb == "reboot" -> words.joinToString("-").lowercase()
+                verb == "format" || verb.startsWith("format:") -> {
+                    val target = words.drop(1).firstOrNull { !it.startsWith("-") }
+                    requireNotNull(target) { "'$args' names no partition" }
+                    "erase:$target"
+                }
+                else -> args
+            }
+        }
+
+        private val USB_FAILURES = listOf(
+            "disconnect", "usb ", "timed out", "timeout", "failed streaming", "failed writing", "out of sync"
+        )
+        private val LOCK_FAILURES = Regex("""\b(?:lock|locked|unlock|unlocked)\b|not allowed""")
+
+        internal fun diagnoseFailure(message: String, inBootloader: Boolean): FlashFailureDiagnostic {
+            val text = message.lowercase()
+            return when {
+                // Checked first: a cable problem in the middle of a transfer is not a partition or lock problem (G-33).
+                USB_FAILURES.any { it in text } ->
+                    FlashFailureDiagnostic(Kind.DISCONNECTED, "USB connection problem", message)
+                "no space" in text || "not enough space" in text || "not enough super space" in text ->
+                    FlashFailureDiagnostic(Kind.NO_SPACE, "Not enough logical partition space",
+                        "For a custom ROM, attach the matching super_empty.img and review the resulting plan. No partitions were deleted automatically.")
+                "not found" in text || "does not exist" in text || "is logical" in text || "fastbootd" in text ->
+                    FlashFailureDiagnostic(Kind.PARTITION_NOT_FOUND, "Logical partition unavailable", message, inBootloader)
+                LOCK_FAILURES.containsMatchIn(text) ->
+                    FlashFailureDiagnostic(Kind.LOCKED, "Fastboot operation blocked", message)
+                else -> FlashFailureDiagnostic(Kind.ERROR, "Flashing stopped", message)
+            }
+        }
+
         fun requiresFastbootd(tasks: List<FlashTask>): Boolean = tasks.any {
             it.type == TaskType.REBOOT_FASTBOOT ||
                 (it.phase == FlashingPhase.LOGICAL_DYNAMIC && it.type != TaskType.SET_ACTIVE) ||
@@ -115,6 +173,11 @@ class FlashExecutor internal constructor(
     }
 
     private val fileResolverMap = ConcurrentHashMap<String, Uri>()
+
+    /** The unpacked archive of the ROM that is loaded now; null for folder and file loads (G-10). */
+    @Volatile var extractedImageDir: File? = null
+
+    val isExecuting: Boolean get() = executionJob?.isActive == true
 
     fun setFileMap(map: Map<String, Uri>) {
         fileResolverMap.clear()
@@ -163,16 +226,18 @@ class FlashExecutor internal constructor(
         executionJob?.cancel()
         _progressFlow.update { current -> current.copy(
             state = FlashExecutionState.CANCELLED,
-            statusMessage = "Flash cancelled"
+            statusMessage = "Flash cancelled",
+            pauseRequested = false
         ) }
         addLog("✗ Flash cancelled")
     }
 
     fun pause() {
         isPaused = true
+        // Pause takes effect between steps: the image that is being written finishes first (audit B20). The state only
+        // becomes PAUSED once the run really waits, so a reconnect message cannot lose the request (G-18).
         _progressFlow.update { current -> current.copy(
-            state = FlashExecutionState.PAUSED,
-            // Pause takes effect between steps: the image that is being written finishes first (audit B20).
+            pauseRequested = true,
             statusMessage = "Pausing - the current step finishes first"
         ) }
         addLog("Pause requested: the current step finishes first")
@@ -181,7 +246,8 @@ class FlashExecutor internal constructor(
     fun resume() {
         isPaused = false
         _progressFlow.update { current -> current.copy(
-            state = FlashExecutionState.RUNNING,
+            pauseRequested = false,
+            state = if (current.state == FlashExecutionState.PAUSED) FlashExecutionState.RUNNING else current.state,
             statusMessage = "Resuming..."
         ) }
         addLog("Flashing resumed")
@@ -206,6 +272,10 @@ class FlashExecutor internal constructor(
         isCancelled = false
         isPaused = false
         _lastFailureDiagnostic.value = null
+        // Running from this moment, so Cancel also works while the phone is being checked (G-13).
+        _progressFlow.value = ExecutionProgress(
+            totalSteps = tasks.size, state = FlashExecutionState.RUNNING, statusMessage = "Checking the plan..."
+        )
 
         executionJob = scope.launch(Dispatchers.IO) {
             val initialDevice = connectedDevice()
@@ -227,11 +297,11 @@ class FlashExecutor internal constructor(
             }
             val expectedDeviceSerial = (deviceInfo()?.serialNumber ?: activeDevice.serialNumber)
                 .trim()
-                .takeIf { it.isNotBlank() && !it.equals("Unknown", true) && !it.equals("USB", true) }
+                .takeIf { !ReconnectIdentityMatcher.isPlaceholderSerial(it) }
 
             fun checkSameDevice(candidate: FastbootDevice) {
                 val candSerial = candidate.serialNumber.trim()
-                    .takeIf { it.isNotBlank() && !it.equals("Unknown", true) && !it.equals("USB", true) }
+                    .takeIf { !ReconnectIdentityMatcher.isPlaceholderSerial(it) }
                 if (expectedDeviceSerial != null) {
                     check(candSerial != null && candSerial.equals(expectedDeviceSerial, ignoreCase = true)) {
                         "Reconnected device mismatch (expected $expectedDeviceSerial, got ${candSerial ?: "unknown"})"
@@ -307,6 +377,23 @@ class FlashExecutor internal constructor(
                     applyLegacyBootloaderLayout(tasks)
                 }
                 detected != false
+            }
+
+            // Preflight: no name the bootloader would reject may be found after the first write (G-09).
+            val namedSteps = setOf(TaskType.FLASH, TaskType.ERASE, TaskType.DELETE_LOGICAL, TaskType.CREATE_LOGICAL, TaskType.RESIZE_LOGICAL)
+            val badName = tasks.firstOrNull {
+                it.type in namedSteps && !(it.partition.isBlank() && it.fileName.startsWith("preloader", ignoreCase = true)) &&
+                    !isValidPartitionName(it.partition)
+            }
+            if (badName != null) {
+                val err = "Invalid partition: ${badName.partition.ifBlank { "(none)" }}. Nothing was written."
+                badName.status = TaskStatus.FAILED
+                badName.errorMessage = err
+                addLog("✗ $err")
+                _lastFailureDiagnostic.value = FlashFailureDiagnostic(Kind.ERROR, "Invalid partition name", err)
+                _progressFlow.update { current -> current.copy(state = FlashExecutionState.FAILED, statusMessage = err) }
+                onComplete(false)
+                return@launch
             }
 
             // Preflight: verify every FLASH task has compatible slot naming and a resolvable image before any write.
@@ -394,7 +481,8 @@ class FlashExecutor internal constructor(
                 currentStep = 0,
                 totalSteps = tasks.size,
                 state = FlashExecutionState.RUNNING,
-                statusMessage = "Starting flash..."
+                statusMessage = "Starting flash...",
+                pauseRequested = isPaused
             )
 
             var success = true
@@ -429,9 +517,9 @@ class FlashExecutor internal constructor(
                     break
                 }
 
-                while (isPaused) {
-                    delay(250)
-                    if (isCancelled) break
+                if (isPaused && !isCancelled) {
+                    _progressFlow.update { current -> current.copy(state = FlashExecutionState.PAUSED, statusMessage = "Paused") }
+                    while (isPaused && !isCancelled) delay(250)
                 }
                 if (isCancelled) {
                     success = false
@@ -474,7 +562,7 @@ class FlashExecutor internal constructor(
                             val isSuperWipe = FlashScriptParser.isWipeSuperTask(task)
 
                             var initialTarget = if (isPreloader && task.partition.isBlank()) "preloader_a" else task.partition
-                            require(initialTarget.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid partition: $initialTarget" }
+                            require(isValidPartitionName(initialTarget)) { "Invalid partition: $initialTarget" }
 
                             val followsImageResize = tasks.getOrNull(index - 1)?.resizeForNextImage == true
                             val source = if (followsImageResize) {
@@ -499,6 +587,8 @@ class FlashExecutor internal constructor(
                                     addLog("Skipping super wipe (legacy partition layout)")
                                     continue
                                 }
+                                // update-super only exists in fastbootd (G-22).
+                                if (activeDevice.currentMode != FastbootMode.FASTBOOTD) activeDevice = enterFastbootd(activeDevice)
                                 addLog("Wiping super partition...")
                                 _progressFlow.update { current -> current.copy(
                                     statusMessage = "Wiping super partition..."
@@ -709,7 +799,7 @@ class FlashExecutor internal constructor(
                         }
 
                         TaskType.ERASE -> {
-                            require(task.partition.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid partition: ${task.partition}" }
+                            require(isValidPartitionName(task.partition)) { "Invalid partition: ${task.partition}" }
                             checkConfirmation(task, "erase:${task.partition}")
                             addLog("Erasing ${task.partition}...")
                             val resp = activeDevice.erasePartition(task.partition)
@@ -924,12 +1014,7 @@ class FlashExecutor internal constructor(
                                 continue
                             }
                             val tokens = CommandPolicy.normalize(task.rawCommandLine).split(' ')
-                            val command = when (tokens.first()) {
-                                "snapshot-update", "flashing", "format" -> tokens.joinToString(":")
-                                "oem" -> tokens.joinToString(" ")
-                                "reboot" -> tokens.joinToString("-")
-                                else -> task.rawCommandLine.removePrefix("fastboot ").trim()
-                            }
+                            val command = rawWireCommand(task.rawCommandLine)
                             check(tokens.first() !in setOf("delete-logical-partition", "create-logical-partition", "resize-logical-partition")) {
                                 "Logical partition commands must be structured plan steps"
                             }
@@ -973,7 +1058,8 @@ class FlashExecutor internal constructor(
                 overallPercent = if (success) 100 else current.overallPercent,
                 stepPercent = if (success) 100 else current.stepPercent,
                 state = finalState,
-                statusMessage = finalMsg
+                statusMessage = finalMsg,
+                pauseRequested = false
             ) }
 
             if (finalState == FlashExecutionState.FAILED) {
@@ -984,34 +1070,22 @@ class FlashExecutor internal constructor(
             addLog(if (success) "✓ Flash completed successfully!" else "✗ Flashing stopped due to error")
             onComplete(success && !isCancelled)
         }.also { job ->
-            job.invokeOnCompletion { cause -> if (cause != null) onComplete(false) }
+            job.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    // A run that died without reporting (cancelled scope) must not stay "running".
+                    _progressFlow.update { current ->
+                        if (current.state == FlashExecutionState.COMPLETED || current.state == FlashExecutionState.FAILED) current
+                        else current.copy(state = FlashExecutionState.CANCELLED, statusMessage = "Flash cancelled", pauseRequested = false)
+                    }
+                    onComplete(false)
+                }
+            }
         }
     }
 
     private suspend fun checkedReboot(device: FastbootDevice, target: String) {
         val response = device.reboot(target)
         check(response.isSuccess) { response.payload.ifBlank { "Reboot failed" } }
-    }
-
-    private fun diagnoseFailure(message: String, inBootloader: Boolean): FlashFailureDiagnostic {
-        val text = message.lowercase()
-        return when {
-            "disconnect" in text -> FlashFailureDiagnostic(Kind.DISCONNECTED, "Device disconnected", message)
-            "no space" in text || "not enough space" in text || "resize" in text ->
-                FlashFailureDiagnostic(Kind.NO_SPACE, "Not enough logical partition space",
-                    "For a custom ROM, attach the matching super_empty.img and review the resulting plan. No partitions were deleted automatically.")
-            "not found" in text || "does not exist" in text || "is logical" in text || "fastbootd" in text ->
-                FlashFailureDiagnostic(Kind.PARTITION_NOT_FOUND, "Logical partition unavailable", message, inBootloader)
-            "lock" in text || "not allowed" in text ->
-                FlashFailureDiagnostic(Kind.LOCKED, "Fastboot operation blocked", message)
-            else -> FlashFailureDiagnostic(Kind.ERROR, "Flashing stopped", message)
-        }
-    }
-
-    private fun isBenignMissingPartition(message: String): Boolean {
-        val text = message.lowercase()
-        return listOf("not found", "does not exist", "no such", "unknown partition", "failed to find")
-            .any(text::contains)
     }
 
     internal fun exactImageSize(uri: Uri): Long = resolveUriMetadataSize(uri)
@@ -1129,12 +1203,6 @@ class FlashExecutor internal constructor(
         }
     }
 
-    private fun isSlotCompatible(candidateName: String, targetSlot: String?): Boolean {
-        if (targetSlot == null) return true
-        val candidateSlot = partitionSlot(candidateName.substringBeforeLast('.'))
-        return candidateSlot == null || candidateSlot == targetSlot
-    }
-
     private fun resolveFileSource(fileName: String, partition: String, fileUri: Uri?): ResolvedSource? {
         val targetSlot = partitionSlot(partition)
         val fileSlot = partitionSlot(fileName.substringBeforeLast('.'))
@@ -1148,33 +1216,7 @@ class FlashExecutor internal constructor(
         }
 
         // 2. Lookup in fileResolverMap with candidate keys (only same-slot or unslotted shared names)
-        val cleanPart = partition.lowercase().removeSuffix("_a").removeSuffix("_b")
-        val cleanFile = fileName.lowercase().removeSuffix(".img").removeSuffix(".bin").removeSuffix(".raw")
-        val candidateKeys = linkedSetOf(
-            fileName,
-            fileName.lowercase(),
-            "$fileName.img",
-            "${fileName.lowercase()}.img",
-            cleanFile,
-            "$cleanFile.img",
-            partition,
-            partition.lowercase(),
-            "${partition}.img",
-            "${partition.lowercase()}.img",
-            cleanPart,
-            "${cleanPart}.img",
-            "${cleanPart}.bin",
-            "${cleanPart}.raw"
-        ).apply {
-            if (targetSlot != null) {
-                add("${cleanFile}_${targetSlot}.img")
-                add("${cleanPart}_${targetSlot}.img")
-                add("${partition}_${targetSlot}.img")
-            }
-        }
-
-        for (k in candidateKeys) {
-            if (!isSlotCompatible(k, targetSlot)) continue
+        for (k in imageCandidateKeys(fileName, partition)) {
             val uri = fileResolverMap[k]
             if (uri != null) {
                 val size = resolveUriMetadataSize(uri)
@@ -1184,9 +1226,8 @@ class FlashExecutor internal constructor(
             }
         }
 
-        // 3. Search extracted local directory recursively (uni_extracted_rom)
-        if (context != null) {
-            val extractedDir = File(context.getExternalFilesDir(null) ?: context.cacheDir, "uni_extracted_rom")
+        // 3. Search the unpacked archive recursively, only while that archive is the loaded ROM (G-10)
+        extractedImageDir?.let { extractedDir ->
             if (extractedDir.exists()) {
                 val matchingFile = extractedDir.walkTopDown().firstOrNull { f ->
                     if (!f.isFile || f.length() <= 0L) return@firstOrNull false
@@ -1202,6 +1243,41 @@ class FlashExecutor internal constructor(
 
         return null
     }
+}
+
+private fun isSlotCompatible(candidateName: String, targetSlot: String?): Boolean {
+    if (targetSlot == null) return true
+    val candidateSlot = partitionSlot(candidateName.substringBeforeLast('.'))
+    return candidateSlot == null || candidateSlot == targetSlot
+}
+
+/** The file-map names that can stand for a step's image, best first. The plan's "file present" check uses them too. */
+internal fun imageCandidateKeys(fileName: String, partition: String): List<String> {
+    val targetSlot = partitionSlot(partition)
+    val cleanPart = partition.lowercase().removeSuffix("_a").removeSuffix("_b")
+    val cleanFile = fileName.lowercase().removeSuffix(".img").removeSuffix(".bin").removeSuffix(".raw")
+    val keys = linkedSetOf(
+        fileName,
+        fileName.lowercase(),
+        "$fileName.img",
+        "${fileName.lowercase()}.img",
+        cleanFile,
+        "$cleanFile.img",
+        partition,
+        partition.lowercase(),
+        "${partition}.img",
+        "${partition.lowercase()}.img",
+        cleanPart,
+        "${cleanPart}.img",
+        "${cleanPart}.bin",
+        "${cleanPart}.raw"
+    )
+    if (targetSlot != null) {
+        keys.add("${cleanFile}_${targetSlot}.img")
+        keys.add("${cleanPart}_${targetSlot}.img")
+        keys.add("${partition}_${targetSlot}.img")
+    }
+    return keys.filter { it.isNotEmpty() && isSlotCompatible(it, targetSlot) }
 }
 
 /**

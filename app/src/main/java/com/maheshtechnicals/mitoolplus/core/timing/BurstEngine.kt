@@ -9,6 +9,7 @@ import com.maheshtechnicals.mitoolplus.data.model.AccountApplyState
 import com.maheshtechnicals.mitoolplus.data.model.ApplyLogLevel
 import com.maheshtechnicals.mitoolplus.data.model.ApplyOutcome
 import com.maheshtechnicals.mitoolplus.data.model.BurstRequestRecord
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -16,14 +17,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.EmptyCoroutineContext
 
 interface ApplyExecutor {
     fun sendApply(): Pair<ApplyParseResult, RawApiCallResult>
@@ -40,6 +44,9 @@ data class BurstRunSummary(
     val records: List<BurstRequestRecord>
 )
 
+/** One request of the burst: which trigger moment it belongs to and when it must leave. */
+data class BurstShot(val momentIndex: Int, val atBeijingMs: Long)
+
 /**
  * High-precision concurrent request burst engine targeting scheduled Beijing trigger moments.
  */
@@ -54,6 +61,15 @@ class BurstEngine(
         const val MAX_BURST_INTERVAL_MS = 500
         private const val BUSY_WAIT_WINDOW_MS = 30L
         private const val POST_BURST_WAIT_MS = 10_000L
+        private const val MAX_SENDER_THREADS = 50
+
+        /** All shots of all moments in send order. Moments overlap, so they must be interleaved, not run one by one. */
+        fun buildShotSchedule(momentsBeijingMs: List<Long>, burstCount: Int, burstIntervalMs: Int): List<BurstShot> =
+            momentsBeijingMs
+                .flatMapIndexed { momentIdx, momentMs ->
+                    List(burstCount) { shot -> BurstShot(momentIdx, momentMs + shot.toLong() * burstIntervalMs) }
+                }
+                .sortedBy { it.atBeijingMs }
     }
 
     suspend fun executeBurst(
@@ -66,12 +82,17 @@ class BurstEngine(
         onLog: (ApplyLogLevel, String) -> Unit,
         executorOverride: ApplyExecutor? = null,
         dispatcherOverride: CoroutineDispatcher? = null,
-        beijingNowProvider: () -> Long = { ntpClock.beijingNowMs() }
+        beijingNowProvider: () -> Long = { ntpClock.beijingNowMs() },
+        // The quota resets at this instant: a "quota reached" answer to a request sent earlier is yesterday's quota.
+        quotaResetBeijingMs: Long = 0L,
+        // Called with what had happened so far when the burst is cancelled, before the cancellation propagates.
+        onCancelled: (BurstRunSummary) -> Unit = {}
     ): BurstRunSummary {
         val safeCount = burstCount.coerceIn(MIN_BURST_COUNT, MAX_BURST_COUNT)
         val safeInterval = burstIntervalMs.coerceIn(MIN_BURST_INTERVAL_MS, MAX_BURST_INTERVAL_MS)
         val moments = triggerMomentsBeijingMs.ifEmpty { listOf(beijingNowProvider()) }
-        val totalPlanned = moments.size * safeCount
+        val schedule = buildShotSchedule(moments, safeCount, safeInterval)
+        val totalPlanned = schedule.size
 
         val executor = executorOverride ?: object : ApplyExecutor {
             override fun sendApply(): Pair<ApplyParseResult, RawApiCallResult> {
@@ -84,7 +105,7 @@ class BurstEngine(
         }
 
         val pool = if (dispatcherOverride == null) {
-            val size = safeCount.coerceIn(2, 24)
+            val size = totalPlanned.coerceIn(2, MAX_SENDER_THREADS)
             ThreadPoolExecutor(
                 size, size, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue()
             ) { r ->
@@ -93,6 +114,12 @@ class BurstEngine(
         } else null
 
         val dispatcher = dispatcherOverride ?: pool!!.asCoroutineDispatcher()
+        // The timing loop spin-waits, so it gets its own thread: never the UI thread the caller is on.
+        val timingThread = if (dispatcherOverride == null) {
+            Executors.newSingleThreadExecutor { r ->
+                Thread(r, "MiToolPlus-BurstClock").apply { priority = Thread.MAX_PRIORITY }
+            }.asCoroutineDispatcher()
+        } else null
         val stopFlag = AtomicBoolean(false)
         val sentCounter = AtomicInteger(0)
         val badResponseCounter = AtomicInteger(0)
@@ -102,23 +129,41 @@ class BurstEngine(
         val terminalValidUntil = AtomicReference("")
         val terminalRetryAfter = AtomicReference("")
         val terminalSignal = CompletableDeferred<Unit>()
+        val staleQuotaRetryAfter = AtomicReference<String?>(null)
 
         fun stopWith(outcome: ApplyOutcome, validUntil: String = "", retryAfter: String = "") {
-            if (stopFlag.compareAndSet(false, true)) {
-                terminalOutcome.set(outcome)
-                terminalValidUntil.set(validUntil)
-                terminalRetryAfter.set(retryAfter)
-                terminalSignal.complete(Unit)
+            synchronized(terminalOutcome) {
+                val current = terminalOutcome.get()
+                // The first definitive answer wins, except that an approval (from a request already in flight)
+                // beats any earlier refusal.
+                if (current == null || (outcome == ApplyOutcome.APPROVED && current != ApplyOutcome.APPROVED)) {
+                    terminalOutcome.set(outcome)
+                    terminalValidUntil.set(validUntil)
+                    terminalRetryAfter.set(retryAfter)
+                }
             }
+            stopFlag.set(true)
+            terminalSignal.complete(Unit)
+        }
+
+        fun summarize(outcome: ApplyOutcome, validUntil: String, retryAfter: String): BurstRunSummary {
+            val snapshot = synchronized(records) { records.toList() }
+            return BurstRunSummary(
+                outcome = outcome,
+                validUntil = validUntil,
+                retryAfter = retryAfter,
+                requestsSent = sentCounter.get(),
+                avgDriftMs = if (snapshot.isEmpty()) 0.0 else snapshot.map { it.driftMs }.average(),
+                badResponseCount = badResponseCounter.get(),
+                records = snapshot
+            )
         }
 
         try {
-            supervisorScope {
-                for ((momentIdx, momentMs) in moments.withIndex()) {
-                    if (stopFlag.get() || !isActive) break
-                    for (shotIdx in 0 until safeCount) {
+            withContext(timingThread ?: EmptyCoroutineContext) {
+                supervisorScope {
+                    for ((momentIdx, scheduledMs) in schedule) {
                         if (stopFlag.get() || !isActive) break
-                        val scheduledMs = momentMs + (shotIdx.toLong() * safeInterval)
                         waitUntilBeijing(scheduledMs, stopFlag, beijingNowProvider)
                         if (stopFlag.get() || !isActive) break
 
@@ -169,8 +214,14 @@ class BurstEngine(
                                     stopWith(ApplyOutcome.APPROVED, validUntil = parsed.validUntil)
                                 }
                                 is ApplyParseResult.QuotaReached -> {
-                                    onLog(ApplyLogLevel.WARNING, "#$sentNow Quota reached (drift ${drift}ms, retry: ${parsed.retryAfter})")
-                                    stopWith(ApplyOutcome.QUOTA_REACHED, retryAfter = parsed.retryAfter)
+                                    if (actualSentMs >= quotaResetBeijingMs) {
+                                        onLog(ApplyLogLevel.WARNING, "#$sentNow Quota reached (drift ${drift}ms, retry: ${parsed.retryAfter})")
+                                        stopWith(ApplyOutcome.QUOTA_REACHED, retryAfter = parsed.retryAfter)
+                                    } else {
+                                        // Sent before the reset: the answer is about the quota that is about to expire.
+                                        staleQuotaRetryAfter.set(parsed.retryAfter)
+                                        onLog(ApplyLogLevel.INFO, "#$sentNow Quota reached before the 00:00 reset — still firing.")
+                                    }
                                 }
                                 is ApplyParseResult.Blocked -> {
                                     onLog(ApplyLogLevel.ERROR, "#$sentNow Blocked until ${parsed.until} (drift ${drift}ms)")
@@ -198,18 +249,18 @@ class BurstEngine(
                             }
                         }
                     }
-                }
 
-                if (!stopFlag.get()) {
-                    withTimeoutOrNull(POST_BURST_WAIT_MS) {
-                        terminalSignal.await()
+                    if (!stopFlag.get()) {
+                        withTimeoutOrNull(POST_BURST_WAIT_MS) {
+                            terminalSignal.await()
+                        }
                     }
                 }
             }
 
             var finalOutcome = terminalOutcome.get() ?: ApplyOutcome.NO_RESPONSE
             var finalValidUntil = terminalValidUntil.get()
-            val finalRetryAfter = terminalRetryAfter.get()
+            var finalRetryAfter = terminalRetryAfter.get()
 
             if (finalOutcome == ApplyOutcome.NO_RESPONSE || finalOutcome == ApplyOutcome.APPROVED) {
                 val status = executor.checkStatus()
@@ -218,25 +269,35 @@ class BurstEngine(
                         finalOutcome = ApplyOutcome.APPROVED
                         if (finalValidUntil.isBlank()) finalValidUntil = status.until
                     }
-                    is AccountApplyState.Blocked -> if (finalOutcome == ApplyOutcome.NO_RESPONSE) finalOutcome = ApplyOutcome.BLOCKED
+                    is AccountApplyState.Blocked -> if (finalOutcome == ApplyOutcome.NO_RESPONSE) {
+                        finalOutcome = ApplyOutcome.BLOCKED
+                        finalRetryAfter = status.until
+                    }
                     AccountApplyState.TokenExpired -> if (finalOutcome == ApplyOutcome.NO_RESPONSE) finalOutcome = ApplyOutcome.TOKEN_EXPIRED
                     else -> Unit
                 }
             }
 
-            val snapshot = records.toList()
-            val avgDrift = if (snapshot.isEmpty()) 0.0 else snapshot.map { it.driftMs }.average()
-            return BurstRunSummary(
-                outcome = finalOutcome,
-                validUntil = finalValidUntil,
-                retryAfter = finalRetryAfter,
-                requestsSent = sentCounter.get(),
-                avgDriftMs = avgDrift,
-                badResponseCount = badResponseCounter.get(),
-                records = snapshot
+            // Nothing better than a quota answer from before the reset arrived: report that one.
+            val staleQuota = staleQuotaRetryAfter.get()
+            if (finalOutcome == ApplyOutcome.NO_RESPONSE && staleQuota != null) {
+                finalOutcome = ApplyOutcome.QUOTA_REACHED
+                finalRetryAfter = staleQuota
+            }
+
+            return summarize(finalOutcome, finalValidUntil, finalRetryAfter)
+        } catch (e: CancellationException) {
+            onCancelled(
+                summarize(
+                    terminalOutcome.get() ?: ApplyOutcome.CANCELLED,
+                    terminalValidUntil.get(),
+                    terminalRetryAfter.get()
+                )
             )
+            throw e
         } finally {
             pool?.shutdownNow()
+            timingThread?.close()
         }
     }
 

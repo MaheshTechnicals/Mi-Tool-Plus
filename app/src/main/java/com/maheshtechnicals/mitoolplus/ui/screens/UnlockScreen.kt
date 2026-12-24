@@ -1,5 +1,6 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
+import kotlinx.coroutines.launch
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -16,11 +17,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.maheshtechnicals.mitoolplus.data.model.AccountApplyState
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
 import com.maheshtechnicals.mitoolplus.data.model.DataCenterRegion
@@ -45,11 +47,22 @@ fun UnlockScreen(
     onSignOut: () -> Unit,
     onScanUsb: () -> Unit,
     onFetchTokenAndUnlock: () -> Unit,
-    onTokenCopied: () -> Unit
+    onTokenCopied: () -> Unit,
+    permission: AccountApplyState,
+    hasCommunityToken: Boolean,
+    waitEndMs: Long,
+    onRefreshPermission: () -> Unit,
+    onOpenMiApply: () -> Unit,
+    onIdCopied: () -> Unit
 ) {
+    // Ask Xiaomi once per account for the unlock permission, so the card is filled without a tap.
+    LaunchedEffect(account.userId, hasCommunityToken) {
+        if (account.isSignedIn && hasCommunityToken && permission == AccountApplyState.NotChecked) onRefreshPermission()
+    }
     var showConfirmUnlockDialog by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(true) }
-    val clipboardManager = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val clipboardScope = rememberCoroutineScope()
 
     val accountReady = account.isSignedIn && (account.hasUnlockServiceSession || account.hasPassportSession)
     val fastbootReady = device.mode == ConnectionMode.FASTBOOT
@@ -154,23 +167,24 @@ fun UnlockScreen(
                 }
 
                 if (account.isSignedIn) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(account.displayName, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Persistent ${account.verificationMethod} • Zone: ${account.effectiveUnlockRegion.displayName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(onClick = onSignOut) {
-                            Text("Sign Out")
-                        }
-                    }
+                    AccountIdentity(
+                        account = account,
+                        signOutEnabled = !state.isWorking,
+                        onSignOut = onSignOut,
+                        onIdCopied = onIdCopied
+                    )
+                    Text(
+                        "Persistent ${account.verificationMethod} • Zone: ${account.effectiveUnlockRegion.displayName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    UnlockEligibility(
+                        permission = permission,
+                        hasCommunityToken = hasCommunityToken,
+                        waitEndMs = waitEndMs,
+                        onRefresh = onRefreshPermission,
+                        onOpenMiApply = onOpenMiApply
+                    )
 
                     // Readiness Pills
                     Row(
@@ -296,6 +310,13 @@ fun UnlockScreen(
                 }
 
                 if (fastbootReady) {
+                    if (device.isUserspace) {
+                        Text(
+                            text = "This phone is in FastbootD. Reboot it to Bootloader before unlocking.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StatusWarning
+                        )
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant
@@ -409,7 +430,7 @@ fun UnlockScreen(
                             )
                             IconButton(
                                 onClick = {
-                                    clipboardManager.setText(AnnotatedString(device.rawToken))
+                                    clipboardScope.launch { clipboard.setClipEntry(sensitiveClip("Unlock token", device.rawToken).toClipEntry()) }
                                     onTokenCopied()
                                 }
                             ) {

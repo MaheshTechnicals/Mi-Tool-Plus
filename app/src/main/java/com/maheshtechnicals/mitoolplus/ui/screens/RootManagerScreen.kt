@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -120,7 +122,15 @@ private fun RootCard(m: RootManager, tasks: List<DownloadTask>) {
     pending?.let { item ->
         ConfirmDownloadDialog(item, onDismiss = { pending = null }, onConfirm = { RomDownloader.start(context, item); pending = null })
     }
-    if (variants) VariantDialog(m, release, best, onDismiss = { variants = false }) { a -> variants = false; pending = m.item(release, a) }
+    if (variants) VariantDialog(m, release, best, onDismiss = { variants = false }) { a ->
+        variants = false
+        val item = m.item(release, a)
+        // start() ignores a finished download, so offer the file that is already there instead.
+        val done = relTasks.firstOrNull { it.id == item.id && it.status == DlStatus.DONE }
+        if (done == null) pending = item
+        else if (done.usable) installApk(context, done.file)
+        else android.widget.Toast.makeText(context, "Already downloaded - see Downloads", android.widget.Toast.LENGTH_SHORT).show()
+    }
     if (notes) NotesDialog(m, release) { notes = false }
 
     Surface(
@@ -130,7 +140,7 @@ private fun RootCard(m: RootManager, tasks: List<DownloadTask>) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(color.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-                    Text(m.name.first().uppercase(), color = color, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(m.name.take(1).uppercase(), color = color, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(m.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -170,19 +180,19 @@ private fun RootCard(m: RootManager, tasks: List<DownloadTask>) {
                     Icon(if (best != null) Icons.Rounded.Download else Icons.Rounded.Tune, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                     Text(if (best != null) "Download · ${formatSize(best.size)}" else "Choose build for your phone")
                 }
-            } else TaskStrip(task, onRetry = { pending = task.item }) // retry keeps the exact build that was chosen
+            } else TaskStrip(task) // retry keeps the exact build that was chosen
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (release.assets.size > 1) TextButton(onClick = { variants = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Icon(Icons.Rounded.Tune, null, Modifier.size(15.dp)); Spacer(Modifier.width(5.dp)); Text("Choose build")
                 }
                 if (release.changelog.isNotBlank()) TextButton(onClick = { notes = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Icon(Icons.Rounded.Article, null, Modifier.size(15.dp)); Spacer(Modifier.width(5.dp)); Text("What's new")
+                    Icon(Icons.AutoMirrored.Rounded.Article, null, Modifier.size(15.dp)); Spacer(Modifier.width(5.dp)); Text("What's new")
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = {
                     openLink(context, release.page.ifBlank { m.homepage })
-                }, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.OpenInNew, "Open on GitHub", Modifier.size(18.dp)) }
+                }, modifier = Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Open on GitHub", Modifier.size(18.dp)) }
             }
         }
     }
@@ -228,7 +238,7 @@ private fun cleanNotes(raw: String): String = raw.replace("\r", "").lines().map 
 private fun NotesDialog(m: RootManager, r: RootRelease, onDismiss: () -> Unit) {
     MiAlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Rounded.Article, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
+        icon = { Icon(Icons.AutoMirrored.Rounded.Article, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
         title = { Text("${m.name} ${r.version}") },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {

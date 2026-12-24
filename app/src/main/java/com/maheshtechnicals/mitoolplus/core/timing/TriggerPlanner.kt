@@ -29,6 +29,16 @@ object TriggerPlanner {
         return nextDayMidnight.toInstant().toEpochMilli()
     }
 
+    /**
+     * The instant to plan from so that a midnight that was already used is never planned again: tapping
+     * "arm for tomorrow" slightly before 00:00 must give the reset after [skipMidnightBeijingMs].
+     */
+    fun planningNowMs(nowBeijingMs: Long, skipMidnightBeijingMs: Long): Long =
+        maxOf(nowBeijingMs, skipMidnightBeijingMs + 1L)
+
+    /** AUTO sends early by the one-way trip (about half the measured round trip) so the request arrives at 00:00. */
+    private fun autoLeadMs(avgLatencyMs: Long): Long = avgLatencyMs.coerceIn(0L, 5_000L) / 2L
+
     fun validateCustomTimings(entries: List<Int>): List<Int> {
         return entries
             .filter { it in MIN_CUSTOM_OFFSET_MS..MAX_CUSTOM_OFFSET_MS }
@@ -89,17 +99,14 @@ object TriggerPlanner {
         customTimingsMs: List<Int>
     ): List<Long> {
         return when (profile) {
-            TimingProfile.AUTO -> {
-                val safeLatency = avgLatencyMs.coerceIn(0L, 5_000L)
-                listOf(midnightBeijingMs - safeLatency)
-            }
+            TimingProfile.AUTO -> listOf(midnightBeijingMs - autoLeadMs(avgLatencyMs))
             TimingProfile.EUROPE -> offsetsToBeijingTimestamps(midnightBeijingMs, EUROPE_OFFSETS)
             TimingProfile.ASIA -> offsetsToBeijingTimestamps(midnightBeijingMs, ASIA_OFFSETS)
             TimingProfile.USA_AFRICA -> offsetsToBeijingTimestamps(midnightBeijingMs, USA_AFRICA_OFFSETS)
             TimingProfile.CUSTOM -> {
                 val valid = validateCustomTimings(customTimingsMs)
                 if (valid.isEmpty()) {
-                    listOf(midnightBeijingMs - avgLatencyMs.coerceIn(0L, 5_000L))
+                    listOf(midnightBeijingMs - autoLeadMs(avgLatencyMs))
                 } else {
                     offsetsToBeijingTimestamps(midnightBeijingMs, valid)
                 }

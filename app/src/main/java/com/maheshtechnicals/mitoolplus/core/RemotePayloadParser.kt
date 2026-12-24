@@ -113,7 +113,8 @@ object RemotePayloadParser {
 
         // Put high-value user/boot images first while preserving remaining alphabetical order
         val priority = listOf("init_boot", "boot", "vendor_boot", "recovery", "dtbo", "vbmeta", "vbmeta_system")
-        val sorted = partitions.sortedWith(
+        // A repeated name would break the list keys and is meaningless anyway: keep the first.
+        val sorted = partitions.distinctBy { it.partitionName }.sortedWith(
             compareBy<RemotePayloadPartition> {
                 val idx = priority.indexOf(it.partitionName)
                 if (idx >= 0) idx else priority.size

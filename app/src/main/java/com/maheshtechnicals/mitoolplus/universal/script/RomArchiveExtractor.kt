@@ -12,6 +12,7 @@ import org.tukaani.xz.XZInputStream
 import com.github.luben.zstd.ZstdInputStream
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.CheckedInputStream
@@ -118,10 +119,11 @@ internal object RomArchiveExtractor {
         isCancelled: () -> Boolean = { false },
         initialDepth: Int = 0,
         nestedNames: NestedNames = NestedNames(),
+        onPercent: (Int) -> Unit = {},
         onProgress: (String, Long) -> Unit = { _, _ -> }
     ) {
         require(output.isDirectory || output.mkdirs()) { "Cannot create ROM extraction directory" }
-        val reader = Reader(output, freeBytes, isCancelled, onProgress, nestedNames)
+        val reader = Reader(output, freeBytes, isCancelled, onProgress, nestedNames, initialDepth, onPercent)
         var complete = false
         try {
             reader.unpack(archive, displayName, initialDepth)
@@ -136,12 +138,39 @@ internal object RomArchiveExtractor {
         freeBytes: Long,
         private val cancelled: () -> Boolean,
         private val progress: (String, Long) -> Unit,
-        private val nestedNames: NestedNames
+        private val nestedNames: NestedNames,
+        private val rootDepth: Int,
+        private val percent: (Int) -> Unit
     ) {
         private val limit = unpackLimit(freeBytes)
         private var written = 0L
         private val created = mutableListOf<File>()
         private val buffer = ByteArray(2 * 1024 * 1024)
+
+        // How far the outermost archive has been worked through (G-35): bytes written for ZIP/7z, whose sizes are
+        // listed up front, and compressed bytes read for TAR and single compressed files.
+        private var expectedOutput = 0L
+        private var readBefore = 0L
+        private var readTotal = 0L
+
+        private fun report(done: Long, total: Long) {
+            if (total > 0L) percent((done * 100 / total).coerceIn(0L, 99L).toInt())
+        }
+
+        private fun counted(file: File, depth: Int): InputStream {
+            val source = file.inputStream().buffered()
+            if (depth != rootDepth || readTotal <= 0L) return source
+            return object : FilterInputStream(source) {
+                private var consumed = 0L
+                override fun read(): Int = super.read().also { if (it >= 0) report(readBefore + ++consumed, readTotal) }
+                override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also {
+                    if (it > 0) {
+                        consumed += it
+                        report(readBefore + consumed, readTotal)
+                    }
+                }
+            }
+        }
 
         fun cleanup() = created.asReversed().forEach { it.delete() }
 
@@ -175,6 +204,7 @@ internal object RomArchiveExtractor {
                     bytes += count
                     require(size == null || bytes <= size) { "Invalid entry size: $name" }
                     out.write(buffer, 0, count)
+                    report(written, expectedOutput)
                     progress(name, written)
                 }
             }
@@ -202,9 +232,10 @@ internal object RomArchiveExtractor {
             }
         }
 
-        private fun tar(open: () -> InputStream, depth: Int) {
+        private fun tar(open: () -> InputStream, depth: Int, sourceBytes: Long) {
             var declared = written
             for (preview in listOf(true, false)) {
+                if (depth == rootDepth) readBefore = if (preview) 0L else sourceBytes
                 open().buffered().use { raw ->
                     // Read both TAR end records and drain the stream so a truncated compressor trailer fails too.
                     var emptyRecords = 0
@@ -259,15 +290,17 @@ internal object RomArchiveExtractor {
             when (val kind = file.inputStream().buffered().use { detect(it, name) }) {
                 Kind.ZIP -> ZipFile(file).use { zip ->
                     val entries = zip.entries().asSequence().filterNot { it.isDirectory }.toList()
-                    entries.fold(written) { total, item -> checkedTotal(total, item.size) }
+                    val total = entries.fold(written) { total, item -> checkedTotal(total, item.size) }
+                    if (depth == rootDepth) expectedOutput = total
                     for (item in entries) zip.getInputStream(item).use { entry(item.name, item.size, it, depth, item.crc) }
                 }
                 Kind.SEVEN_Z -> SevenZFile.builder().setFile(file)
                     // A 7z may declare a multi-GB LZMA2 dictionary; refuse it with a clear error instead of an OutOfMemoryError (audit C12).
                     .setMaxMemoryLimitKiB(sevenZipMemoryLimitKb()).get().use { archive ->
-                    archive.entries.filterNot { it.isDirectory }.fold(written) { total, item ->
+                    val declaredTotal = archive.entries.filterNot { it.isDirectory }.fold(written) { total, item ->
                         checkedTotal(total, item.size)
                     }
+                    if (depth == rootDepth) expectedOutput = declaredTotal
                     while (true) {
                         checkActive()
                         val item = archive.nextEntry ?: break
@@ -277,10 +310,13 @@ internal object RomArchiveExtractor {
                         }
                     }
                 }
-                Kind.TAR -> tar({ file.inputStream().buffered() }, depth)
+                Kind.TAR -> {
+                    if (depth == rootDepth) readTotal = file.length() * 2   // listed once, then unpacked
+                    tar({ counted(file, depth) }, depth, file.length())
+                }
                 Kind.GZIP, Kind.XZ, Kind.BZIP2, Kind.ZSTD -> {
                     fun open(): BufferedInputStream {
-                        val source = file.inputStream().buffered()
+                        val source = counted(file, depth)
                         return try {
                             when (kind) {
                                 Kind.GZIP -> GZIPInputStream(source)
@@ -299,13 +335,17 @@ internal object RomArchiveExtractor {
                         else -> name.substringBeforeLast('.')
                     }
                     val innerKind = open().use { detect(it, uncompressedName) }
-                    if (innerKind == Kind.TAR) tar(::open, depth)
+                    if (depth == rootDepth) readTotal = file.length() * (if (innerKind == Kind.TAR) 2 else 1)
+                    if (innerKind == Kind.TAR) tar(::open, depth, file.length())
                     else open().use {
                         val entryName = if (innerKind == Kind.PAYLOAD) "payload.bin" else uncompressedName
                         entry(entryName, null, it, depth)
                     }
                 }
-                Kind.PAYLOAD -> file.inputStream().use { entry("payload.bin", file.length(), it, depth) }
+                Kind.PAYLOAD -> {
+                    if (depth == rootDepth) expectedOutput = file.length()
+                    file.inputStream().use { entry("payload.bin", file.length(), it, depth) }
+                }
                 Kind.UNKNOWN -> error("Unsupported ROM archive: $name")
             }
         }

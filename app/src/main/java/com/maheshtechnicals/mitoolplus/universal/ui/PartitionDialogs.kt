@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.maheshtechnicals.mitoolplus.universal.script.ExecutionProgress
 import com.maheshtechnicals.mitoolplus.universal.script.ExtractedPartitionItem
 import com.maheshtechnicals.mitoolplus.universal.script.FlashScriptParser
 import com.maheshtechnicals.mitoolplus.universal.script.FlashTask
@@ -37,6 +38,7 @@ import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
 import java.util.Locale
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun ZipPartitionExtractorDialog(
@@ -443,7 +445,13 @@ fun ExtractedPartitionsDialog(
                                         )
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
-                                        Text(if (item.isExcluded) "Skipped" else if (item.isFastbootd) "FastbootD" else "Bootloader",
+                                        Text(
+                                            when {
+                                                item.isExcluded -> "Skipped"
+                                                !item.isIncludedInFlashPlan && plannedTasks.isNotEmpty() -> "Not flashed"
+                                                item.isFastbootd -> "FastbootD"
+                                                else -> "Bootloader"
+                                            },
                                             style = MaterialTheme.typography.labelSmall)
                                         if (item.stem != "super_empty" && (item.isIncludedInFlashPlan || item.isExcluded)) {
                                             Row(verticalAlignment = Alignment.CenterVertically,
@@ -611,11 +619,18 @@ internal fun PlanStepsDialog(
     )
 }
 
+/** One step as it was when the progress last changed; the tasks themselves are mutated in place by the runner. */
+private data class TaskRow(val name: String, val status: TaskStatus, val durationMs: Long, val error: String?)
+
 @Composable
 fun LiveTaskPipelineDialog(
     tasks: List<FlashTask>,
+    progressFlow: StateFlow<ExecutionProgress>,
     onDismiss: () -> Unit
 ) {
+    // Collected here: the task list is the same instance throughout, so it alone never recomposes the dialog (G-24).
+    val progress by progressFlow.collectAsState()
+    val rows = remember(tasks, progress) { tasks.map { TaskRow(it.displayName, it.status, it.durationMs, it.errorMessage) } }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -644,11 +659,11 @@ fun LiveTaskPipelineDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Live Flash Pipeline", style = MaterialTheme.typography.titleLarge)
-                        val done = tasks.count { it.status == TaskStatus.COMPLETED }
-                        val failed = tasks.count { it.status == TaskStatus.FAILED }
-                        val skipped = tasks.count { it.status == TaskStatus.SKIPPED }
+                        val done = rows.count { it.status == TaskStatus.COMPLETED }
+                        val failed = rows.count { it.status == TaskStatus.FAILED }
+                        val skipped = rows.count { it.status == TaskStatus.SKIPPED }
                         Text(
-                            text = "${tasks.size} total • $done done • $skipped skipped • $failed failed",
+                            text = "${rows.size} total • $done done • $skipped skipped • $failed failed",
                             style = MaterialTheme.typography.bodySmall,
                             color = MiCyan
                         )
@@ -662,8 +677,8 @@ fun LiveTaskPipelineDialog(
                     modifier = listArea,
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(tasks.size) { idx ->
-                        val task = tasks[idx]
+                    items(rows.size) { idx ->
+                        val task = rows[idx]
                         val tint = when (task.status) {
                             TaskStatus.COMPLETED -> StatusSuccess
                             TaskStatus.FAILED -> StatusDanger
@@ -690,7 +705,7 @@ fun LiveTaskPipelineDialog(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = task.displayName,
+                                        text = task.name,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -699,7 +714,7 @@ fun LiveTaskPipelineDialog(
                                     val sub = buildString {
                                         append(task.status.name)
                                         if (task.durationMs > 0L) append(" • ${task.durationMs}ms")
-                                        if (!task.errorMessage.isNullOrBlank()) append(" • ${task.errorMessage}")
+                                        if (!task.error.isNullOrBlank()) append(" • ${task.error}")
                                     }
                                     Text(
                                         text = sub,

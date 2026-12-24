@@ -32,7 +32,9 @@ data class CommunityApiResponse(
     val approved: Boolean,
     val tokenExpired: Boolean = false,
     val title: String,
-    val detail: String
+    val detail: String,
+    /** What the reply says about the account, or null when it says nothing new. */
+    val accountState: AccountApplyState? = null
 )
 
 /**
@@ -161,25 +163,29 @@ class XiaomiCommunityClient {
                 approved = false,
                 tokenExpired = true,
                 title = "Cookie Expired or Invalid",
-                detail = "Xiaomi returned code 100004. Sign in again via Xiaomi WebView to refresh your token."
+                detail = "Xiaomi returned code 100004. Sign in again via Xiaomi WebView to refresh your token.",
+                accountState = status
             )
             is AccountApplyState.Approved -> return@withContext CommunityApiResponse(
                 success = true,
                 approved = true,
                 title = "Bootloader Unlock Approved",
-                detail = "Permission active until ${status.until}."
+                detail = "Permission active until ${status.until}.",
+                accountState = status
             )
             is AccountApplyState.Blocked -> return@withContext CommunityApiResponse(
                 success = false,
                 approved = false,
                 title = "Account Blocked / Cooldown",
-                detail = "Blocked until ${status.until}."
+                detail = "Blocked until ${status.until}.",
+                accountState = status
             )
             AccountApplyState.AccountTooNew -> return@withContext CommunityApiResponse(
                 success = false,
                 approved = false,
                 title = "Account Too New (<30 Days)",
-                detail = "Xiaomi Community requires your account to be active for at least 30 days."
+                detail = "Xiaomi Community requires your account to be active for at least 30 days.",
+                accountState = status
             )
             is AccountApplyState.Unknown -> return@withContext CommunityApiResponse(
                 success = false,
@@ -200,7 +206,8 @@ class XiaomiCommunityClient {
                     "Valid until ${applyRes.validUntil}. Bind device in Developer Options -> Mi Unlock Status."
                 } else {
                     "Bind your device in Developer Options -> Mi Unlock Status."
-                }
+                },
+                accountState = AccountApplyState.Approved(applyRes.validUntil.ifBlank { "Active" })
             )
             is ApplyParseResult.QuotaReached -> CommunityApiResponse(
                 success = false,
@@ -212,14 +219,16 @@ class XiaomiCommunityClient {
                 success = false,
                 approved = false,
                 title = "Account Blocked / Cooldown",
-                detail = "Blocked until ${applyRes.until}."
+                detail = "Blocked until ${applyRes.until}.",
+                accountState = AccountApplyState.Blocked(applyRes.until)
             )
             ApplyParseResult.TokenExpired -> CommunityApiResponse(
                 success = false,
                 approved = false,
                 tokenExpired = true,
                 title = "Session Token Expired",
-                detail = "Xiaomi returned code 100004. Sign in via WebView again to refresh token."
+                detail = "Xiaomi returned code 100004. Sign in via WebView again to refresh token.",
+                accountState = AccountApplyState.TokenExpired
             )
             ApplyParseResult.Rejected -> CommunityApiResponse(
                 success = false,

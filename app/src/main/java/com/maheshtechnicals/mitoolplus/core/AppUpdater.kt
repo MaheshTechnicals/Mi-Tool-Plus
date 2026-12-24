@@ -314,11 +314,20 @@ object AppUpdater {
         }
     }
 
+    /**
+     * Android 9 and 10 read the certificates of an APK file only when GET_SIGNATURES is set, even though
+     * GET_SIGNING_CERTIFICATES is what fills `signingInfo`: without both every good update is rejected.
+     */
+    @Suppress("DEPRECATION")
+    internal fun signatureFlags(sdk: Int): Int =
+        if (sdk >= 28) PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        else PackageManager.GET_SIGNATURES
+
     /** The file must be this app (same package, newer version, same signing certificate) before it reaches the installer. */
     @Suppress("DEPRECATION")
     private fun preflight(context: Context, file: File) {
         val pm = context.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val flags = signatureFlags(Build.VERSION.SDK_INT)
         val archive = pm.getPackageArchiveInfo(file.path, flags)
         val own = pm.getPackageInfo(context.packageName, flags)
         fun fail(msg: String): Nothing { file.delete(); throw UpdateException(msg) }
@@ -329,7 +338,7 @@ object AppUpdater {
         val oldCode = if (Build.VERSION.SDK_INT >= 28) own.longVersionCode else own.versionCode.toLong()
         if (newCode <= oldCode) fail("The downloaded version is not newer than the installed one.")
         fun certs(i: android.content.pm.PackageInfo): Set<String> {
-            val sigs = if (Build.VERSION.SDK_INT >= 28) i.signingInfo?.apkContentsSigners else i.signatures
+            val sigs = (if (Build.VERSION.SDK_INT >= 28) i.signingInfo?.apkContentsSigners else null) ?: i.signatures
             return sigs?.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }?.toSet() ?: emptySet()
         }
         val a = certs(archive); val o = certs(own)

@@ -17,11 +17,17 @@ enum class ApplyOutcome {
     BLOCKED,
     TOKEN_EXPIRED,
     NO_RESPONSE,
-    CANCELLED
+    CANCELLED,
+    /** The armed schedule woke up after the 00:00 reset had passed; nothing was sent. */
+    MISSED
 }
 
 sealed interface ApplyRunState {
     data object Idle : ApplyRunState
+
+    /** Arming in progress: clock sync and latency probe. */
+    data object Preparing : ApplyRunState
+
     data class Armed(
         val triggerAtBeijingMs: Long,
         val triggerMomentsBeijingMs: List<Long>,
@@ -37,10 +43,14 @@ sealed interface ApplyRunState {
         val avgDriftMs: Double = 0.0,
         val badResponseCount: Int = 0
     ) : ApplyRunState
+
+    /** A schedule exists or requests are being sent: burst settings are locked. */
+    val isActive: Boolean
+        get() = this is Preparing || this is Armed || this is Running
 }
 
 enum class TimingProfile(val displayName: String, val description: String) {
-    AUTO("Auto", "Targets midnight minus measured latency"),
+    AUTO("Auto", "Targets midnight minus half the measured latency (one-way trip)"),
     EUROPE("Europe", "6 multi-shot offsets (58.7s – 59.8s)"),
     ASIA("Asia", "5 multi-shot offsets (58.8s – 59.7s)"),
     USA_AFRICA("USA / Africa", "6 multi-shot offsets (58.5s – 59.7s)"),
@@ -141,4 +151,12 @@ data class MiApplySettings(
     val keepScreenOn: Boolean = true,
     val unlockWaitEndMs: Long = 0L,
     val unlockWaitHours: Int = 0
-)
+) {
+    /** True when [other] would produce a different burst schedule (display-only options do not count). */
+    fun changesScheduleComparedTo(other: MiApplySettings): Boolean =
+        timingProfile != other.timingProfile ||
+            customTimingsMs != other.customTimingsMs ||
+            ntpServer != other.ntpServer ||
+            burstCount != other.burstCount ||
+            burstIntervalMs != other.burstIntervalMs
+}

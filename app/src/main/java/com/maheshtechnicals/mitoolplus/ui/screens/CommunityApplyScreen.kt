@@ -1,13 +1,19 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -29,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +76,7 @@ import com.maheshtechnicals.mitoolplus.ui.theme.MiOrange
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusDanger
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusSuccess
 import com.maheshtechnicals.mitoolplus.ui.theme.StatusWarning
+import com.maheshtechnicals.mitoolplus.core.timing.TriggerPlanner
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -124,7 +133,24 @@ fun CommunityApplyScreen(
     val settings = state.applySettings
     val showMillis = settings.showMilliseconds
     val use12Hour = settings.use12HourClock
-    val isArmedOrRunning = state.runState is ApplyRunState.Armed || state.runState is ApplyRunState.Running
+    val isArmedOrRunning = state.runState.isActive
+
+    // The armed notification (with its Cancel button) needs the Android 13+ permission; arm whatever the answer is.
+    var pendingArmTomorrow by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingArmTomorrow?.let(onArmBurst)
+        pendingArmTomorrow = null
+    }
+    val arm: (Boolean) -> Unit = { forceTomorrow ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingArmTomorrow = forceTomorrow
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onArmBurst(forceTomorrow)
+        }
+    }
 
     // Auto-sync Beijing NTP clock once when entering screen if not synced yet
     LaunchedEffect(Unit) {
@@ -153,23 +179,24 @@ fun CommunityApplyScreen(
         }
     }
 
-    // Apply FLAG_SECURE when token is revealed, and KEEP_SCREEN_ON when armed/running
-    DisposableEffect(state.revealedToken, isArmedOrRunning, settings.keepScreenOn) {
+    // Apply FLAG_SECURE when token is revealed
+    DisposableEffect(state.revealedToken) {
         val window = (context as? Activity)?.window
         if (state.revealedToken != null) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
-        if (isArmedOrRunning && settings.keepScreenOn) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    // The view flag, not the window flag: MainActivity owns that one while a USB operation runs.
+    val view = LocalView.current
+    DisposableEffect(isArmedOrRunning, settings.keepScreenOn) {
+        view.keepScreenOn = isArmedOrRunning && settings.keepScreenOn
+        onDispose { view.keepScreenOn = false }
     }
 
     val spinInf = rememberInfiniteTransition(label = "ntpSpin")
@@ -192,6 +219,7 @@ fun CommunityApplyScreen(
             onToggle12Hour = onToggle12Hour,
             onToggleMillis = onToggleMillis,
             onEditCustom = { showCustomTimingsSheet = true },
+            locked = isArmedOrRunning,
             onBack = { showConfigPage = false }
         )
     } else {
@@ -250,9 +278,15 @@ fun CommunityApplyScreen(
                 onClick = onOpenWebLogin,
                 modifier = Modifier.weight(1f)
             )
+            val deviceClockOnly = state.ntpSync?.usedDeviceClockFallback == true
             ApplyReadinessPill(
-                label = if (state.ntpSync != null) "✓ NTP Synced" else "2. Sync NTP",
-                ready = state.ntpSync != null,
+                label = when {
+                    state.ntpSync == null -> "2. Sync NTP"
+                    deviceClockOnly -> "Device Clock"
+                    else -> "✓ NTP Synced"
+                },
+                ready = state.ntpSync != null && !deviceClockOnly,
+                warning = deviceClockOnly,
                 onClick = onSyncNtp,
                 modifier = Modifier.weight(1f)
             )
@@ -413,15 +447,14 @@ fun CommunityApplyScreen(
         }
 
         // 2. Beijing Time & Network Telemetry Card (with merged Wi-Fi vs Mobile Latency comparison)
-        val planMidnight = state.triggerPlan?.midnightBeijingMs ?: (beijingNowMs + 60_000L)
-        val effectiveMidnight = if (beijingNowMs > planMidnight) {
-            planMidnight + ((beijingNowMs - planMidnight) / 86_400_000L + 1L) * 86_400_000L
-        } else planMidnight
+        // Always the next reset: the planned (or armed) one can be a day later.
+        val effectiveMidnight = TriggerPlanner.nextMidnightBeijingMs(beijingNowMs)
         val remainingToMidnight = (effectiveMidnight - beijingNowMs).coerceAtLeast(0L)
         val clockParts = FormatUtils.formatBeijingClockParts(beijingNowMs, use12Hour, showMillis)
         val countdownStr = FormatUtils.formatCountdown(remainingToMidnight, showMillis)
         val localMidnightStr = FormatUtils.formatBeijingMidnightInLocal(effectiveMidnight, use12Hour)
         val ntpLabel = state.ntpSync?.let {
+            if (it.usedDeviceClockFallback) return@let "Device Clock (not NTP synced)"
             val sign = if (it.offsetMs >= 0) "+" else ""
             "NTP ${sign}${it.offsetMs} ms (${it.serverUsed})"
         } ?: "NTP Unsynced (Device Clock)"
@@ -607,7 +640,8 @@ fun CommunityApplyScreen(
                         val plan = state.triggerPlan
                         if (plan != null) {
                             Text(
-                                text = "Targets · ${settings.timingProfile.displayName}",
+                                text = "Targets · ${settings.timingProfile.displayName} · " +
+                                    FormatUtils.formatBeijingDay(plan.primaryTriggerBeijingMs),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MiOrange
                             )
@@ -640,8 +674,28 @@ fun CommunityApplyScreen(
         }
 
         when (val runState = state.runState) {
+            ApplyRunState.Preparing -> {
+                Button(
+                    onClick = {},
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Preparing: clock & latency...")
+                }
+                OutlinedButton(
+                    onClick = onCancelRun,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Cancel", color = StatusDanger)
+                }
+            }
             is ApplyRunState.Armed -> {
-                val fireLabel = FormatUtils.formatBeijingDisplay(runState.triggerAtBeijingMs, use12Hour, showMillis)
+                val fireLabel = FormatUtils.formatBeijingDay(runState.triggerAtBeijingMs) + " " +
+                    FormatUtils.formatBeijingDisplay(runState.triggerAtBeijingMs, use12Hour, showMillis)
                 Button(
                     onClick = {},
                     modifier = Modifier.fillMaxWidth().height(44.dp),
@@ -688,7 +742,7 @@ fun CommunityApplyScreen(
                 Button(
                     onClick = {
                         keyboardController?.hide()
-                        onArmBurst(false)
+                        arm(false)
                     },
                     enabled = armDisabledReason == null && !state.isSubmitting,
                     modifier = Modifier.fillMaxWidth().height(44.dp),
@@ -718,6 +772,25 @@ fun CommunityApplyScreen(
                     Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(if (state.isSubmitting) "Applying..." else "Apply Now", maxLines = 1)
+                }
+            }
+        }
+
+        // Latest result of Apply Now, Status or the armed burst
+        if (state.lastResultTitle != CommunityApplyState().lastResultTitle) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(state.lastResultTitle, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        state.lastResultDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -884,7 +957,7 @@ fun CommunityApplyScreen(
                     context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }.onFailure { onShowMessage("Developer Options unavailable on this device") }
             },
-            onArmTomorrow = { onArmBurst(true) }
+            onArmTomorrow = { arm(true) }
         )
     }
 }
@@ -894,9 +967,14 @@ private fun ApplyReadinessPill(
     label: String,
     ready: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    warning: Boolean = false
 ) {
-    val fg: Color = if (ready) StatusSuccess else MiOrange
+    val fg: Color = when {
+        ready -> StatusSuccess
+        warning -> StatusWarning
+        else -> MiOrange
+    }
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
@@ -932,6 +1010,7 @@ private fun ApplyConfigPage(
     onToggle12Hour: (Boolean) -> Unit,
     onToggleMillis: (Boolean) -> Unit,
     onEditCustom: () -> Unit,
+    locked: Boolean,
     onBack: () -> Unit
 ) {
     Column(
@@ -959,6 +1038,13 @@ private fun ApplyConfigPage(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+            if (locked) {
+                Text(
+                    "A burst is armed. Cancel it to change these settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StatusWarning
+                )
+            }
             Text("Timing Profile", style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier
@@ -970,6 +1056,7 @@ private fun ApplyConfigPage(
                     FilterChip(
                         selected = settings.timingProfile == profile,
                         onClick = { onProfileSelect(profile) },
+                        enabled = !locked,
                         label = { Text(profile.displayName) }
                     )
                 }
@@ -977,6 +1064,7 @@ private fun ApplyConfigPage(
             if (settings.timingProfile == TimingProfile.CUSTOM) {
                 OutlinedButton(
                     onClick = { onEditCustom() },
+                    enabled = !locked,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -997,6 +1085,7 @@ private fun ApplyConfigPage(
                     FilterChip(
                         selected = settings.ntpServer == opt,
                         onClick = { onNtpServerSelect(opt) },
+                        enabled = !locked,
                         label = { Text(opt.name.lowercase().replaceFirstChar { it.uppercase() }) }
                     )
                 }
@@ -1018,6 +1107,7 @@ private fun ApplyConfigPage(
                 Text("Burst Shot Count: ${settings.burstCount}", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     state = countSliderState,
+                    enabled = !locked,
                     onValueChange = { v ->
                         countSliderState.value = v
                         onBurstCountChange(v.roundToInt())
@@ -1041,6 +1131,7 @@ private fun ApplyConfigPage(
                 Text("Burst Interval: ${settings.burstIntervalMs} ms", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     state = intervalSliderState,
+                    enabled = !locked,
                     onValueChange = { v ->
                         intervalSliderState.value = v
                         onBurstIntervalChange(v.roundToInt())
@@ -1056,7 +1147,7 @@ private fun ApplyConfigPage(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Keep Screen On While Armed", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Prevents CPU sleep before midnight burst",
+                        "Optional: the armed burst also runs with the screen off",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

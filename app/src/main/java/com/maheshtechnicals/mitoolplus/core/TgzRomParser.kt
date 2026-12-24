@@ -11,6 +11,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.GZIPInputStream
+import kotlin.coroutines.cancellation.CancellationException
 
 data class TgzInspectionResult(
     val scripts: Map<String, String>,
@@ -24,14 +25,39 @@ data class TgzInspectionResult(
 object TgzRomParser {
 
     private const val BLOCK_SIZE = 512
+    private const val MAX_TAR_METADATA = 1L shl 20
+    private const val BLOCKED_PREFIX = "Blocked"
+    private val IMAGE_EXTENSIONS = listOf(".img", ".bin", ".elf", ".mbn", ".raw", ".melf")
+    // Stock scripts flash these two text lists; they are the only non-image files a script may name.
+    private val LIST_FILES = setOf("crclist.txt", "sparsecrclist.txt")
+    private val USER_DATA = setOf("userdata", "metadata", "data")
+    private val FORMAT_AS_ERASE = setOf("userdata", "metadata", "cache")
 
-    fun inspectTgz(rawStream: InputStream): TgzInspectionResult {
+    private val COMMENT_OR_ECHO = Regex("""^(?:#|::|//|@?rem\b|@?echo\b)""", RegexOption.IGNORE_CASE)
+    private val CURRENT_ANTI = Regex("""CURRENT_ANTI_VER\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
+    // `^product: *fuxi`, `product:\s*(a|b)`, `^product: *\(a\|b\)`, `device: .*fuxi`, `product=fuxi`
+    private val PRODUCT_PATTERN = Regex(
+        """\b(?:product|device)\s*[:=](?:\s|\\s)*(?:\.?\*\s*)?\\?\(?["']?([A-Za-z0-9_]+(?:\\?\|[A-Za-z0-9_]+)*)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ALTERNATIVE = Regex("""\\?\|""")
+    private val PRODUCT_ASSIGN = Regex("""CURRENT_PRODUCT\s*=\s*["']?\*?([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+    private val PRODUCT_VARIABLE_TEST = Regex(
+        """(?:\$\{?|%+|!)(?:product|device)\w*\}?[%!]*["']?\s*(?:==|!=|=|\bEQU\b|\bNEQ\b)\s*(?:x(?=["']))?["']?([A-Za-z0-9_]+)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val COMPARED = Regex("""(?:==|!=|\bEQU\b|\bNEQ\b)\s*(?:x(?=["']))?["']?([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+    private val PRODUCT_QUERY = Regex("""getvar[\s:]+(?:product|device)\b""", RegexOption.IGNORE_CASE)
+    private val ANSWER_FILTER = Regex("""\b(?:grep|findstr)\b""", RegexOption.IGNORE_CASE)
+    private val USED_AS_GATE = Regex("""\|\||&&|\$\(|`|^(?:if|for)\b""", RegexOption.IGNORE_CASE)
+
+    fun inspectTgz(rawStream: InputStream, isCancelled: () -> Boolean = { false }): TgzInspectionResult {
         val scripts = linkedMapOf<String, String>()
         val imageEntries = linkedMapOf<String, Long>()
         var totalEntries = 0
 
         openTarStream(rawStream).use { tar ->
-            iterateTarEntries(tar) { name, size, entryStream ->
+            iterateTarEntries(tar, isCancelled) { name, size, entryStream ->
                 totalEntries++
                 val normalized = name.trimStart('.', '/')
                 val baseName = normalized.substringAfterLast('/')
@@ -51,14 +77,20 @@ object TgzRomParser {
         )
     }
 
-    fun isFlashableImageName(path: String): Boolean {
+    fun hasImageExtension(path: String): Boolean {
         val lower = path.lowercase()
-        return lower.endsWith(".img") ||
-            lower.endsWith(".bin") ||
-            lower.endsWith(".elf") ||
-            lower.endsWith(".mbn") ||
-            lower.endsWith(".raw")
+        return IMAGE_EXTENSIONS.any { lower.endsWith(it) }
     }
+
+    fun isFlashableImageName(path: String): Boolean =
+        hasImageExtension(path) || path.substringAfterLast('/').lowercase() in LIST_FILES
+
+    fun isFlashingCommand(command: String): Boolean = command.trim().startsWith("flashing ", ignoreCase = true)
+
+    private fun blocked(reason: String) = FastbootAction.SkippedNotice("$BLOCKED_PREFIX: $reason")
+
+    internal fun isBlockingNotice(action: FastbootAction): Boolean =
+        action is FastbootAction.SkippedNotice && action.reason.startsWith(BLOCKED_PREFIX)
 
     fun resolveFlashSteps(
         inspection: TgzInspectionResult,
@@ -74,44 +106,61 @@ object TgzRomParser {
         mode: FlashMode,
         isAbDevice: Boolean? = null
     ): List<FastbootAction> {
-        val scriptText = selectBestScript(scripts, mode)
-        if (scriptText != null) {
-            val actions = parseScriptActions(scriptText, imageEntries, isAbDevice)
-            if (actions.any { it is FastbootAction.Flash }) {
-                // The mode is a promise: a "keep my data" plan whose final actions touch user data is refused,
-                // whatever the script is called (audit F01).
-                if (mode == FlashMode.SAVE_USER_DATA && actions.any { violatesPreserveMode(it) }) return emptyList()
-                // The same promise for the lock state (audit B13): never relock unless the lock mode was chosen, and
-                // never call a plan "and lock" when its script does not lock.
-                val relocks = actions.any { it is FastbootAction.OemCommand && isRelockCommand(it.command) }
-                if (mode == FlashMode.CLEAN_ALL && relocks) {
-                    return listOf(FastbootAction.SkippedNotice("Blocked: this script locks the bootloader, but lock was not chosen"))
-                }
-                if (mode == FlashMode.CLEAN_ALL_AND_LOCK && !relocks) {
-                    return listOf(FastbootAction.SkippedNotice("Blocked: lock was chosen, but this script has no lock command"))
-                }
-                return actions
-            }
-        }
-
         // An image-only package carries no wipe/lock intent, so it may only be used to keep data - never to
         // pretend it is a clean install or a relock.
-        if (mode != FlashMode.SAVE_USER_DATA) return emptyList()
-        return imageEntries.entries.mapNotNull { (entryName, size) ->
+        if (scripts.isEmpty()) {
+            return if (mode == FlashMode.SAVE_USER_DATA) imageOnlyPlan(imageEntries) else emptyList()
+        }
+
+        // A package with scripts is flashed the way its script says or not at all: file names are never turned into
+        // partitions behind a script that is missing, unreadable or incomplete.
+        val scriptText = selectBestScript(scripts, mode)
+            ?: return listOf(blocked("this ROM has no script for ${mode.title} (${mode.scriptName})"))
+        val actions = parseScriptActions(scriptText, imageEntries, isAbDevice)
+        if (actions.none { it is FastbootAction.Flash }) {
+            return actions.filter { isBlockingNotice(it) }
+                .ifEmpty { listOf(blocked("the ${mode.title} script flashes none of the files in this package")) }
+        }
+        // The mode is a promise: a "keep my data" plan whose final actions touch user data is refused,
+        // whatever the script is called (audit F01).
+        if (mode == FlashMode.SAVE_USER_DATA) {
+            actions.firstOrNull { violatesPreserveMode(it) }?.let {
+                return listOf(blocked("this script would not keep your data (${it.summaryLabel()})"))
+            }
+        }
+        // The same promise for the lock state (audit B13): never relock unless the lock mode was chosen, and
+        // never call a plan "and lock" when its script does not lock.
+        val relocks = actions.any { it is FastbootAction.OemCommand && isRelockCommand(it.command) }
+        if (mode == FlashMode.CLEAN_ALL && relocks) {
+            return listOf(blocked("this script locks the bootloader, but lock was not chosen"))
+        }
+        if (mode == FlashMode.CLEAN_ALL_AND_LOCK) {
+            if (!relocks) return listOf(blocked("lock was chosen, but this script has no lock command"))
+            if (actions.any { it is FastbootAction.Flash && (it.disableVerity || it.disableVerification) }) {
+                return listOf(blocked("this script disables verified boot and then locks the bootloader, which would brick the phone"))
+            }
+        }
+        // A model check that cannot be read must not be skipped silently.
+        if (extractSafetyMetadata(scripts).first.isBlank() && hasProductGate(scriptText)) {
+            return listOf(blocked("this script checks the phone model in a way Mi Tool Plus cannot read")) + actions
+        }
+        return actions
+    }
+
+    private fun imageOnlyPlan(imageEntries: Map<String, Long>): List<FastbootAction> =
+        imageEntries.entries.mapNotNull { (entryName, size) ->
             val file = entryName.substringAfterLast('/')
             if (!file.endsWith(".img", ignoreCase = true)) return@mapNotNull null
             val partition = file.substringBeforeLast('.')
-            if (partition.lowercase() in PROTECTED_USER_DATA) return@mapNotNull null
+            // User data, per-device calibration, and super_empty (not a partition) are never flashed by file name.
+            if (partition.lowercase() in USER_DATA + setOf("cache", "persist", "super_empty")) return@mapNotNull null
             FastbootAction.Flash(partition = partition, imageFileName = entryName, sizeBytes = size)
         }
-    }
-
-    private val PROTECTED_USER_DATA = setOf("userdata", "metadata", "data", "cache")
 
     /** True when an action would erase, overwrite or relock in a way "Save User Data" must never do. */
     fun violatesPreserveMode(a: FastbootAction): Boolean = when (a) {
-        is FastbootAction.Erase -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in PROTECTED_USER_DATA
-        is FastbootAction.Flash -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in PROTECTED_USER_DATA
+        is FastbootAction.Erase -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in USER_DATA
+        is FastbootAction.Flash -> a.partition.lowercase().removeSuffix("_a").removeSuffix("_b") in USER_DATA
         is FastbootAction.WipeSuper, is FastbootAction.DeleteLogical -> true
         is FastbootAction.OemCommand -> isRelockCommand(a.command)
         else -> false
@@ -121,29 +170,33 @@ object TgzRomParser {
     private fun isRelockCommand(command: String): Boolean =
         command.trim().lowercase().removePrefix("flashing ").trim().let { it == "lock" || it == "lock_critical" }
 
+    private fun scriptNames(mode: FlashMode): List<String> = when (mode) {
+        FlashMode.CLEAN_ALL -> listOf(
+            "flash_all.sh",
+            "linux_fastboot_first_install_with_data_format.sh",
+            "flash_all.bat",
+            "windows_fastboot_first_install_with_data_format.bat"
+        )
+        FlashMode.SAVE_USER_DATA -> listOf(
+            "flash_all_except_storage.sh",
+            "flash_all_except_data_storage.sh",
+            "linux_fastboot_update_rom.sh",
+            "flash_all_except_storage.bat",
+            "flash_all_except_data_storage.bat",
+            "windows_fastboot_update_rom.bat"
+        )
+        FlashMode.CLEAN_ALL_AND_LOCK -> listOf(
+            "flash_all_lock.sh",
+            "flash_all_lock.bat"
+        )
+    }
+
+    /** True for the script names a Fastboot ROM uses (as opposed to any other `.sh` inside a package). */
+    fun isFlashScriptName(name: String): Boolean =
+        FlashMode.entries.any { mode -> scriptNames(mode).any { it.equals(name, ignoreCase = true) } }
+
     fun selectBestScript(scripts: Map<String, String>, mode: FlashMode): String? {
-        if (scripts.isEmpty()) return null
-        val candidates = when (mode) {
-            FlashMode.CLEAN_ALL -> listOf(
-                "flash_all.sh",
-                "linux_fastboot_first_install_with_data_format.sh",
-                "flash_all.bat",
-                "windows_fastboot_first_install_with_data_format.bat"
-            )
-            FlashMode.SAVE_USER_DATA -> listOf(
-                "flash_all_except_storage.sh",
-                "flash_all_except_data_storage.sh",
-                "linux_fastboot_update_rom.sh",
-                "flash_all_except_storage.bat",
-                "flash_all_except_data_storage.bat",
-                "windows_fastboot_update_rom.bat"
-            )
-            FlashMode.CLEAN_ALL_AND_LOCK -> listOf(
-                "flash_all_lock.sh",
-                "flash_all_lock.bat"
-            )
-        }
-        for (name in candidates) {
+        for (name in scriptNames(mode)) {
             val hit = scripts.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
             if (hit != null) return hit
         }
@@ -179,7 +232,7 @@ object TgzRomParser {
                         if (superMatch != null) {
                             actions.add(FastbootAction.WipeSuper(superMatch, imageEntries[superMatch] ?: 0L))
                         } else {
-                            actions.add(FastbootAction.SkippedNotice("Skipped wipe-super: $targetName not in archive"))
+                            actions.add(blocked("the script needs $targetName for wipe-super, but it is not in the package"))
                         }
                         continue
                     }
@@ -189,8 +242,13 @@ object TgzRomParser {
                             it.substringAfterLast('/').equals(targetName, ignoreCase = true)
                     }
                     if (matchedEntry == null) {
+                        // The stock script stops here too (`|| exit 1`). Only the two text lists may be absent.
                         actions.add(
-                            FastbootAction.SkippedNotice("Skipped '${task.partition}' ($targetName not matched as flashable image)")
+                            if (targetName.lowercase() in LIST_FILES) {
+                                FastbootAction.SkippedNotice("Skipped '${task.partition}': $targetName is not in the package")
+                            } else {
+                                blocked("the script needs ${targetName.ifBlank { "an image" }} for '${task.partition}', but it is not in the package")
+                            }
                         )
                         continue
                     }
@@ -243,10 +301,23 @@ object TgzRomParser {
                     "flashing" -> if (task.extraArgs.isNotEmpty()) {
                         actions.add(FastbootAction.OemCommand("flashing ${task.extraArgs.joinToString(" ")}"))
                     }
-                    "snapshot-update" -> if (task.extraArgs.firstOrNull()?.equals("cancel", ignoreCase = true) == true) {
-                        actions.add(FastbootAction.SnapshotCancel)
+                    "snapshot-update" -> actions.add(
+                        if (task.extraArgs.firstOrNull()?.equals("cancel", ignoreCase = true) == true) {
+                            FastbootAction.SnapshotCancel
+                        } else {
+                            FastbootAction.SkippedNotice("Skipped 'snapshot-update ${task.extraArgs.joinToString(" ")}': not supported here")
+                        }
+                    )
+                    "format" -> {
+                        val target = task.extraArgs.firstOrNull().orEmpty()
+                        if (target.lowercase().removeSuffix("_a").removeSuffix("_b") in FORMAT_AS_ERASE) {
+                            actions.add(FastbootAction.Erase(target))
+                            actions.add(FastbootAction.SkippedNotice("format $target is done as an erase; Android formats it on the next start"))
+                        } else {
+                            actions.add(blocked("the script formats '$target', which Mi Flash cannot do"))
+                        }
                     }
-                    // `format`, `reboot-edl` and the like are not run by Mi Flash: say so instead of dropping them.
+                    // `reboot-edl` and the like are not run by Mi Flash: say so instead of dropping them.
                     else -> actions.add(
                         FastbootAction.SkippedNotice("Skipped '${(listOf(task.partition) + task.extraArgs).joinToString(" ")}': not supported here")
                     )
@@ -257,26 +328,37 @@ object TgzRomParser {
         return actions
     }
 
+    /**
+     * The codename(s) the ROM's scripts accept ("a|b" when several) and the anti-rollback version they declare.
+     * Both are blank when the scripts do not say.
+     */
     fun extractSafetyMetadata(scripts: Map<String, String>): Pair<String, String> {
-        var product = ""
-        var anti = ""
         val combined = scripts.values.joinToString("\n")
+        val anti = CURRENT_ANTI.find(combined)?.groupValues?.get(1)?.trim().orEmpty()
+        return productCodenames(combined).joinToString("|") to anti
+    }
 
-        Regex("""(?:CURRENT_PRODUCT\s*=|\^\s*product:\s*\*?|product\s*[:=]\s*\*?)([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
-            .find(combined)
-            ?.let { product = it.groupValues[1].trim() }
+    private fun codeLines(script: String): Sequence<String> =
+        script.lineSequence().map { it.trim() }.filterNot { COMMENT_OR_ECHO.containsMatchIn(it) }
 
-        if (product.isBlank()) {
-            Regex("""grep\s+.*?"product:\s*([A-Za-z0-9_]+)"""", RegexOption.IGNORE_CASE)
-                .find(combined)
-                ?.let { product = it.groupValues[1].trim() }
+    private fun productCodenames(script: String): Collection<String> {
+        val names = linkedMapOf<String, String>()
+        codeLines(script).forEach { line ->
+            // The part after `||` is the failure message, not the check.
+            val test = line.substringBefore("||")
+            val found = mutableListOf<String>()
+            PRODUCT_PATTERN.findAll(test).forEach { found += it.groupValues[1].split(ALTERNATIVE) }
+            PRODUCT_ASSIGN.findAll(test).forEach { found += it.groupValues[1] }
+            PRODUCT_VARIABLE_TEST.findAll(test).forEach { found += it.groupValues[1] }
+            if (PRODUCT_QUERY.containsMatchIn(test)) COMPARED.findAll(test).forEach { found += it.groupValues[1] }
+            found.filter { it.isNotBlank() }.forEach { names.getOrPut(it.lowercase()) { it } }
         }
+        return names.values
+    }
 
-        Regex("""CURRENT_ANTI_VER\s*=\s*(\d+)""", RegexOption.IGNORE_CASE)
-            .find(combined)
-            ?.let { anti = it.groupValues[1].trim() }
-
-        return product to anti
+    /** True when the script asks the phone for its model and acts on the answer. */
+    private fun hasProductGate(script: String): Boolean = codeLines(script).any {
+        PRODUCT_QUERY.containsMatchIn(it) && ANSWER_FILTER.containsMatchIn(it) && USED_AS_GATE.containsMatchIn(it)
     }
 
     private fun tokenizeCommand(line: String): List<String> {
@@ -335,7 +417,7 @@ object TgzRomParser {
         var idx = 0
 
         openTarStream(rawStream).use { tar ->
-            iterateTarEntries(tar) { name, size, entryStream ->
+            iterateTarEntries(tar, isCancelled) { name, size, entryStream ->
                 if (isCancelled()) error("Extraction cancelled")
                 val normalized = name.trimStart('.', '/')
                 if (normalized in neededImageNames && size > 0L) {
@@ -351,6 +433,10 @@ object TgzRomParser {
                             written += n
                             onFileProgress(normalized, written, size)
                         }
+                    }
+                    // A `.tar` cut off inside an image ends quietly: never flash the shorter file.
+                    check(written == size) {
+                        "Truncated archive: ${normalized.substringAfterLast('/')} has $written of $size bytes"
                     }
                     extracted[normalized] = outFile
                 }
@@ -374,46 +460,80 @@ object TgzRomParser {
 
     private fun iterateTarEntries(
         tar: InputStream,
+        isCancelled: () -> Boolean = { false },
         onEntry: (name: String, size: Long, entryStream: InputStream) -> Unit
     ) {
         val header = ByteArray(BLOCK_SIZE)
         var pendingLongName: String? = null
+        var pax = emptyMap<String, String>()
 
         while (true) {
+            if (isCancelled()) throw CancellationException("Cancelled while reading the archive")
             val read = readFully(tar, header)
             if (read == 0) break
             require(read == BLOCK_SIZE) { "Truncated TAR header in Fastboot ROM archive." }
-            if (header.all { it == 0.toByte() }) break
+            if (header.all { it == 0.toByte() }) {
+                // Read on to the end: GZIP only checks its CRC-32 and length once the trailer is reached.
+                drain(tar, isCancelled)
+                break
+            }
 
             val rawName = extractCString(header, 0, 100)
             val prefix = extractCString(header, 345, 155)
             val combinedName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
-            val size = parseOctal(header, 124, 12)
+            val headerSize = parseOctal(header, 124, 12)
             val typeFlag = header[156].toInt().toChar()
 
-            if (typeFlag == 'L') {
-                val nameBytes = readExactBytes(tar, size)
-                pendingLongName = nameBytes.toString(Charsets.UTF_8).trimEnd('\u0000', '\n')
-                skipPadding(tar, size)
+            // Blocks that describe the next entry: GNU long name / long link and PAX headers.
+            if (typeFlag == 'L' || typeFlag == 'K' || typeFlag == 'x' || typeFlag == 'g') {
+                require(headerSize in 0L..MAX_TAR_METADATA) { "Invalid TAR metadata block in Fastboot ROM archive." }
+                val data = readExactBytes(tar, headerSize)
+                require(data.size.toLong() == headerSize) { "Truncated TAR archive." }
+                skipPadding(tar, headerSize)
+                if (typeFlag == 'L') pendingLongName = data.toString(Charsets.UTF_8).trimEnd('\u0000', '\n')
+                if (typeFlag == 'x') pax = parsePaxRecords(data)
                 continue
             }
 
-            val entryName = pendingLongName ?: combinedName
+            val entryName = pax["path"] ?: pendingLongName ?: combinedName
+            val size = pax["size"]?.toLongOrNull() ?: headerSize
+            require(typeFlag != 'S' && typeFlag != 'M' && pax.keys.none { it.startsWith("GNU.sparse") }) {
+                "Unsupported TAR entry (sparse or multi-volume): $entryName. Extract the ROM and pick the folder."
+            }
             pendingLongName = null
+            pax = emptyMap()
 
-            if (typeFlag == 'x' || typeFlag == 'g') {
-                skipExactBytes(tar, size)
-                skipPadding(tar, size)
-                continue
-            }
-
+            // Links, devices, directories and FIFOs carry no data.
+            if (typeFlag in '1'..'6') continue
             val bounded = BoundedInputStream(tar, size)
-            onEntry(entryName, size, bounded)
-            val remaining = bounded.remaining()
-            if (remaining > 0) {
-                skipExactBytes(tar, remaining)
-            }
+            // '0', NUL and '7' are regular files; anything else is a vendor extension and is never flashed.
+            if (typeFlag == '0' || typeFlag == '\u0000' || typeFlag == '7') onEntry(entryName, size, bounded)
+            skipExactBytes(tar, bounded.remaining(), isCancelled)
             skipPadding(tar, size)
+        }
+    }
+
+    /** PAX extended header: records of the form "<length> <key>=<value>\n", the length counting the whole record. */
+    private fun parsePaxRecords(data: ByteArray): Map<String, String> {
+        val records = mutableMapOf<String, String>()
+        var pos = 0
+        while (pos < data.size) {
+            var space = pos
+            while (space < data.size && data[space] != ' '.code.toByte()) space++
+            val length = String(data, pos, space - pos, Charsets.US_ASCII).toIntOrNull() ?: break
+            require(length > space - pos + 1 && length <= data.size - pos) { "Invalid PAX header in Fastboot ROM archive." }
+            val record = String(data, space + 1, pos + length - space - 2, Charsets.UTF_8)
+            val eq = record.indexOf('=')
+            if (eq > 0) records[record.substring(0, eq)] = record.substring(eq + 1)
+            pos += length
+        }
+        return records
+    }
+
+    private fun drain(stream: InputStream, isCancelled: () -> Boolean) {
+        val buf = ByteArray(16 * 1024)
+        while (stream.read(buf) >= 0) {
+            if (isCancelled()) throw CancellationException("Cancelled while reading the archive")
         }
     }
 
@@ -468,15 +588,17 @@ object TgzRomParser {
         return out.toByteArray()
     }
 
-    private fun skipExactBytes(stream: InputStream, count: Long) {
+    private fun skipExactBytes(stream: InputStream, count: Long, isCancelled: () -> Boolean = { false }) {
         val buf = ByteArray(16 * 1024)
         var remaining = count
         while (remaining > 0) {
+            if (isCancelled()) throw CancellationException("Cancelled while reading the archive")
             val toRead = minOf(buf.size.toLong(), remaining).toInt()
             val n = stream.read(buf, 0, toRead)
             if (n < 0) break
             remaining -= n
         }
+        require(remaining <= 0L) { "Truncated TAR archive." }
     }
 
     private fun skipPadding(stream: InputStream, size: Long) {
@@ -507,4 +629,15 @@ object TgzRomParser {
             return n
         }
     }
+}
+
+/** A notice that refuses the whole plan. */
+val FastbootAction.isBlocking: Boolean get() = TgzRomParser.isBlockingNotice(this)
+
+/** [FastbootAction.summaryLabel] plus what it hides: `flashing …` is not an `oem` command, and the vbmeta flags. */
+fun FastbootAction.displayLabel(): String = when {
+    this is FastbootAction.OemCommand && TgzRomParser.isFlashingCommand(command) -> command
+    this is FastbootAction.Flash && (disableVerity || disableVerification) -> summaryLabel() +
+        (if (disableVerity) " --disable-verity" else "") + (if (disableVerification) " --disable-verification" else "")
+    else -> summaryLabel()
 }

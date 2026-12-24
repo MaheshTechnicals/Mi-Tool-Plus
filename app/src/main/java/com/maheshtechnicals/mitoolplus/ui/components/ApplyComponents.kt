@@ -407,6 +407,11 @@ fun ApplyResultBottomSheet(
             "No quota consumed.",
             MaterialTheme.colorScheme.onSurfaceVariant
         )
+        ApplyOutcome.MISSED -> Triple(
+            "Missed Midnight",
+            "The 00:00 Beijing reset had already passed, so nothing was sent.",
+            StatusWarning
+        )
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -472,7 +477,7 @@ fun ApplyResultBottomSheet(
                     Spacer(Modifier.width(8.dp))
                     Text("Open Developer Options")
                 }
-            } else if (finished.outcome == ApplyOutcome.QUOTA_REACHED) {
+            } else if (finished.outcome == ApplyOutcome.QUOTA_REACHED || finished.outcome == ApplyOutcome.MISSED) {
                 Button(
                     onClick = {
                         onDismiss()
@@ -558,7 +563,7 @@ fun ApplyHistoryBottomSheet(
                     items(runs, key = { it.id }) { run ->
                         val badgeColor = when (run.outcome) {
                             ApplyOutcome.APPROVED -> StatusSuccess
-                            ApplyOutcome.QUOTA_REACHED -> StatusWarning
+                            ApplyOutcome.QUOTA_REACHED, ApplyOutcome.MISSED -> StatusWarning
                             ApplyOutcome.BLOCKED, ApplyOutcome.TOKEN_EXPIRED -> StatusDanger
                             else -> MiCyan
                         }
@@ -621,9 +626,11 @@ fun CustomTimingsBottomSheet(
     var inputError by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        // Scrolls: with many offsets (or in landscape) the Save button would otherwise be off screen.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

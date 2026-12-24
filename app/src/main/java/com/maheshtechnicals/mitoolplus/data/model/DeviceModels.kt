@@ -1,5 +1,7 @@
 package com.maheshtechnicals.mitoolplus.data.model
 
+import com.maheshtechnicals.mitoolplus.universal.fastboot.ReconnectIdentityMatcher
+
 enum class ConnectionMode(val label: String) {
     DISCONNECTED("Not Connected"),
     FASTBOOT("Fastboot Mode"),
@@ -24,7 +26,42 @@ data class ConnectedDevice(
     val slotCount: Int = 0,
     val currentSlot: String = "",
     val maxDownloadSize: Long = 0L
-)
+) {
+    /** Codename as Xiaomi's unlock server expects it, or null when the bootloader has not reported one. */
+    val unlockProduct: String?
+        get() = codename.trim().takeIf {
+            // "Unknown" and "Fastboot Device" are the placeholders for a missing answer; codenames have no spaces.
+            it.isNotEmpty() && it != "—" && !it.equals("unknown", ignoreCase = true) && it.none(Char::isWhitespace)
+        }
+
+    /** Why Mi Unlock cannot run against this device, or null when it can. */
+    fun unlockBlocker(): String? = when {
+        mode != ConnectionMode.FASTBOOT -> "Connect your Xiaomi phone in Fastboot mode via USB OTG cable first."
+        isUserspace -> "The phone is in FastbootD. Reboot to Bootloader (not FastbootD) and try again."
+        unlockProduct == null -> "Could not read the device codename from Fastboot. Replug the phone and tap Re-Scan."
+        else -> null
+    }
+}
+
+/** Tells when a phone has just appeared in Fastboot, and whether it is the one that was there before. */
+class FastbootConnectionTracker {
+    private var connected = false
+    private var lastSerial = ""
+
+    /** Null while nothing new has connected. A placeholder serial is never "the same phone". */
+    fun onDevice(device: ConnectedDevice): Boolean? {
+        if (device.mode != ConnectionMode.FASTBOOT) {
+            connected = false
+            return null
+        }
+        val serial = device.serialNumber
+        if (connected && serial == lastSerial) return null
+        val samePhone = serial == lastSerial && !ReconnectIdentityMatcher.isPlaceholderSerial(serial)
+        connected = true
+        lastSerial = serial
+        return samePhone
+    }
+}
 
 enum class DataCenterRegion(val displayName: String, val code: String, val host: String) {
     AUTO("Automatic", "auto", "unlock.update.intl.miui.com"),
@@ -63,10 +100,14 @@ enum class DataCenterRegion(val displayName: String, val code: String, val host:
     }
 }
 
+/** Stands in for the account ID when a sign-in did not reveal it. */
+const val UNKNOWN_USER_ID = "Xiaomi Account"
+
 data class MiAccountSession(
     val isSignedIn: Boolean = false,
     val userId: String = "",
-    val displayName: String = "",
+    /** The Mi Account's own name, when Xiaomi gave it to us. */
+    val nickname: String = "",
     val region: DataCenterRegion = DataCenterRegion.AUTO,
     val detectedRegion: DataCenterRegion? = null,
     val verificationMethod: String = "Xiaomi WebView SSO",
@@ -78,6 +119,49 @@ data class MiAccountSession(
     val unlockCookiesJson: String = "",
     val deviceId: String = ""
 ) {
+    /** What the screens show for the account: its name, never the numeric ID. */
+    val displayName: String get() = nickname.ifBlank { "Xiaomi User" }
+
+    private val knownUserId: String? get() = userId.takeIf { it.isNotBlank() && it != UNKNOWN_USER_ID }
+
+    /** True when this session belongs to a known account and [newUserId] is not it. */
+    fun isDifferentAccount(newUserId: String?): Boolean = knownUserId != null && knownUserId != newUserId
+
+    /**
+     * Session after a WebView sign-in. What the sign-in did not issue is kept only for the same account, and the
+     * unlock ticket secrets are always dropped so a fresh ticket is requested. A community token that was pasted
+     * while signed out belongs to no known account and survives.
+     */
+    fun afterSignIn(
+        userId: String?,
+        passToken: String?,
+        communityToken: String?,
+        passportDeviceId: String?,
+        unlockServiceToken: String?,
+        deviceId: String
+    ): MiAccountSession {
+        val newUserId = userId?.trim().orEmpty().ifBlank { UNKNOWN_USER_ID }
+        val different = isDifferentAccount(newUserId)
+        val same = knownUserId != null && !different
+        val newPass = passToken?.trim().orEmpty()
+        val keptPass = if (newPass.isBlank() && same) this.passToken else ""
+        return MiAccountSession(
+            isSignedIn = true,
+            userId = newUserId,
+            nickname = if (same) nickname else "",
+            region = region,
+            detectedRegion = if (same) detectedRegion else null,
+            communityToken = communityToken?.trim().orEmpty()
+                .ifBlank { if (different) "" else this.communityToken.trim() },
+            passToken = newPass.ifBlank { keptPass },
+            // A kept passToken stays bound to the device id it was issued for.
+            passportDeviceId = if (keptPass.isNotBlank()) this.passportDeviceId
+                else passportDeviceId?.takeIf { it.isNotBlank() } ?: deviceId,
+            unlockServiceToken = unlockServiceToken?.trim().orEmpty(),
+            deviceId = deviceId
+        )
+    }
+
     val hasCommunityToken: Boolean get() = communityToken.isNotBlank()
     val hasPassportSession: Boolean get() = passToken.isNotBlank() && userId.isNotBlank()
     val hasUnlockServiceSession: Boolean get() = unlockServiceToken.isNotBlank() && unlockSsecurity.isNotBlank()
@@ -200,7 +284,28 @@ data class UnlockStepState(
     val unlockLogs: List<String> = emptyList(),
     val isUnlockedSuccess: Boolean = false,
     val errorMessage: String? = null
-)
+) {
+    /**
+     * State after a phone appears in Fastboot. What was learned about the previous phone is not shown for this one.
+     * For the same phone only the success mark is dropped: its own lock probe says whether it is still unlocked.
+     */
+    fun forNewConnection(samePhone: Boolean, signedIn: Boolean): UnlockStepState {
+        if (samePhone && !isUnlockedSuccess) return this
+        val hasResult = isUnlockedSuccess || errorMessage != null || waitHoursRemaining != null || serverNotice != null
+        if (!hasResult) return this
+        return copy(
+            currentStep = if (signedIn) 1 else 0,
+            activeStageLabel = "",
+            waitHoursRemaining = null,
+            deviceWillWipe = null,
+            serverNotice = null,
+            statusMessage = if (signedIn) "Phone connected. Tap Verify Server & Unlock Bootloader to continue."
+                else UnlockStepState().statusMessage,
+            isUnlockedSuccess = false,
+            errorMessage = null
+        )
+    }
+}
 
 data class MiAssistantDeviceInfo(
     val isLoaded: Boolean = false,

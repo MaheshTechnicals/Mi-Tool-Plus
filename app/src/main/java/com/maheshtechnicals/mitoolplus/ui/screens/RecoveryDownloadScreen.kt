@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -163,7 +164,7 @@ private fun DeviceRecoveryCard(device: RecoveryDevice, source: String?, tasks: L
                 onClick = { openLink(context, page) },
                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
             ) {
-                Icon(Icons.Rounded.OpenInNew, null, Modifier.size(15.dp)); Spacer(Modifier.width(6.dp)); Text("Install guide & details")
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(15.dp)); Spacer(Modifier.width(6.dp)); Text("Install guide & details")
             }
         }
     }
@@ -192,6 +193,6 @@ private fun BuildRow(device: RecoveryDevice, b: RecoveryBuild, task: DownloadTas
                 Icon(Icons.Rounded.Download, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Get")
             }
         }
-        if (task != null) TaskStrip(task, onRetry = { onGet(item) })
+        if (task != null) TaskStrip(task)
     }
 }

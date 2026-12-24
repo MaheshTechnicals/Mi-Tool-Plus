@@ -168,7 +168,8 @@ class MiToolUnitTest {
         val nowMs = 1_700_000_000_000L
         val autoPlan = TriggerPlanner.plan(nowMs, TimingProfile.AUTO, avgLatencyMs = 120L, customTimingsMs = emptyList())
         assertEquals(1, autoPlan.triggerMomentsBeijingMs.size)
-        assertEquals(autoPlan.midnightBeijingMs - 120L, autoPlan.primaryTriggerBeijingMs)
+        // AUTO leads by the one-way trip, half of the measured round trip.
+        assertEquals(autoPlan.midnightBeijingMs - 60L, autoPlan.primaryTriggerBeijingMs)
 
         val euPlan = TriggerPlanner.plan(nowMs, TimingProfile.EUROPE, avgLatencyMs = 0L, customTimingsMs = emptyList())
         assertEquals(6, euPlan.triggerMomentsBeijingMs.size)

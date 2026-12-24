@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import androidx.core.content.edit
 import com.maheshtechnicals.mitoolplus.universal.service.DownloadForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -83,11 +84,40 @@ object RomDownloader {
 
     fun downloadDir(context: Context): File {
         val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MiToolPlus")
-        else File(context.getExternalFilesDir(null) ?: context.filesDir, "roms")
+            publicDir()
+        else privateDir(context)
         dir.mkdirs()
         return dir
     }
+
+    private fun publicDir() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MiToolPlus")
+
+    private fun privateDir(context: Context) = File(context.getExternalFilesDir(null) ?: context.filesDir, "roms")
+
+    /**
+     * Every folder a download may be in, the current one first: granting (or revoking) "All files access" changes
+     * where new downloads go, and the earlier ones must stay visible.
+     */
+    private fun downloadRoots(context: Context): List<File> = listOfNotNull(
+        downloadDir(context),
+        privateDir(context),
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) publicDir() else null
+    ).distinct()
+
+    private const val PREFS = "downloads"
+    private const val KEY_DISMISSED = "dismissed_ids"
+
+    /** Ids the user removed from the list while keeping the file; restore() leaves them out. */
+    private fun setDismissed(context: Context, change: (Set<String>) -> Set<String>) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val old = prefs.getStringSet(KEY_DISMISSED, null).orEmpty()
+        val new = change(old)
+        if (new != old) prefs.edit { putStringSet(KEY_DISMISSED, new) }
+    }
+
+    private fun dismissedIds(context: Context): Set<String> =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_DISMISSED, null).orEmpty()
 
     private fun update(id: String, block: (DownloadTask) -> DownloadTask) =
         _tasks.update { list -> list.map { if (it.id == id) block(it) else it } }
@@ -115,8 +145,10 @@ object RomDownloader {
         synchronized(jobsLock) {
             val existing = _tasks.value.firstOrNull { it.id == id }
             if (existing != null && (existing.isActive || existing.status == DlStatus.DONE)) return
-            val baseFile = itemFile(app, item)
-            val file = reserveDestinationFile(baseFile, id)
+            setDismissed(app) { it - id }
+            // Partial data is continued where it is, even if the download folder has changed since.
+            val file = existing?.file?.takeIf { partFile(it, id).canWrite() }
+                ?: reserveDestinationFile(itemFile(downloadDir(app), item), id)
             val task = DownloadTask(id, item, file)
             _tasks.update { list -> list.filter { it.id != id } + task }
             runLocked(app, task)
@@ -222,22 +254,30 @@ object RomDownloader {
      * Brings back downloads from earlier sessions: complete files show as finished, interrupted ones
      * (with a .mtpart map) show as paused and can be resumed.
      */
-    fun restore(context: Context, items: List<DlItem>) {
-        val known = _tasks.value.map { it.id }.toSet()
+    fun restore(context: Context, items: List<DlItem>) =
+        restore(downloadRoots(context), dismissedIds(context), items)
+
+    internal fun restore(roots: List<File>, dismissed: Set<String>, items: List<DlItem>) {
+        // Ids that must not be added (again). Several catalog records can share one, and it is the list key.
+        val skip = _tasks.value.mapTo(HashSet()) { it.id }
+        skip.addAll(dismissed)
+        val folders = roots.filter { it.isDirectory } // thousands of records: do not probe folders that are not there
         val found = ArrayList<DownloadTask>()
         for (rom in items) {
-            if (rom.id in known) continue
+            if (rom.id in skip) continue
             // One broken record must never stop the others from loading.
-            val task = runCatching { restoreOne(context, rom) }.getOrNull() ?: continue
+            val task = folders.firstNotNullOfOrNull { root -> runCatching { restoreOne(root, rom) }.getOrNull() } ?: continue
             found += task
+            skip += rom.id
         }
         if (found.isNotEmpty()) _tasks.update { list -> list + found.filter { f -> list.none { it.id == f.id } } }
         // Files restored from an earlier session are only trusted once their checksum matches the bytes on disk.
         found.filter { it.needsVerification }.forEach { reverify(it.id) }
     }
 
-    private fun restoreOne(context: Context, rom: DlItem): DownloadTask? {
-        val file = itemFile(context, rom, create = false) // browsing history must not create folders
+    private fun restoreOne(root: File, rom: DlItem): DownloadTask? {
+        val file = itemFile(root, rom, create = false) // browsing history must not create folders
+        if (rom.isRom && rom.md5.isEmpty()) adoptNullIdPartial(file, rom.id)
         val scopedPart = partFile(file, rom.id)
         val scopedState = stateFile(file, rom.id)
         val legacyPart = partFile(file)
@@ -256,12 +296,25 @@ object RomDownloader {
         return null
     }
 
+    /** Older builds gave every ROM without a published MD5 the id "null": keep its partial download resumable. */
+    private fun adoptNullIdPartial(file: File, id: String) {
+        val oldState = stateFile(file, "null")
+        val oldPart = partFile(file, "null")
+        val newPart = partFile(file, id)
+        if (!oldState.exists() || !oldPart.exists() || newPart.exists()) return
+        val text = oldState.readText()
+        val head = text.substringBefore('\n')
+        if (!head.endsWith(":null")) return
+        val newState = stateFile(file, id)
+        newState.writeText(head.removeSuffix("null") + id + text.substring(head.length))
+        if (oldPart.renameTo(newPart)) oldState.delete() else newState.delete()
+    }
+
     private class StateRec(
         val total: Long,
         val chunks: Int,
         val done: BitSet,
-        val validator: String = "",
-        val sourceUrl: String = ""
+        val validator: String = ""
     )
 
     /** Strictly validated resume map: v2 header with total/id/validator/url, or legacy "<total>:<itemId>". */
@@ -277,7 +330,6 @@ object RomDownloader {
         val n = ((total + CHUNK - 1) / CHUNK)
         if (n > 1_000_000) return null
         val validator = if (isV2) lines.getOrNull(1).orEmpty() else ""
-        val sourceUrl = if (isV2) lines.getOrNull(2).orEmpty() else ""
         val chunksLine = if (isV2) lines.getOrNull(3) else lines.getOrNull(1)
         val done = BitSet()
         chunksLine?.split(',')?.filter { it.isNotBlank() }?.forEach {
@@ -285,14 +337,22 @@ object RomDownloader {
             if (idx < 0 || idx >= n) return null
             done.set(idx)
         }
-        StateRec(total, n.toInt(), done, validator, sourceUrl)
+        StateRec(total, n.toInt(), done, validator)
     }.getOrNull()
 
-    /** Removes a finished entry from the list without deleting the file. Running jobs cannot be hidden. */
-    fun dismiss(id: String) = _tasks.update { list -> list.filter { it.id != id || it.isActive } }
+    /**
+     * Removes an entry from the list without deleting the file, for good (until it is downloaded again).
+     * Running jobs cannot be hidden.
+     */
+    fun dismiss(context: Context, id: String) {
+        synchronized(jobsLock) {
+            if (_tasks.value.none { it.id == id && !it.isActive }) return
+            _tasks.update { list -> list.filter { it.id != id } }
+            setDismissed(context) { it + id }
+        }
+    }
 
-    private fun itemFile(context: Context, item: DlItem, create: Boolean = true): File {
-        val base = downloadDir(context)
+    private fun itemFile(base: File, item: DlItem, create: Boolean = true): File {
         val sub = item.subDir.split('/').map { it.trim() }.filter { it.isNotBlank() && it != "." && it != ".." }.joinToString("/")
         val dir = if (sub.isBlank()) base else File(base, sub).also { if (create) it.mkdirs() }
         val f = File(dir, safeName(item.fileName, "download-" + item.id.hashCode().toUInt().toString(16)))
@@ -383,11 +443,10 @@ object RomDownloader {
         val chunkCount = if (total > 0) ((total + CHUNK - 1) / CHUNK).toInt() else 1
         val done = BitSet(chunkCount)
         if (p.ranges && part.exists() && part.length() == total) {
+            // The URL after redirects is not compared: GitHub and SourceForge sign a new one for every request.
+            // Item id, size and validator here, then If-Range and Content-Range on every chunk, protect the file.
             parseState(stateFile, task.item.id)?.takeIf { rec ->
-                rec.total == total &&
-                    p.validator.isNotEmpty() &&
-                    rec.validator == p.validator &&
-                    rec.sourceUrl == p.url
+                rec.total == total && p.validator.isNotEmpty() && rec.validator == p.validator
             }?.let { done.or(it.done) }
         }
         // Anything that cannot be proven to match this exact server revision starts from scratch.

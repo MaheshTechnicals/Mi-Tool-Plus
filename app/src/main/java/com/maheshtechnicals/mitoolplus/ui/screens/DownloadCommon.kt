@@ -1,6 +1,11 @@
 package com.maheshtechnicals.mitoolplus.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -23,6 +29,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.maheshtechnicals.mitoolplus.core.*
 import com.maheshtechnicals.mitoolplus.ui.components.MiAlertDialog
@@ -63,7 +70,17 @@ internal fun ConfirmDownloadDialog(item: DlItem, onDismiss: () -> Unit, onConfir
     val size by produceState(if (item.sizeBytes > 0) item.sizeBytes else -1L, item) {
         if (item.sizeBytes <= 0) value = RomDownloader.headSize(item)
     }
-    val enough = size <= 0 || free > size
+    // A failed or paused download only needs room for what is still missing.
+    val have = remember { RomDownloader.tasks.value.firstOrNull { it.id == item.id }?.downloaded ?: 0L }
+    val enough = size <= 0 || free > size - have
+    // Android 13+ hides the progress notification until it is allowed: ask now, and download whatever the answer.
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onConfirm() }
+    fun download() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else onConfirm()
+    }
     val noun = when (item.kind) { DlKind.ROOT_MANAGER -> "app"; DlKind.MODULE -> "module"; DlKind.CUSTOM_RECOVERY -> "recovery"; else -> "ROM" }
     MiAlertDialog(
         onDismissRequest = onDismiss,
@@ -88,14 +105,14 @@ internal fun ConfirmDownloadDialog(item: DlItem, onDismiss: () -> Unit, onConfir
                 row("Save to", if (dir.path.contains("/Android/data/")) "App storage (private folder)" else "Download/MiToolPlus")
                 Text(
                     if (enough) "Free space: ${formatSize(free)}. The download uses up to ${RomDownloader.CONNECTIONS} connections, so mobile data usage can be high."
-                    else "Not enough free space: ${formatSize(free)} available, ${formatSize(size)} needed.",
+                    else "Not enough free space: ${formatSize(free)} available, ${formatSize(size - have)} needed.",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (enough) MaterialTheme.colorScheme.onSurfaceVariant else StatusDanger
                 )
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-        confirmButton = { Button(onClick = onConfirm, enabled = enough) { Text("Download") } }
+        confirmButton = { Button(onClick = ::download, enabled = enough) { Text("Download") } }
     )
 }
 
@@ -150,7 +167,7 @@ internal fun DownloadsPane(tasks: List<DownloadTask>, onUseRom: (Uri, String, Dl
                     IconButton(onClick = { selected = if (selected.size == tasks.size) emptySet() else ids }) {
                         Icon(Icons.Rounded.SelectAll, "Select all")
                     }
-                    IconButton(onClick = { selected.forEach { RomDownloader.dismiss(it) }; selecting = false; selected = emptySet() }, enabled = selected.isNotEmpty()) {
+                    IconButton(onClick = { selected.forEach { RomDownloader.dismiss(context, it) }; selecting = false; selected = emptySet() }, enabled = selected.isNotEmpty()) {
                         Icon(Icons.Rounded.VisibilityOff, "Remove from list")
                     }
                     IconButton(onClick = { confirm = true }, enabled = selected.isNotEmpty()) {
@@ -272,7 +289,7 @@ internal fun DownloadCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             InfoChip(Icons.Rounded.Speed, "${formatSize(t.speedBps)}/s")
                             InfoChip(Icons.Rounded.Timer, "ETA ${eta(t.etaSeconds)}")
-                            InfoChip(Icons.Rounded.AltRoute, "${t.connections} conn")
+                            InfoChip(Icons.AutoMirrored.Rounded.AltRoute, "${t.connections} conn")
                         }
                     } else if (t.status == DlStatus.CONNECTING) {
                         Text("Connecting to server…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -410,7 +427,7 @@ internal fun DownloadMenu(t: DownloadTask, onProperties: () -> Unit, onDelete: (
             if (t.item.md5.isNotBlank()) item(Icons.Rounded.Fingerprint, "Copy MD5") { copy("MD5", t.item.md5) }
             if (t.item.sha256.isNotBlank()) item(Icons.Rounded.Fingerprint, "Copy SHA-256") { copy("SHA-256", t.item.sha256) }
             item(Icons.Rounded.Link, "Copy download link") { copy("Link", t.item.link) }
-            item(Icons.Rounded.VisibilityOff, "Remove from list") { RomDownloader.dismiss(t.id) }
+            item(Icons.Rounded.VisibilityOff, "Remove from list") { RomDownloader.dismiss(context, t.id) }
             HorizontalDivider()
             item(Icons.Rounded.DeleteForever, "Delete file", StatusDanger, onDelete)
         }
@@ -544,7 +561,7 @@ internal fun BrowseDownloadsLayout(
         }
     } else {
         Column(Modifier.fillMaxSize()) {
-            TabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface) {
+            PrimaryTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.surface) {
                 val sel = MaterialTheme.colorScheme.primary
                 val unsel = MaterialTheme.colorScheme.onSurfaceVariant
                 Tab(selected = tab == 0, onClick = { tab = 0 }, selectedContentColor = sel, unselectedContentColor = unsel, text = { Text("Browse") })
@@ -583,7 +600,7 @@ internal fun ErrorBox(message: String, onRetry: () -> Unit) = Box(Modifier.fillM
 
 /** Compact status + action strip for a file that already has a download task. */
 @Composable
-internal fun TaskStrip(task: DownloadTask, onRetry: () -> Unit) {
+internal fun TaskStrip(task: DownloadTask) {
     val context = LocalContext.current
     when {
         task.status == DlStatus.DONE -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -601,7 +618,8 @@ internal fun TaskStrip(task: DownloadTask, onRetry: () -> Unit) {
                 Icon(Icons.Rounded.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Share")
             }
         }
-        task.status == DlStatus.FAILED -> OutlinedButton(onClick = onRetry, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+        // Continues the partial file directly: no dialog asking for room for the whole file again.
+        task.status == DlStatus.FAILED -> OutlinedButton(onClick = { RomDownloader.start(context, task.item) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
             Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Failed · Try again")
         }
         else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

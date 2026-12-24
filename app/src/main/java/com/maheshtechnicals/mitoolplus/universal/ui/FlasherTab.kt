@@ -52,7 +52,11 @@ fun FlasherTab(
     val resizeRomImages by viewModel.resizeRomImages.collectAsState()
     val preparingResizePlan by viewModel.preparingResizePlan.collectAsState()
     val resizePlanError by viewModel.resizePlanError.collectAsState()
-    val canStartPlan = !preparingResizePlan && resizePlanError == null
+    val isLoadingRom by viewModel.isLoadingRom.collectAsState()
+    val canStartPlan = !preparingResizePlan && resizePlanError == null && !isLoadingRom
+    val slotOptions by viewModel.slotOptions.collectAsState()
+    val hasProvidedScript by viewModel.hasProvidedScript.collectAsState()
+    val planNotes by viewModel.planNotes.collectAsState()
     val scriptCapabilities by viewModel.scriptCapabilities.collectAsState()
     val useProvidedScript by viewModel.useProvidedScript.collectAsState()
     val scriptHandlesWipe = useProvidedScript && scriptCapabilities.hasFormatCommand
@@ -94,15 +98,16 @@ fun FlasherTab(
 
     fun startPlan() {
         if (!canStartPlan) return
-        if (planSummary.destructive > 0) pendingFlashPlan = tasks
+        if (planSummary.destructive > 0 || viewModel.slotSwitchTarget(tasks) != null) pendingFlashPlan = tasks
         else {
             onStartServiceNotice("Flashing ROM (${tasks.size} steps)")
             viewModel.startFlashingScript()
         }
     }
 
-    val safZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        uri?.let { viewModel.extractAndFlashZip(it) }
+    // One ROM archive, or several loose images and scripts (G-30).
+    val safRomPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        viewModel.openRomDocuments(uris)
     }
     val safFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         uri?.let { viewModel.loadRomFolder(it) }
@@ -143,7 +148,7 @@ fun FlasherTab(
                         Text("ROM Package / Folder", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = if (scriptName.isNullOrBlank())
-                                "Choose a ROM archive (.zip, .7z, .tar, .tgz) or unpacked folder"
+                                "Choose a ROM archive (.zip, .7z, .tar, .tgz), payload.bin, .img files or a folder"
                             else
                                 "$scriptName • $sourceKind",
                             style = MaterialTheme.typography.bodySmall,
@@ -159,6 +164,10 @@ fun FlasherTab(
                     }
                 }
 
+                if (isLoadingRom) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = MiOrange)
+                    Text("Reading the ROM files…", style = MaterialTheme.typography.bodySmall)
+                }
                 if (isZipExtracting) {
                     UnpackProgressPanel(
                         progress = zipProgress,
@@ -221,7 +230,8 @@ fun FlasherTab(
 
         if (preparingResizePlan) Text("Checking logical partition image sizes…")
         resizePlanError?.let { StatusBanner(message = it, isError = true) }
-        if (tasks.isNotEmpty() && !showExecutionPanel) {
+        // A blocked plan is empty, but the user must still be able to change the method, slot or files (G-19).
+        if ((tasks.isNotEmpty() || (resizePlanError != null && scriptName.isNotBlank())) && !showExecutionPanel) {
             if (viewModel.isXiaomiTargetConnected()) {
                 StatusBanner(
                     message = "Xiaomi target detected — Anti-rollback risk if flashing older firmware. Universal Flasher does not verify Xiaomi ARB index; use Mi Flash for official Xiaomi packages.",
@@ -242,6 +252,8 @@ fun FlasherTab(
                     isError = true
                 )
             }
+
+            planNotes.forEach { note -> StatusBanner(message = note) }
 
             if (missingImagesCount > 0) {
                 StatusBanner(
@@ -280,16 +292,22 @@ fun FlasherTab(
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
-            if (scriptCapabilities.hidesFourWayWizard) {
+            if (hasProvidedScript && (scriptCapabilities.hidesFourWayWizard || resizePlanError != null || !useProvidedScript)) {
                 Card {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Flashing Script Detected", style = MaterialTheme.typography.titleMedium)
-                        Text("Slot switching and data wipe are handled by the script.")
+                        if (scriptOwnsPlan) Text("Slot switching and data wipe are handled by the script.")
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = useProvidedScript, onClick = { viewModel.chooseFlashMethod(true) },
                                 label = { Text("Use Provided Script") })
                             FilterChip(selected = !useProvidedScript, onClick = { viewModel.chooseFlashMethod(false) },
                                 label = { Text("Built-in 4-Way") })
+                        }
+                        // The wizard that lists replacement files is hidden here, so they are shown (and removable) too (G-01).
+                        if (scriptOwnsPlan && overrides.isNotEmpty()) {
+                            Text("Replacement files in use", style = MaterialTheme.typography.labelLarge)
+                            OverrideChips(overrides, onEdit = { editingOverride = it }, onRemove = { removeOverrideId = it.id })
+                            TextButton(onClick = viewModel::clearPartitionOverrides) { Text("Clear (${overrides.size})") }
                         }
                     }
                 }
@@ -349,9 +367,16 @@ fun FlasherTab(
                                 Text("Target Slot & Post-Flash Reboot", style = MaterialTheme.typography.titleMedium)
                                 FeatureHelpIconButton(UniversalHelpTopic.BOOT_SLOT, onShowHelp)
                             }
-                            SlotSegmentedToggle(
+                            if (slotOptions.isEmpty()) {
+                                Text(
+                                    "The flash script sets the slot.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else SlotSegmentedToggle(
                                 selectedSlot = selectedSlot,
-                                onSlotSelected = viewModel::setSelectedRomSlot
+                                onSlotSelected = viewModel::setSelectedRomSlot,
+                                options = slotOptions
                             )
                             Text("After flashing completes", style = MaterialTheme.typography.labelLarge)
                             val rebootOptions = remember {
@@ -459,32 +484,7 @@ fun FlasherTab(
                                 }
                             }
                             if (overrides.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    overrides.forEach { item ->
-                                        InputChip(
-                                            selected = true,
-                                            onClick = { editingOverride = item },
-                                            label = { Text("${item.targetStem} <- ${item.fileName}") },
-                                            trailingIcon = {
-                                                IconButton(
-                                                    onClick = { removeOverrideId = item.id },
-                                                    modifier = Modifier.size(32.dp)
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.Close,
-                                                        contentDescription = "Remove ${item.fileName}",
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
+                                OverrideChips(overrides, onEdit = { editingOverride = it }, onRemove = { removeOverrideId = it.id })
                             }
                             Button(
                                 onClick = { viewModel.setRomWizardStep(RomWizardStep.VBMETA_VERITY) },
@@ -532,7 +532,10 @@ fun FlasherTab(
                         }
 
                         RomWizardStep.SUMMARY -> {
-                            Text("Ready to Flash (${tasks.size} steps)", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (resizePlanError != null) "Plan blocked - see the message above" else "Ready to Flash (${tasks.size} steps)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
@@ -541,8 +544,15 @@ fun FlasherTab(
                                     modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    ReviewRow("Target Slot", selectedSlot.uppercase())
-                                    ReviewRow("Data Wipe", if (scriptHandlesWipe) "Handled by provided script" else if (wipeDataEnabled) "CLEAN FLASH (Erase Data)" else "Keep Userdata")
+                                    ReviewRow("Target Slot", if (slotOptions.isEmpty()) "Set by script" else selectedSlot.uppercase())
+                                    // A script may write userdata on its own: never call that "Keep Userdata" (G-06).
+                                    val writesData = tasks.any { CommandPolicy.touchesUserData(it.rawCommandLine) }
+                                    ReviewRow("Data Wipe", when {
+                                        scriptHandlesWipe -> "Handled by provided script"
+                                        wipeDataEnabled -> "CLEAN FLASH (Erase Data)"
+                                        writesData -> "ERASES DATA (script)"
+                                        else -> "Keep Userdata"
+                                    })
                                     ReviewRow("Custom Overrides", if (overrides.isEmpty()) "None" else "${overrides.size} file(s)")
                                     ReviewRow("VBMeta Verity", if (disableVbmetaVerity) "Disabled (--disable-verity)" else "Default")
                                     ReviewRow(
@@ -691,9 +701,9 @@ fun FlasherTab(
             subtitle = "Pick a ROM archive or unpacked ROM folder",
             filter = UniversalPickerFilter.ROM_OR_FOLDER,
             onDismiss = { showRomPicker = false },
-            onFilePicked = { file -> viewModel.loadRomZipFile(file) },
+            onFilePicked = { file -> viewModel.openRomFile(file) },
             onFolderPicked = { dir -> viewModel.loadRomFromDirectory(dir) },
-            onFallbackSafDocument = { safZipPicker.launch(arrayOf("*/*")) },
+            onFallbackSafDocument = { safRomPicker.launch(arrayOf("*/*")) },
             onFallbackSafFolder = { safFolderPicker.launch(null) }
         )
     }
@@ -703,7 +713,7 @@ fun FlasherTab(
             romTitle = scriptName.ifBlank { "Loaded ROM" },
             extractedPartitions = extractedPartitions,
             plannedTasks = tasks,
-            selectedSlotLabel = selectedSlot.uppercase(),
+            selectedSlotLabel = viewModel.planSlotLabel(),
             formatBytes = viewModel::formatBytes,
             onSkipChanged = { item ->
                 if (!item.isExcluded && viewModel.needsPartitionSkipWarning(item.stem)) skipWarningStem = item.stem
@@ -736,7 +746,7 @@ fun FlasherTab(
 
     editingOverride?.let { targetOverride ->
         PartitionTargetPickerDialog(
-            currentTarget = targetOverride.targetStem,
+            currentTarget = targetOverride.targetLabel,
             suggestedTargets = viewModel.getSuggestedPartitionTargets(),
             onDismiss = { editingOverride = null },
             onSelectTarget = { newPart ->
@@ -748,6 +758,7 @@ fun FlasherTab(
     if (showLiveTasksDialog) {
         LiveTaskPipelineDialog(
             tasks = tasks,
+            progressFlow = viewModel.executionProgress,
             onDismiss = { showLiveTasksDialog = false }
         )
     }
@@ -757,12 +768,17 @@ fun FlasherTab(
     }
 
     pendingFlashPlan?.let { reviewed ->
+        val switchTo = viewModel.slotSwitchTarget(reviewed)
         DestructiveConfirmDialog(
-            title = "Review Destructive Steps",
+            title = if (reviewed.any { it.isDestructive }) "Review Destructive Steps" else "Confirm Slot Switch",
             message = buildString {
                 append("Device: ").append(deviceInfo?.productName?.takeIf { it.isNotBlank() } ?: "unknown")
-                append(" • Slot ").append(selectedSlot.uppercase()).append("\n")
+                append(" • ").append(viewModel.planSlotLabel()).append("\n")
                 append(reviewed.size).append(" steps, ").append(reviewed.count { it.isDestructive }).append(" destructive\n")
+                if (switchTo != null) {
+                    append("\nThe phone will be switched to slot ").append(switchTo.uppercase())
+                        .append(", which is not the slot it runs from now.\n")
+                }
                 if (reviewed.any { CommandPolicy.touchesUserData(it.rawCommandLine) }) {
                     append("\nALL USER DATA ON THE PHONE WILL BE ERASED.\n")
                 }
@@ -770,7 +786,7 @@ fun FlasherTab(
                 append(reviewed.filter { it.isDestructive }.joinToString("\n") { "${it.id}. ${it.rawCommandLine}" })
             },
             confirmLabel = "Confirm & Flash",
-            requireAcknowledgeCheck = reviewed.requiresRomAcknowledgement() ||
+            requireAcknowledgeCheck = reviewed.requiresRomAcknowledgement() || switchTo != null ||
                 reviewed.any { CommandPolicy.touchesUserData(it.rawCommandLine) },
             acknowledgeLabel = "I checked the device and these steps",
             onDismiss = { pendingFlashPlan = null },
@@ -779,6 +795,31 @@ fun FlasherTab(
                 viewModel.startFlashingScript(reviewed)
             }
         )
+    }
+}
+
+@Composable
+private fun OverrideChips(
+    overrides: List<PartitionFileOverride>,
+    onEdit: (PartitionFileOverride) -> Unit,
+    onRemove: (PartitionFileOverride) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        overrides.forEach { item ->
+            InputChip(
+                selected = true,
+                onClick = { onEdit(item) },
+                label = { Text("${item.targetLabel} <- ${item.fileName}") },
+                trailingIcon = {
+                    IconButton(onClick = { onRemove(item) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Remove ${item.fileName}", modifier = Modifier.size(16.dp))
+                    }
+                }
+            )
+        }
     }
 }
 

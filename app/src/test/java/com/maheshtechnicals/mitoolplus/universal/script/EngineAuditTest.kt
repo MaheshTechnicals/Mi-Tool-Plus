@@ -108,7 +108,9 @@ class EngineAuditTest {
     // ---- B5 / B9 ----
     @Test fun phoneWideImagesKeepTheirPlainNameInAGeneratedPlan() {
         val images = listOf("boot", "userdata", "persist").map { PartitionImageSource("$it.img", android.net.Uri.EMPTY, 4096L) }
-        val parts = RomZipExtractor.generateSequenceFromImages(images, targetSlot = "a").filter { it.type == TaskType.FLASH }.map { it.partition }
+        // wipeData: with Keep Data a userdata image is left out of the plan altogether (G-06).
+        val parts = RomZipExtractor.generateSequenceFromImages(images, targetSlot = "a", wipeData = true)
+            .filter { it.type == TaskType.FLASH }.map { it.partition }
         assertTrue(parts.toString(), "userdata" in parts && "persist" in parts)
         assertTrue(parts.toString(), "userdata_a" !in parts && "persist_a" !in parts)
         assertTrue("boot_a" in parts)
@@ -122,10 +124,13 @@ class EngineAuditTest {
 
     @Test fun scriptSetActiveFollowsTheChosenSlot() {
         val tasks = FlashScriptParser.parseScriptDetailed("fastboot flash boot_a boot.img\nfastboot --set-active=a").tasks
-        val b = FlashScriptParser.withActiveSlot(tasks, "b")
+        val b = requireNotNull(FlashScriptParser.retargetSlot(tasks, "b"))
+        // The activated slot is the one that gets flashed (G-04), never a slot the plan did not write.
+        assertEquals("boot_b", b.single { it.type == TaskType.FLASH }.partition)
+        assertEquals("fastboot flash boot_b boot.img", b.single { it.type == TaskType.FLASH }.rawCommandLine)
         assertEquals("b", b.single { it.type == TaskType.SET_ACTIVE }.slot)
         assertEquals("fastboot --set-active=b", b.single { it.type == TaskType.SET_ACTIVE }.rawCommandLine)
-        assertEquals(tasks, FlashScriptParser.withActiveSlot(tasks, "both"))   // not a single slot: untouched
+        assertEquals(null, FlashScriptParser.retargetSlot(tasks, "both"))   // not a single slot
     }
 
     @Test fun confirmationCoversVerityFlagsAndSlot() {

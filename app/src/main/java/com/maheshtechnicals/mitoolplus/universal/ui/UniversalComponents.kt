@@ -188,7 +188,8 @@ fun UniversalProgressCard(
         label = "universalOverallProgress"
     )
 
-    val statusColor = when (progress.state) {
+    val pausePending = progress.pauseRequested && progress.state != FlashExecutionState.PAUSED
+    val statusColor = if (pausePending) StatusWarning else when (progress.state) {
         FlashExecutionState.COMPLETED -> StatusSuccess
         FlashExecutionState.FAILED -> StatusDanger
         FlashExecutionState.PAUSED, FlashExecutionState.CANCELLED, FlashExecutionState.WAITING_FOR_RECONNECT -> StatusWarning
@@ -218,7 +219,8 @@ fun UniversalProgressCard(
                         FlashExecutionState.COMPLETED -> "Completed"
                         FlashExecutionState.PAUSED -> "Paused at step ${progress.currentStep} of ${progress.totalSteps}"
                         FlashExecutionState.WAITING_FOR_RECONNECT -> "Waiting for the phone to reconnect"
-                        else -> if (progress.totalSteps > 0) "Step ${progress.currentStep} of ${progress.totalSteps}" else "Ready"
+                        // The image in flight is still being written: not "Paused" yet, so nobody unplugs (G-18).
+                        else -> if (pausePending) "Pausing after step ${progress.currentStep}" else if (progress.totalSteps > 0) "Step ${progress.currentStep} of ${progress.totalSteps}" else "Ready"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     color = statusColor
@@ -254,6 +256,11 @@ fun UniversalProgressCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            // "Waiting for device (12s)", "Wiping super...": shown under the step it belongs to (G-18).
+            val status = progress.statusMessage
+            if (progress.currentTaskName.isNotBlank() && !status.startsWith(progress.currentTaskName)) {
+                Text(status, style = MaterialTheme.typography.bodySmall, color = statusColor, maxLines = 2)
             }
 
             LinearProgressIndicator(
@@ -335,7 +342,7 @@ fun UniversalProgressCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (progress.state == FlashExecutionState.RUNNING) {
+                    if (!progress.pauseRequested) {
                         OutlinedButton(
                             onClick = onPause,
                             modifier = Modifier.weight(1f),
@@ -532,21 +539,18 @@ fun UniversalConsoleCard(
 fun SlotSegmentedToggle(
     selectedSlot: String,
     onSlotSelected: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    options: List<String> = listOf("a", "b", "both")
 ) {
-    val options = listOf(
-        "a" to "Slot A",
-        "b" to "Slot B",
-        "both" to "A + B"
-    )
+    val labels = mapOf("a" to "Slot A", "b" to "Slot B", "both" to "A + B")
     SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
-        options.forEachIndexed { index, (slotKey, label) ->
+        options.forEachIndexed { index, slotKey ->
             SegmentedButton(
                 selected = selectedSlot.equals(slotKey, ignoreCase = true),
                 onClick = { onSlotSelected(slotKey) },
                 shape = SegmentedButtonDefaults.itemShape(index, options.size)
             ) {
-                Text(label, maxLines = 1)
+                Text(labels[slotKey] ?: slotKey, maxLines = 1)
             }
         }
     }

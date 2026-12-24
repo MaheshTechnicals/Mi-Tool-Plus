@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -138,7 +140,8 @@ private fun ModuleCard(m: ModuleInfo, tasks: List<DownloadTask>, onGet: (DlItem)
     val latest = m.latest!!
     val latestItem = m.item(latest)
     val mine = tasks.filter { t -> m.versions.any { m.item(it).id == t.id } }
-    val task = mine.firstOrNull { it.isActive } ?: mine.firstOrNull { it.id == latestItem.id } ?: mine.firstOrNull()
+    // The card stands for the current version: a finished older one must not hide its Download button.
+    val task = mine.firstOrNull { it.isActive } ?: mine.firstOrNull { it.id == latestItem.id }
     fun open(url: String) = openLink(context, url)
 
     if (versions) VersionsDialog(m, tasks, onDismiss = { versions = false }) { v -> versions = false; onGet(m.item(v)) }
@@ -184,7 +187,7 @@ private fun ModuleCard(m: ModuleInfo, tasks: List<DownloadTask>, onGet: (DlItem)
                 if (m.versions.size > 1) InfoChip(Icons.Rounded.History, "${m.versions.size} versions")
                 if (m.license.isNotBlank()) InfoChip(Icons.Rounded.Gavel, m.license)
                 m.features.mapNotNull { featureLabels[it] }.take(4).forEach { InfoChip(Icons.Rounded.Bolt, it) }
-                m.categories.take(3).forEach { InfoChip(Icons.Rounded.Label, it) }
+                m.categories.take(3).forEach { InfoChip(Icons.AutoMirrored.Rounded.Label, it) }
             }
 
             if (task == null) {
@@ -192,15 +195,15 @@ private fun ModuleCard(m: ModuleInfo, tasks: List<DownloadTask>, onGet: (DlItem)
                     Icon(Icons.Rounded.Download, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                     Text("Download${if (m.sizeBytes > 0) " · ${formatSize(m.sizeBytes)}" else ""}")
                 }
-            } else TaskStrip(task, onRetry = { onGet(m.item(m.versions.firstOrNull { m.item(it).id == task.id } ?: latest)) })
+            } else TaskStrip(task)
 
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (m.versions.size > 1) TextButton(onClick = { versions = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Icon(Icons.Rounded.History, null, Modifier.size(15.dp)); Spacer(Modifier.width(5.dp)); Text("Versions")
                 }
                 Spacer(Modifier.weight(1f))
-                if (m.readme.isNotBlank()) IconButton(onClick = { open(m.readme.replace("raw.githubusercontent.com", "github.com").replace("/master/", "/blob/master/").replace("/main/", "/blob/main/")) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Article, "Readme", Modifier.size(18.dp))
+                if (m.readme.isNotBlank()) IconButton(onClick = { open(readmePageUrl(m.readme)) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.Article, "Readme", Modifier.size(18.dp))
                 }
                 if (m.support.isNotBlank()) IconButton(onClick = { open(m.support) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.SupportAgent, "Support", Modifier.size(18.dp))
@@ -228,23 +231,32 @@ private fun VersionsDialog(m: ModuleInfo, tasks: List<DownloadTask>, onDismiss: 
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 m.versions.forEachIndexed { i, v ->
-                    val have = tasks.any { it.id == m.item(v).id && it.status == DlStatus.DONE }
+                    val id = m.item(v).id
+                    val existing = tasks.firstOrNull { it.id == id }
+                    val have = existing?.status == DlStatus.DONE
                     Surface(
-                        onClick = { onPick(v) }, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        onClick = {
+                            // start() ignores a finished download, so a downloaded version is shared instead.
+                            when {
+                                existing == null -> onPick(v)
+                                have -> shareFile(context, existing.file)
+                                else -> { RomDownloader.start(context, existing.item); onDismiss() } // resumes; no-op while running
+                            }
+                        }, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         border = if (i == 0) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null
                     ) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(v.version.ifBlank { "v${v.versionCode}" }, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
                                 Text(
-                                    listOfNotNull(day(v.timestamp).ifBlank { null }, if (i == 0) "latest" else null, if (have) "downloaded" else null).joinToString(" · "),
+                                    listOfNotNull(day(v.timestamp).ifBlank { null }, if (i == 0) "latest" else null, if (have) "downloaded · tap to share" else null).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall, color = if (i == 0) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (v.changelog.isNotBlank()) IconButton(onClick = {
                                 if (v.changelog.startsWith("http")) openLink(context, v.changelog) else changelog = v
-                            }, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.Article, "Changelog", Modifier.size(18.dp)) }
-                            Icon(Icons.Rounded.Download, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            }, modifier = Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Rounded.Article, "Changelog", Modifier.size(18.dp)) }
+                            Icon(if (have) Icons.Rounded.Share else Icons.Rounded.Download, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }

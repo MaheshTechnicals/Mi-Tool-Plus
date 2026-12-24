@@ -5,6 +5,7 @@ import android.app.Activity
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -47,6 +49,21 @@ private val XIAOMI_LOGIN_URLS = listOf(
     COMMUNITY_SSO_URL,
     COMMUNITY_FALLBACK_URL
 )
+
+/**
+ * Old sign-in cookies would be captured again on the first page load, so "Re-Sign In" never showed the form. They are
+ * removed before loading; the trusted-device cookies stay, which spares an extra OTP.
+ */
+private fun loadSignedOut(webView: WebView, url: String) {
+    val cookies = CookieManager.getInstance()
+    val removed = XiaomiCookieParser.expireCookies(
+        names = XiaomiCookieParser.SIGN_IN_COOKIE_NAMES,
+        getCookie = { cookies.getCookie(it) },
+        setCookie = { address, value -> cookies.setCookie(address, value) }
+    )
+    // A cookie that could not be expired one by one: drop the whole jar rather than re-capture the old account.
+    if (removed) webView.loadUrl(url) else cookies.removeAllCookies { webView.loadUrl(url) }
+}
 
 /**
  * Embedded Xiaomi Account WebView SSO screen.
@@ -74,33 +91,23 @@ fun XiaomiLoginScreen(
         mutableStateOf("Sign in once with your Xiaomi account — Passport & Unlock tokens stay linked end-to-end")
     }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
+    // Saved, so a recreated activity does not sign the user out again in the middle of this sign-in.
+    var staleCookiesRemoved by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
         }
     }
 
     fun collectAllCookies(currentUrl: String?): Pair<String, String> {
         val cm = CookieManager.getInstance()
-        val all = listOfNotNull(
-            currentUrl?.let { cm.getCookie(it) },
-            cm.getCookie("https://account.xiaomi.com/"),
-            cm.getCookie("https://account.xiaomi.com/pass/"),
-            cm.getCookie("https://.xiaomi.com/"),
-            cm.getCookie("https://unlock.update.miui.com/"),
-            cm.getCookie("https://unlock.update.intl.miui.com/"),
-            cm.getCookie("https://new-ams.c.mi.com/global/"),
-            cm.getCookie("https://c.mi.com/"),
-            cm.getCookie("https://c.mi.com/global/"),
-            cm.getCookie("https://sgp-api.buy.mi.com/")
-        ).joinToString("; ")
+        val all = (listOfNotNull(currentUrl) + XiaomiCookieParser.SIGN_IN_COOKIE_URLS)
+            .mapNotNull { cm.getCookie(it) }
+            .joinToString("; ")
         val unlockCookies = listOfNotNull(
             cm.getCookie("https://unlock.update.miui.com/"),
             cm.getCookie("https://unlock.update.intl.miui.com/")
@@ -254,96 +261,121 @@ fun XiaomiLoginScreen(
         }
 
         Box(modifier = Modifier.weight(1f)) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.javaScriptCanOpenWindowsAutomatically = true
-                        settings.setSupportMultipleWindows(false)
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        settings.setSupportZoom(true)
-                        // Strip WebView '; wv' marker so Xiaomi Passport / OAuth behaves like standard Chrome
-                        settings.userAgentString = settings.userAgentString
-                            .replace("; wv)", ")")
-                            .replace("; wv", "")
-                            .replace("Version/4.0 ", "")
+            key(webViewGeneration) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.setSupportMultipleWindows(false)
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            settings.setSupportZoom(true)
+                            // Strip WebView '; wv' marker so Xiaomi Passport / OAuth behaves like standard Chrome
+                            settings.userAgentString = settings.userAgentString
+                                .replace("; wv)", ")")
+                                .replace("; wv", "")
+                                .replace("Version/4.0 ", "")
 
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                progress = newProgress
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val reqUri = request?.url ?: return true
-                                val urlStr = reqUri.toString()
-                                if (urlStr.startsWith("http://") || urlStr.startsWith("https://")) {
-                                    val allowed = XiaomiCookieParser.isAllowedXiaomiHost(reqUri.host)
-                                    if (!allowed) {
-                                        Toast.makeText(
-                                            view?.context ?: return true,
-                                            "Blocked external host: ${reqUri.host}",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                    return !allowed
-                                }
-                                return true
-                            }
-
-                            override fun onReceivedHttpError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                errorResponse: WebResourceResponse?
-                            ) {
-                                super.onReceivedHttpError(view, request, errorResponse)
-                                val code = errorResponse?.statusCode ?: return
-                                if (request?.isForMainFrame == true && code in listOf(403, 404)) {
-                                    if (linkingStep && pendingAuth != null) {
-                                        finalizeCapture(pendingAuth!!)
-                                    } else if (urlIndex + 1 < XIAOMI_LOGIN_URLS.size) {
-                                        view?.post { switchEndpoint(isFallback = true) }
-                                    }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    progress = newProgress
                                 }
                             }
 
-                            override fun doUpdateVisitedHistory(
-                                view: WebView?,
-                                url: String?,
-                                isReload: Boolean
-                            ) {
-                                super.doUpdateVisitedHistory(view, url, isReload)
-                                tryExtractAuth(url, allowFollowup = false)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val reqUri = request?.url ?: return true
+                                    val urlStr = reqUri.toString()
+                                    val isWeb = urlStr.startsWith("http://") || urlStr.startsWith("https://")
+                                    // Verification widgets (CAPTCHA) load in frames from other hosts; the
+                                    // allow-list is for the page itself.
+                                    if (request?.isForMainFrame == false) return !isWeb
+                                    if (isWeb) {
+                                        val allowed = XiaomiCookieParser.isAllowedXiaomiHost(reqUri.host)
+                                        if (!allowed) {
+                                            Toast.makeText(
+                                                view?.context ?: return true,
+                                                "Blocked external host: ${reqUri.host}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                        return !allowed
+                                    }
+                                    return true
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    super.onReceivedHttpError(view, request, errorResponse)
+                                    val code = errorResponse?.statusCode ?: return
+                                    if (request?.isForMainFrame == true && code in listOf(403, 404)) {
+                                        if (linkingStep && pendingAuth != null) {
+                                            finalizeCapture(pendingAuth!!)
+                                        } else if (urlIndex + 1 < XIAOMI_LOGIN_URLS.size) {
+                                            view?.post { switchEndpoint(isFallback = true) }
+                                        }
+                                    }
+                                }
+
+                                override fun doUpdateVisitedHistory(
+                                    view: WebView?,
+                                    url: String?,
+                                    isReload: Boolean
+                                ) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    tryExtractAuth(url, allowFollowup = false)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    tryExtractAuth(url, allowFollowup = true)
+                                }
+
+                                // Unhandled, a dead renderer (low memory while the user reads an OTP in another app)
+                                // takes the whole app down. Drop this WebView and build a new one.
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    webViewRef = null
+                                    progress = 0
+                                    statusNotice = "The system closed the sign-in page. It has been reloaded."
+                                    webViewGeneration++
+                                    return true
+                                }
                             }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                tryExtractAuth(url, allowFollowup = true)
+                            webViewRef = this
+                            if (staleCookiesRemoved) {
+                                loadUrl(XIAOMI_LOGIN_URLS[urlIndex])
+                            } else {
+                                staleCookiesRemoved = true
+                                loadSignedOut(this, XIAOMI_LOGIN_URLS[urlIndex])
                             }
                         }
-
-                        loadUrl(XIAOMI_LOGIN_URLS.first())
-                        webViewRef = this
-                    }
-                }
-            )
+                    },
+                    onRelease = { it.destroy() }
+                )
+            }
 
             if (linkingStep && !captured) {
                 Box(

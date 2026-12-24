@@ -15,6 +15,28 @@ object XiaomiCookieParser {
     private val C_USER_ID_REGEX = Regex("(?:^|[;\\s,])cUserId=([^;\\s\"']+)", RegexOption.IGNORE_CASE)
     private val ALLOWED_LOGIN_HOST_SUFFIXES = listOf("mi.com", "xiaomi.com", "miui.com")
 
+    // "name=value" is a cookie pair, not a bare token: a base64 token only has "=" at its very end.
+    private val COOKIE_PAIR_REGEX = Regex("^[A-Za-z0-9_.-]+=[^=]")
+
+    /** Cookies that make Xiaomi treat the WebView as already signed in. The trusted-device cookies are not listed. */
+    val SIGN_IN_COOKIE_NAMES = listOf("passToken", "serviceToken", "new_bbs_serviceToken", "userId", "cUserId")
+
+    /** Addresses whose cookies make up a WebView sign-in. */
+    val SIGN_IN_COOKIE_URLS = listOf(
+        "https://account.xiaomi.com/",
+        "https://account.xiaomi.com/pass/",
+        "https://account.xiaomi.com/pass/serviceLogin",
+        "https://account.xiaomi.com/fe/service/login",
+        "https://.xiaomi.com/",
+        "https://unlock.update.miui.com/",
+        "https://unlock.update.intl.miui.com/",
+        "https://new-ams.c.mi.com/global/",
+        "https://c.mi.com/",
+        "https://c.mi.com/global/",
+        "https://sgp-api.buy.mi.com/",
+        "https://sgp-api.buy.mi.com/bbs/api/global/user/login-in"
+    )
+
     data class ExtractedXiaomiAuth(
         val userId: String?,
         val cUserId: String? = null,
@@ -130,10 +152,54 @@ object XiaomiCookieParser {
         if (trimmed.isEmpty()) return ""
         val fromCookies = extractServiceTokenFromCookies(trimmed)
         if (fromCookies != null) return fromCookies
-        if (trimmed.contains(';') || trimmed.contains("new_bbs_serviceToken=", ignoreCase = true) || trimmed.contains('=')) {
-            return ""
+        val isCookieText = trimmed.any { it == ';' || it.isWhitespace() } ||
+            trimmed.contains("new_bbs_serviceToken=", ignoreCase = true) ||
+            COOKIE_PAIR_REGEX.containsMatchIn(trimmed)
+        return if (isCookieText) "" else trimmed
+    }
+
+    /** Account IDs stay out of logs that can be shared; three digits are enough to tell two accounts apart. */
+    fun maskUserId(userId: String): String {
+        val clean = userId.trim()
+        return if (clean.length <= 3) "****" else "****" + clean.takeLast(3)
+    }
+
+    private fun signInCookiesIn(header: String?, names: List<String>): List<String> =
+        header.orEmpty().split(';').mapNotNull { pair ->
+            val name = pair.substringBefore('=', "").trim()
+            name.takeIf { it in names && isValidCookieValue(pair.substringAfter('=')) }
         }
-        return trimmed
+
+    /**
+     * Expires the cookies called [names]. CookieManager only overwrites a cookie whose domain and path match and does
+     * not tell which they are, so every candidate is tried. Returns false when one of them is still there afterwards;
+     * the caller then has to drop the whole cookie jar.
+     */
+    fun expireCookies(
+        names: List<String>,
+        getCookie: (String) -> String?,
+        setCookie: (String, String) -> Unit,
+        urls: List<String> = SIGN_IN_COOKIE_URLS
+    ): Boolean {
+        for (url in urls) {
+            val present = signInCookiesIn(getCookie(url), names)
+            if (present.isEmpty()) continue
+            val address = url.substringAfter("://").substringBefore('?')
+            val labels = address.substringBefore('/').trim('.').split('.')
+            // No Domain attribute (host-only cookie), the host itself and each parent domain.
+            val domains = listOf("") + (0..labels.size - 2).map { "; Domain=" + labels.drop(it).joinToString(".") }
+            var prefix = ""
+            val paths = mutableListOf("/")
+            address.substringAfter('/', "").split('/').filter { it.isNotEmpty() }.forEach { segment ->
+                prefix += "/$segment"
+                paths += prefix
+                paths += "$prefix/"
+            }
+            for (name in present) for (domain in domains) for (path in paths) {
+                setCookie(url, "$name=; Max-Age=0; Path=$path; Secure$domain")
+            }
+        }
+        return urls.none { signInCookiesIn(getCookie(it), names).isNotEmpty() }
     }
 
     fun maskTokenPreview(token: String): String {

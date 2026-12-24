@@ -96,7 +96,7 @@ object PayloadDumper {
     data class Extent(val startBlock: Long, val numBlocks: Long)
 
     data class InstallOperation(
-        val type: Int, // 0: REPLACE, 1: REPLACE_BZ, 6: ZERO, 7: DISCARD, 8: REPLACE_XZ, 11: ZSTD
+        val type: Int, // 0: REPLACE, 1: REPLACE_BZ, 6: ZERO, 7: DISCARD, 8: REPLACE_XZ, 14: REPLACE_ZSTD
         val dataOffset: Long,
         val dataLength: Long,
         val dstExtents: List<Extent>,
@@ -359,7 +359,6 @@ object PayloadDumper {
         }
         val channels = linkedMapOf<String, FileChannel>()
         val finishedPartitions = mutableSetOf<String>()
-        var succeeded = false
 
         try {
             selectedPartitions.forEach { part ->
@@ -504,19 +503,15 @@ object PayloadDumper {
                 publishStagedFile(staged, finalFile)
             }
 
-            succeeded = true
             selectedPartitions.map { outFiles.getValue(it) }
         } finally {
             channels.values.forEach { ch ->
                 try { ch.close() } catch (_: Exception) {}
             }
+            // Only the staging copies are ours to delete: the final names still hold earlier good images, or verified
+            // new ones (G-28).
             stagedFiles.values.forEach { f ->
                 try { if (f.exists()) f.delete() } catch (_: Exception) {}
-            }
-            if (!succeeded) {
-                outFiles.values.forEach { f ->
-                    try { f.delete() } catch (_: Exception) {}
-                }
             }
         }
     }
@@ -755,7 +750,8 @@ object PayloadDumper {
      */
     internal fun unsupportedOperationType(types: Collection<Int>): Int? = types.firstOrNull { it !in SUPPORTED_FULL_OP_TYPES }
 
-    private val SUPPORTED_FULL_OP_TYPES = setOf(0, 1, 6, 7, 8) // REPLACE, REPLACE_BZ, ZERO, DISCARD, REPLACE_XZ
+    // REPLACE, REPLACE_BZ, ZERO, DISCARD, REPLACE_XZ, REPLACE_ZSTD (AOSP update_metadata.proto)
+    private val SUPPORTED_FULL_OP_TYPES = setOf(0, 1, 6, 7, 8, 14)
 
     private fun requireFullPayload(parts: List<PartitionInfo>) {
         val bad = unsupportedOperationType(parts.flatMap { p -> p.operations.map { it.type } })
@@ -815,7 +811,7 @@ object PayloadDumper {
         val intervals = mutableListOf<Pair<Long, Long>>()
 
         for (op in part.operations) {
-            if (op.type in setOf(0, 1, 8)) {
+            if (op.type in setOf(0, 1, 8, 14)) {
                 require(op.dstExtents.isNotEmpty()) { "Operation in ${part.name} has no destination extents" }
             }
             require(op.dataOffset >= 0L && op.dataLength >= 0L) {
@@ -1093,7 +1089,8 @@ object PayloadDumper {
             8 -> try { SingleXZInputStream(bais, xzArrayCache) } catch (_: Exception) {
                 try { XZInputStream(ByteArrayInputStream(compData, 0, compDataLen), xzArrayCache) } catch (_: Exception) { null }
             }
-            // Type 11 is ZUCCHINI (a delta format), never Zstd: it is rejected up front by validateOperations().
+            14 -> try { ZstdInputStream(bais) } catch (_: Exception) { null }
+            // Type 11 is ZUCCHINI (a delta format), never Zstd: it is rejected up front by requireFullPayload().
             else -> null
         }
     }

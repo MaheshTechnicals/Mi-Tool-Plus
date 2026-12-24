@@ -97,28 +97,30 @@ fun DashboardScreen(
                     }
                 }
             }
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClick = { if (account.isSignedIn) onOpenUnlock() else onOpenWebLogin() }),
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surfaceVariant
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (account.isSignedIn) {
+                // Only the icon: the name and the (hidden) ID are on the Unlock tab it opens.
+                Surface(
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(50)).clickable(onClick = onOpenUnlock),
+                    shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AccountCircle,
-                        contentDescription = null,
-                        tint = if (account.isSignedIn) StatusSuccess else MiOrange,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (account.isSignedIn) account.displayName.take(14) else "Sign In",
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.AccountCircle, contentDescription = "Your account", tint = StatusSuccess, modifier = Modifier.size(24.dp))
+                    }
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onOpenWebLogin),
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = MiOrange, modifier = Modifier.size(18.dp))
+                        Text("Sign In", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
             }

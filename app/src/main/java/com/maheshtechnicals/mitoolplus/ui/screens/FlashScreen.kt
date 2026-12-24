@@ -26,7 +26,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.maheshtechnicals.mitoolplus.core.FlashPreflight
 import com.maheshtechnicals.mitoolplus.core.FormatUtils
+import com.maheshtechnicals.mitoolplus.core.displayLabel
 import com.maheshtechnicals.mitoolplus.data.model.ConnectedDevice
 import com.maheshtechnicals.mitoolplus.data.model.ConnectionMode
 import com.maheshtechnicals.mitoolplus.data.model.FastbootAction
@@ -61,6 +63,9 @@ fun FlashScreen(
     var showActivityDetails by remember { mutableStateOf(false) }
     var showActionPreview by remember { mutableStateOf(false) }
     var showDestructiveConfirm by remember { mutableStateOf(false) }
+    var showAllSteps by remember { mutableStateOf(false) }
+    var showFullLog by remember { mutableStateOf(false) }
+    var cancelPressed by remember(state.isRunning) { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -103,7 +108,8 @@ fun FlashScreen(
         device.mode == ConnectionMode.FASTBOOT &&
         device.codename.isNotBlank() &&
         device.codename != "—" &&
-        !device.codename.equals(state.targetProductCodename, ignoreCase = true)
+        !FlashPreflight.codenameMatches(state.targetProductCodename, device.codename)
+    val warnings = state.plannedActions.filterIsInstance<FastbootAction.SkippedNotice>().map { it.reason }
 
     Column(
         modifier = Modifier
@@ -280,14 +286,19 @@ fun FlashScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(
-                        onClick = onOpenAssistantForRecoveryRom,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                    // Only a real OTA zip can be sideloaded, not a bare payload.bin.
+                    if (state.romType == RomPackageType.RECOVERY_OTA_ZIP ||
+                        (state.romType == RomPackageType.PAYLOAD_OTA && !state.selectedFileName.endsWith(".bin", ignoreCase = true))
                     ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Open in Mi Assistant (Sideload)")
+                        Button(
+                            onClick = onOpenAssistantForRecoveryRom,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MiOrange)
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open in Mi Assistant (Sideload)")
+                        }
                     }
                 }
             }
@@ -314,8 +325,8 @@ fun FlashScreen(
             }
         }
 
-        // Single Partition Image Target Selector
-        if (state.romType == RomPackageType.SINGLE_IMAGE && state.romValid) {
+        // Single Partition Image Target Selector (also while the name is empty or invalid, so it can be corrected)
+        if (state.romType == RomPackageType.SINGLE_IMAGE && !state.isInspecting) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -396,8 +407,8 @@ fun FlashScreen(
             }
         }
 
-        // Auto-Reboot & Planned Script Actions Preview
-        if (state.romValid) {
+        // Auto-Reboot & Planned Script Actions Preview (also for a refused plan, to show why)
+        if (state.romValid || state.plannedActions.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -426,6 +437,21 @@ fun FlashScreen(
                         )
                     }
 
+                    warnings.take(5).forEach { warning ->
+                        Text(
+                            text = "⚠ $warning",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusWarning
+                        )
+                    }
+                    if (warnings.size > 5) {
+                        Text(
+                            text = "... +${warnings.size - 5} more warnings (see all steps)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusWarning
+                        )
+                    }
+
                     if (state.plannedActions.isNotEmpty()) {
                         TextButton(
                             onClick = { showActionPreview = !showActionPreview },
@@ -439,18 +465,16 @@ fun FlashScreen(
                         if (showActionPreview) {
                             state.plannedActions.take(20).forEachIndexed { idx, act ->
                                 Text(
-                                    text = "${idx + 1}. ${act.summaryLabel()}",
+                                    text = "${idx + 1}. ${act.displayLabel()}",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             if (state.plannedActions.size > 20) {
-                                Text(
-                                    text = "... +${state.plannedActions.size - 20} more steps",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MiCyan
-                                )
+                                TextButton(onClick = { showAllSteps = true }, contentPadding = PaddingValues(0.dp)) {
+                                    Text("View all ${state.plannedActions.size} steps")
+                                }
                             }
                         }
                     }
@@ -494,6 +518,11 @@ fun FlashScreen(
                         Text(if (showActivityDetails) "Hide Flash Log" else "View Flash Log (${state.activityEvents.size})")
                     }
                     if (showActivityDetails) {
+                        if (state.activityEvents.size > 25) {
+                            TextButton(onClick = { showFullLog = true }, contentPadding = PaddingValues(0.dp)) {
+                                Text("View all ${state.activityEvents.size} lines")
+                            }
+                        }
                         state.activityEvents.takeLast(25).forEach { event ->
                             Text(
                                 text = "• $event",
@@ -509,11 +538,8 @@ fun FlashScreen(
 
         Button(
             onClick = {
-                val requiresWipeDialog = (isFullRomPackage && state.flashMode.isDestructive) ||
-                    state.romType == RomPackageType.SINGLE_IMAGE ||
-                    hasLockInPlan ||
-                    hasEraseOrWipeInPlan
-                if (requiresWipeDialog && state.romValid && device.mode == ConnectionMode.FASTBOOT) {
+                // Every write is confirmed with what it touches, keep-data flashes included.
+                if (state.romValid && device.mode == ConnectionMode.FASTBOOT) {
                     showDestructiveConfirm = true
                 } else {
                     onStartFlash()
@@ -531,7 +557,8 @@ fun FlashScreen(
             Text(
                 when {
                     state.isRunning -> "Flashing ${device.codename}..."
-                    state.romType == RomPackageType.SINGLE_IMAGE -> "Flash ${state.singlePartitionName} Partition"
+                    state.romType == RomPackageType.SINGLE_IMAGE ->
+                        if (state.singlePartitionName.isBlank()) "Choose a Partition" else "Flash ${state.singlePartitionName} Partition"
                     else -> "Start Flashing ROM"
                 }
             )
@@ -544,20 +571,42 @@ fun FlashScreen(
             ) {
                 OutlinedButton(
                     onClick = { if (state.isPaused) onResumeFlash() else onPauseFlash() },
+                    enabled = !cancelPressed,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(if (state.isPaused) "Resume" else "Pause")
                 }
                 OutlinedButton(
-                    onClick = onCancelFlash,
+                    onClick = {
+                        cancelPressed = true
+                        onCancelFlash()
+                    },
+                    enabled = !cancelPressed,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Cancel")
+                    Text(if (cancelPressed) "Cancelling…" else "Cancel")
                 }
             }
         }
+    }
+
+    if (showAllSteps) {
+        TextListDialog(
+            title = "Script Sequence (${state.plannedActions.size} steps)",
+            lines = warnings.map { "⚠ $it" } +
+                state.plannedActions.mapIndexed { idx, act -> "${idx + 1}. ${act.displayLabel()}" },
+            onDismiss = { showAllSteps = false }
+        )
+    }
+
+    if (showFullLog) {
+        TextListDialog(
+            title = "Flash Log",
+            lines = state.activityEvents,
+            onDismiss = { showFullLog = false }
+        )
     }
 
     if (showDestructiveConfirm) {
@@ -568,25 +617,36 @@ fun FlashScreen(
             title = {
                 Text(
                     when {
-                        hasLockInPlan -> "Confirm Flash & Bootloader Lock"
                         state.romType == RomPackageType.SINGLE_IMAGE -> "Flash '${state.singlePartitionName}'?"
+                        hasLockInPlan -> "Confirm Flash & Bootloader Lock"
                         else -> "Confirm ${state.flashMode.title}"
                     }
                 )
             },
             text = {
-                Text(
-                    when {
-                        hasLockInPlan ->
-                            "WARNING: This script runs `oem lock` / `flashing lock` and will re-lock the bootloader on ${device.codename}. Only proceed if the ROM region matches your device."
-                        state.romType == RomPackageType.SINGLE_IMAGE ->
-                            "This will write ${state.selectedFileName} directly to partition '${state.singlePartitionName}' on ${device.codename}."
-                        hasEraseOrWipeInPlan ->
-                            "This operation erases userdata or wipes super partitions. Proceed flashing ${state.selectedFileName}?"
-                        else ->
-                            "${state.flashMode.subtitle}. Proceed flashing ${state.selectedFileName}?"
+                val written = state.plannedActions.filterIsInstance<FastbootAction.Flash>()
+                val erased = state.plannedActions.filterIsInstance<FastbootAction.Erase>().map { it.partition }.distinct()
+                val unverified = written.filter { it.disableVerity || it.disableVerification }.map { it.partition }.distinct()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        when {
+                            state.romType == RomPackageType.SINGLE_IMAGE ->
+                                "This will write ${state.selectedFileName} directly to partition '${state.singlePartitionName}' on ${device.codename}."
+                            hasLockInPlan ->
+                                "WARNING: This script runs `oem lock` / `flashing lock` and will re-lock the bootloader on ${device.codename}. Only proceed if the ROM region matches your device."
+                            hasEraseOrWipeInPlan ->
+                                "This operation erases userdata or wipes super partitions. Proceed flashing ${state.selectedFileName}?"
+                            else ->
+                                "${state.flashMode.subtitle}. Proceed flashing ${state.selectedFileName}?"
+                        }
+                    )
+                    Text("Writes: ${written.map { it.partition }.distinct().joinToString(", ")}")
+                    if (erased.isNotEmpty()) Text("Erases: ${erased.joinToString(", ")}")
+                    if (unverified.isNotEmpty()) {
+                        Text("Verified boot is disabled for: ${unverified.joinToString(", ")}", color = StatusWarning)
                     }
-                )
+                    warnings.forEach { Text("⚠ $it", color = StatusWarning) }
+                }
             },
             confirmButton = {
                 Button(
@@ -606,6 +666,23 @@ fun FlashScreen(
             }
         )
     }
+}
+
+/** The complete step list or log; the dialog itself scrolls. */
+@Composable
+private fun TextListDialog(title: String, lines: List<String>, onDismiss: () -> Unit) {
+    MiAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                lines.forEach {
+                    Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
 }
 
 @Composable

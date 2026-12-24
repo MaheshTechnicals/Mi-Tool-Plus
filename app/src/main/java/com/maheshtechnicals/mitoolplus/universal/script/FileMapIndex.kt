@@ -49,3 +49,41 @@ class FileMapIndex<T> {
         return out
     }
 }
+
+internal data class ScannedRomFile<T>(val path: String, val name: String, val size: Long, val source: T)
+
+/**
+ * The first two files that share a name but not their content. Whichever won would be flashed without the user knowing
+ * which one it was (G-12), so a folder load is refused and names both.
+ */
+internal fun <T> findConflictingFiles(
+    files: List<ScannedRomFile<T>>,
+    isRelevant: (String) -> Boolean,
+    sameContent: (T, T) -> Boolean
+): Pair<ScannedRomFile<T>, ScannedRomFile<T>>? =
+    files.filter { isRelevant(it.name) }.groupBy { it.name.lowercase() }.values.firstNotNullOfOrNull { group ->
+        val first = group.first()
+        group.drop(1).firstOrNull { it.size != first.size || !sameContent(first.source, it.source) }?.let { first to it }
+    }
+
+/** Byte-by-byte comparison of two streams; [checkActive] throws when the load was cancelled. */
+internal fun sameStreamContent(first: java.io.InputStream, second: java.io.InputStream, checkActive: () -> Unit): Boolean {
+    val left = ByteArray(64 * 1024)
+    val right = ByteArray(left.size)
+    fun fill(stream: java.io.InputStream, buffer: ByteArray): Int {
+        var offset = 0
+        while (offset < buffer.size) {
+            val count = stream.read(buffer, offset, buffer.size - offset)
+            if (count < 0) break
+            offset += count
+        }
+        return offset
+    }
+    while (true) {
+        checkActive()
+        val count = fill(first, left)
+        if (fill(second, right) != count) return false
+        if (count == 0) return true
+        for (i in 0 until count) if (left[i] != right[i]) return false
+    }
+}

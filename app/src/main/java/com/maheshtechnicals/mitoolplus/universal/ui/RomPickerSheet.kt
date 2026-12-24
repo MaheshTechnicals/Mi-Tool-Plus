@@ -28,7 +28,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +66,8 @@ import java.util.Locale
 enum class UniversalPickerFilter {
     ROM_OR_FOLDER,
     ZIP_ARCHIVE,
+    /** A ROM ZIP or a bare payload.bin, for the partition extractor (G-30). */
+    ZIP_OR_PAYLOAD,
     IMAGE_OR_FILE
 }
 
@@ -186,6 +187,7 @@ fun UniversalFilePickerDialog(
                 val visible = when (filter) {
                     UniversalPickerFilter.ROM_OR_FOLDER -> isDir || isArchive || isImg || isScript
                     UniversalPickerFilter.ZIP_ARCHIVE -> isDir || lower.endsWith(".zip")
+                    UniversalPickerFilter.ZIP_OR_PAYLOAD -> isDir || lower.endsWith(".zip") || lower == "payload.bin"
                     UniversalPickerFilter.IMAGE_OR_FILE -> true
                 }
                 if (!visible) return@mapNotNull null
@@ -532,20 +534,66 @@ fun UniversalFilePickerDialog(
     }
 }
 
-private data class PopularTarget(val name: String, val caption: String, val icon: ImageVector)
+private data class TargetInfo(val name: String, val caption: String, val icon: ImageVector)
 
 /** The partitions flashed most often, in the order people reach for them. Shown first, as large tiles. */
 private val popularTargets = listOf(
-    PopularTarget("boot", "Kernel & root", Icons.Rounded.Memory),
-    PopularTarget("init_boot", "GKI ramdisk", Icons.Rounded.Layers),
-    PopularTarget("vendor_boot", "Vendor ramdisk", Icons.Rounded.DeveloperBoard),
-    PopularTarget("recovery", "Recovery", Icons.Rounded.SettingsBackupRestore),
-    PopularTarget("vbmeta", "Verified boot", Icons.Rounded.VerifiedUser),
-    PopularTarget("dtbo", "Device tree", Icons.Rounded.AccountTree),
-    PopularTarget("super", "System, vendor…", Icons.Rounded.Storage),
-    PopularTarget("vbmeta_system", "VBMeta system", Icons.Rounded.Shield),
-    PopularTarget("modem", "Radio / baseband", Icons.Rounded.CellTower)
+    TargetInfo("boot", "Kernel & root", Icons.Rounded.Memory),
+    TargetInfo("init_boot", "GKI ramdisk", Icons.Rounded.Layers),
+    TargetInfo("vendor_boot", "Vendor ramdisk", Icons.Rounded.DeveloperBoard),
+    TargetInfo("recovery", "Recovery", Icons.Rounded.SettingsBackupRestore),
+    TargetInfo("vbmeta", "Verified boot", Icons.Rounded.VerifiedUser),
+    TargetInfo("dtbo", "Device tree", Icons.Rounded.AccountTree),
+    TargetInfo("super", "System, vendor…", Icons.Rounded.Storage),
+    TargetInfo("vbmeta_system", "VBMeta system", Icons.Rounded.Shield),
+    TargetInfo("modem", "Radio / baseband", Icons.Rounded.CellTower)
 )
+
+/** Icon and short description of any partition, so every entry of the picker reads like the popular ones. */
+private fun partitionTile(name: String): TargetInfo {
+    val (caption, icon) = when (val key = name.lowercase(Locale.US)) {
+        "system" -> "Android system" to Icons.Rounded.Android
+        "system_ext" -> "System extras" to Icons.Rounded.Extension
+        "product" -> "Product apps" to Icons.Rounded.Apps
+        "vendor" -> "Vendor files" to Icons.Rounded.Business
+        "odm" -> "ODM files" to Icons.Rounded.Factory
+        "super_empty" -> "Super layout" to Icons.Rounded.Storage
+        "userdata" -> "Erases your data" to Icons.Rounded.DeleteForever
+        "metadata" -> "Encryption data" to Icons.Rounded.Key
+        "cache" -> "Cache" to Icons.Rounded.Cached
+        "persist" -> "Calibration" to Icons.Rounded.Save
+        "cust" -> "Region extras" to Icons.Rounded.Tune
+        "logo", "splash" -> "Boot logo" to Icons.Rounded.Image
+        "preloader" -> "First boot stage" to Icons.Rounded.PowerSettingsNew
+        "lk", "xbl", "xbl_config", "abl", "aboot", "sbl1", "uefi", "bootloader" -> "Bootloader" to Icons.Rounded.RocketLaunch
+        "tee", "tz" -> "Trusted OS" to Icons.Rounded.Security
+        "keymaster", "km4" -> "Keystore" to Icons.Rounded.Key
+        "gz", "hyp" -> "Hypervisor" to Icons.Rounded.ViewInAr
+        "scp" -> "Sensor chip" to Icons.Rounded.Sensors
+        "sspm" -> "Power control" to Icons.Rounded.BatteryChargingFull
+        "spmfw" -> "Sleep control" to Icons.Rounded.Bedtime
+        "mcupm" -> "CPU power" to Icons.Rounded.Bolt
+        "dpm" -> "RAM power" to Icons.Rounded.Memory
+        "mcf_ota" -> "Modem config" to Icons.Rounded.Tune
+        "apusys" -> "AI processor" to Icons.Rounded.Psychology
+        "ccu" -> "Camera control" to Icons.Rounded.PhotoCamera
+        "gpueb" -> "GPU control" to Icons.Rounded.VideogameAsset
+        "vcp" -> "Video chip" to Icons.Rounded.Movie
+        "pi_img" -> "Platform init" to Icons.Rounded.Build
+        "dsp", "audio_dsp" -> "Audio DSP" to Icons.Rounded.GraphicEq
+        "connsys_bt", "bluetooth" -> "Bluetooth" to Icons.Rounded.Bluetooth
+        "connsys_wifi" -> "Wi-Fi" to Icons.Rounded.Wifi
+        "connsys_gnss" -> "GPS" to Icons.Rounded.GpsFixed
+        "devcfg" -> "Device config" to Icons.Rounded.SettingsInputComponent
+        else -> when {
+            key.endsWith("_dlkm") -> "Kernel modules" to Icons.Rounded.SettingsInputComponent
+            key.startsWith("vbmeta") -> "Verified boot" to Icons.Rounded.Shield
+            key.startsWith("modem") || key.startsWith("fsg") -> "Radio data" to Icons.Rounded.CellTower
+            else -> "Firmware" to Icons.Rounded.SdCard
+        }
+    }
+    return TargetInfo(name, caption, icon)
+}
 
 @Composable
 private fun PickerSectionHeader(text: String, icon: ImageVector, tint: Color) {
@@ -566,7 +614,7 @@ private fun PickerSectionHeader(text: String, icon: ImageVector, tint: Color) {
 }
 
 @Composable
-private fun PopularTargetTile(item: PopularTarget, selected: Boolean, onClick: () -> Unit) {
+private fun TargetTile(item: TargetInfo, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = Modifier.fillMaxWidth().clip(shape).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
@@ -610,28 +658,6 @@ private fun PopularTargetTile(item: PopularTarget, selected: Boolean, onClick: (
                 overflow = TextOverflow.Ellipsis
             )
         }
-    }
-}
-
-@Composable
-private fun TargetChip(name: String, selected: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
-    Surface(
-        modifier = Modifier.fillMaxWidth().clip(shape).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
-        shape = shape,
-        color = if (selected) MiCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, if (selected) MiCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-    ) {
-        Text(
-            text = name,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            color = if (selected) MiCyan else MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 9.dp)
-        )
     }
 }
 
@@ -700,14 +726,14 @@ fun PartitionTargetPickerDialog(
                             PickerSectionHeader("Popular", Icons.Rounded.Star, MiOrange)
                         }
                         gridItems(popularTargets) { tile ->
-                            PopularTargetTile(tile, tile.name.equals(currentTarget, ignoreCase = true)) { pick(tile.name) }
+                            TargetTile(tile, tile.name.equals(currentTarget, ignoreCase = true)) { pick(tile.name) }
                         }
                         if (others.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 PickerSectionHeader("All partitions", Icons.Rounded.GridView, MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             gridItems(others) { name ->
-                                TargetChip(name, name.equals(currentTarget, ignoreCase = true)) { pick(name) }
+                                TargetTile(partitionTile(name), name.equals(currentTarget, ignoreCase = true)) { pick(name) }
                             }
                         }
                     } else {
@@ -715,7 +741,8 @@ fun PartitionTargetPickerDialog(
                             PickerSectionHeader("${searchResults.size} match${if (searchResults.size == 1) "" else "es"}", Icons.Rounded.Search, MiCyan)
                         }
                         gridItems(searchResults) { name ->
-                            TargetChip(name, name.equals(currentTarget, ignoreCase = true)) { pick(name) }
+                            val tile = popularTargets.firstOrNull { it.name == name } ?: partitionTile(name)
+                            TargetTile(tile, name.equals(currentTarget, ignoreCase = true)) { pick(name) }
                         }
                         if (searchResults.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {

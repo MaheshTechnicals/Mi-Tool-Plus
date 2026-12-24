@@ -41,6 +41,9 @@ import com.maheshtechnicals.mitoolplus.universal.script.TaskType
 import com.maheshtechnicals.mitoolplus.universal.script.ZipExtractionProgress
 import com.maheshtechnicals.mitoolplus.universal.script.ZipPartitionEntry
 import com.maheshtechnicals.mitoolplus.universal.script.buildPostFlashRebootTask
+import com.maheshtechnicals.mitoolplus.universal.script.ScannedRomFile
+import com.maheshtechnicals.mitoolplus.universal.script.findConflictingFiles
+import com.maheshtechnicals.mitoolplus.universal.script.sameStreamContent
 import com.maheshtechnicals.mitoolplus.universal.script.confirmationKey
 import com.maheshtechnicals.mitoolplus.universal.script.partitionSlot
 import com.maheshtechnicals.mitoolplus.universal.script.reviewedImageResize
@@ -52,14 +55,19 @@ import com.maheshtechnicals.mitoolplus.usb.UsbHub
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.ensureActive
@@ -97,8 +105,25 @@ data class PartitionFileOverride(
     val fileName: String,
     val fileSize: Long,
     val cachedFile: File,
-    val uri: Uri
-)
+    val uri: Uri,
+    /** "a" or "b" when the file replaces only that slot's image. */
+    val slot: String? = null
+) {
+    val targetLabel: String get() = if (slot == null) targetStem else "${targetStem}_$slot"
+}
+
+/** One line of the notification that keeps a running operation alive. */
+private data class ServiceNotice(val title: String, val detail: String, val percent: Int)
+
+private const val SERVICE_OWNER = "universal"
+private val IMAGE_EXTENSIONS = setOf("img", "bin", "raw", "elf", "mbn", "melf")
+
+private fun extensionOf(name: String) = name.substringAfterLast('.', "").lowercase()
+private fun isImageName(name: String) = extensionOf(name) in IMAGE_EXTENSIONS
+private fun isScriptName(name: String) = extensionOf(name).let { it == "bat" || it == "sh" }
+/** A file that belongs to an unpacked ROM, as opposed to an archive that holds one. */
+private fun isLooseRomFile(name: String) =
+    !name.equals("payload.bin", true) && (isImageName(name) || isScriptName(name) || name.endsWith("crclist.txt", true))
 
 enum class CommandRunStatus { IDLE, RUNNING, SUCCESS, FAILED }
 
@@ -179,6 +204,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         if (isFlashingActive.value || _useProvidedScript.value == useScript) return
         _useProvidedScript.value = useScript
         _romWizardStep.value = if (useScript) RomWizardStep.SUMMARY else RomWizardStep.BOOT_SELECTION
+        slotChosenByUser = false   // each method has its own default slot
+        applyDefaultSlot()
         rebuildActiveTasks()
     }
 
@@ -223,7 +250,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun needsPartitionSkipWarning(stem: String): Boolean =
         stem.startsWith("vbmeta") || stem in setOf("boot", "init_boot", "vendor_boot", "dtbo", "recovery") ||
-            stem in CommandPolicy.CRITICAL_PARTITIONS
+            stem in CommandPolicy.CRITICAL_PARTITIONS || FlashExecutor.isLogicalPartitionTarget(stem)
 
     fun togglePartitionExclusion(stem: String, warningAccepted: Boolean = false) {
         if (isFlashingActive.value || UsbHub.isBusy.value || stem == "super_empty") return
@@ -352,6 +379,32 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     private var romLoadJob: Job? = null
     private var singleFlashJob: Job? = null
     private var cleanupJob: Job? = null
+    private var rebootJob: Job? = null
+    private var serviceOwned = false
+
+    /** Counts ROM loads and unloads, so work that finishes late cannot write into another ROM. Main thread. */
+    private var romGeneration = 0
+    private val _isLoadingRom = MutableStateFlow(false)
+    val isLoadingRom: StateFlow<Boolean> = _isLoadingRom.asStateFlow()
+
+    /** True once the user tapped the slot toggle; until then the slot follows the script or the phone (G-04/G-05). */
+    private var slotChosenByUser = false
+    private val _slotOptions = MutableStateFlow(listOf("a", "b", "both"))
+    val slotOptions: StateFlow<List<String>> = _slotOptions.asStateFlow()
+
+    /** True when a flash script came with the loaded ROM, so the two flash methods can be offered. */
+    private val _hasProvidedScript = MutableStateFlow(false)
+    val hasProvidedScript: StateFlow<Boolean> = _hasProvidedScript.asStateFlow()
+
+    /** What the plan deliberately leaves out or leaves empty (G-06/G-26). */
+    private val _planNotes = MutableStateFlow<List<String>>(emptyList())
+    val planNotes: StateFlow<List<String>> = _planNotes.asStateFlow()
+
+    /** The mode being waited for after a reboot; null when nothing is waited for (G-34). */
+    private val _rebootWaitLabel = MutableStateFlow<String?>(null)
+    val rebootWaitLabel: StateFlow<String?> = _rebootWaitLabel.asStateFlow()
+
+    private var targetChosenByUser = false
 
     /** A ROM may only be swapped while nothing reads from the current one (audit D7). */
     private fun canStartRomLoad(): Boolean {
@@ -393,16 +446,6 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     private val _scriptCapabilities = MutableStateFlow(FlashScriptParser.ScriptCapabilities())
     val scriptCapabilities = _scriptCapabilities.asStateFlow()
 
-    private fun parseRomScript(stream: InputStream): List<FlashTask> {
-        val script = stream.bufferedReader().readText()
-        rawRomScript = script
-        val detailed = FlashScriptParser.parseScriptDetailed(script)
-        scriptBlockingIssues = detailed.blockingIssues
-        scriptExpectedProduct = detailed.expectedProduct
-        return detailed.tasks
-    }
-
-
     /**
      * Last line of defence for every background task: an exception from the device layer, a ContentResolver or a parser
      * becomes a log line and a banner instead of killing the app in the middle of an operation (audit D9).
@@ -416,8 +459,37 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         UsbHub.start(context)
         flashExecutor.addLog("Universal Flasher ready")
-        // Size-probe copies left by a killed run (audit B17).
-        viewModelScope.launch(Dispatchers.IO) { if (!UsbHub.isBusy.value) flashExecutor.clearStagedResizeFiles() }
+        // Size-probe copies (audit B17) and replacement images left by a killed run; no plan can refer to them (G-01).
+        viewModelScope.launch(Dispatchers.IO) {
+            if (UsbHub.isBusy.value) return@launch
+            flashExecutor.clearStagedResizeFiles()
+            File(context.cacheDir, "custom_overrides").deleteRecursively()
+            File(context.cacheDir, "custom_overrides_backup").deleteRecursively()
+        }
+        // Driven from here, not from the screen: switching tabs must not strand the notification or the wake lock (G-15).
+        viewModelScope.launch {
+            merge(
+                flashExecutor.progressFlow, _isSinglePartitionFlashing, _singlePartitionProgressPercent, _sideloadProgress,
+                _isGrabbingLogs, _grabLogsProgressPercent, _grabLogsStatusText, _zipProgress, _selectiveExtractProgress,
+                _isFormattingData, _commandRunnerState, UsbHub.busyReason
+            ).map { serviceNotice() }.distinctUntilChanged().collect(::syncForegroundService)
+        }
+        viewModelScope.launch {
+            FlashForegroundService.serviceFailures.collect { showWorkspaceBanner(false, it) }
+        }
+        viewModelScope.launch {
+            // Not while something runs: "interrupted" next to a live flash invites pulling the cable.
+            UsbHub.isBusy.first { !it }
+            FlashForegroundService.takeInterruptedLabel(context)?.let {
+                showWorkspaceBanner(false, "Previous operation '$it' was interrupted before completion. Check slot/partition health before rebooting.")
+            }
+        }
+        viewModelScope.launch {
+            usbManager.deviceInfoFlow.filterNotNull()
+                .map { it.currentSlot.lowercase() to it.productName }
+                .distinctUntilChanged()
+                .collect { onDeviceIdentityChanged() }
+        }
         viewModelScope.launch {
             FlashForegroundService.timeoutRequests.collect {
                 handleForegroundServiceTermination(isTimeout = true)
@@ -430,11 +502,70 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun serviceNotice(): ServiceNotice? {
+        val run = flashExecutor.progressFlow.value
+        val flashing = run.state == FlashExecutionState.RUNNING || run.state == FlashExecutionState.PAUSED ||
+            run.state == FlashExecutionState.WAITING_FOR_RECONNECT
+        val single = _isSinglePartitionFlashing.value
+        val sideload = _sideloadProgress.value
+        val sideloading = sideload.state == AdbSideloadState.SENDING || sideload.state == AdbSideloadState.INSTALLING_ON_DEVICE
+        val grabbing = _isGrabbingLogs.value
+        val unpacking = _zipProgress.value.isExtracting
+        val extracting = _selectiveExtractProgress.value.isExtracting
+        val formatting = _isFormattingData.value
+        val terminal = _commandRunnerState.value.status == CommandRunStatus.RUNNING
+        if (!(flashing || single || sideloading || grabbing || unpacking || extracting || formatting || terminal)) return null
+        val percent = when {
+            flashing -> run.overallPercent
+            single -> _singlePartitionProgressPercent.value
+            sideloading -> if (sideload.state == AdbSideloadState.INSTALLING_ON_DEVICE) -1 else sideload.percent
+            grabbing -> _grabLogsProgressPercent.value
+            unpacking -> _zipProgress.value.percent
+            extracting -> _selectiveExtractProgress.value.percent
+            else -> -1
+        }
+        val title = when {
+            unpacking -> "Unpacking ROM"
+            extracting -> "Extracting images"
+            else -> UsbHub.busyReason.value ?: if (formatting) "Formatting data" else "USB Operation Running"
+        }
+        val detail = when {
+            flashing -> run.currentTaskName.ifBlank { "Step ${run.currentStep}/${run.totalSteps}" }
+            sideloading -> sideload.statusMessage
+            grabbing -> _grabLogsStatusText.value.ifBlank { "Collecting diagnostic logs..." }
+            unpacking || extracting -> "Do not close the app"
+            else -> "Do not unplug the USB cable"
+        }
+        return ServiceNotice(title, detail, percent)
+    }
+
+    private fun syncForegroundService(notice: ServiceNotice?) {
+        if (notice == null) {
+            if (serviceOwned) FlashForegroundService.stop(context, SERVICE_OWNER)
+            serviceOwned = false
+        } else if (serviceOwned) {
+            FlashForegroundService.update(context, notice.title, notice.detail, notice.percent, SERVICE_OWNER)
+        } else {
+            serviceOwned = true
+            FlashForegroundService.start(context, notice.title, notice.detail, notice.percent, SERVICE_OWNER)
+        }
+    }
+
+    override fun onCleared() {
+        // Leaving for good cancels whatever still runs, so keep the "interrupted" marker for the next start in that case.
+        if (serviceOwned) FlashForegroundService.stop(context, SERVICE_OWNER, keepMarker = serviceNotice() != null)
+        serviceOwned = false
+        super.onCleared()
+    }
+
     internal fun handleForegroundServiceTermination(isTimeout: Boolean) {
         if (_isFormattingData.value) {
             // An erase cannot be interrupted over fastboot: keep the protection on and say so (audit D3).
             if (!isTimeout) {
-                FlashForegroundService.start(context, "Formatting data", "Cannot be cancelled. Keep the cable attached.", -1)
+                serviceOwned = true
+                FlashForegroundService.start(
+                    context, "Formatting data", "Cannot be cancelled. Keep the cable attached.", -1, SERVICE_OWNER
+                )
                 showWorkspaceBanner(false, "Formatting cannot be cancelled. Keep the cable attached until it finishes.")
             }
             return
@@ -464,7 +595,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     /** Cancel for a single-partition flash (the Partition tab asks for confirmation first). */
     fun cancelSingleFlash() {
         if (!_isSinglePartitionFlashing.value) return
-        singleFlashJob?.cancel()
+        // Resize & Flash runs in the executor's own job; cancelling an outer job would not stop it (G-13).
+        if (flashExecutor.isExecuting) flashExecutor.cancel() else singleFlashJob?.cancel()
         _singlePartitionStatusText.value = "Cancelling..."
         flashExecutor.addLog("Cancelling the partition flash...")
     }
@@ -513,6 +645,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     fun resetFlashStateToWizard() {
         flashExecutor.resetProgress()
         _romWizardStep.value = RomWizardStep.SUMMARY
+        onDeviceIdentityChanged()   // a change seen while the result was on screen is applied now
     }
 
     private fun resetWizardForNewRom() {
@@ -521,7 +654,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         unknownPartitionImages.value = emptyList()
         _useProvidedScript.value = true
         _romWizardStep.value = RomWizardStep.BOOT_SELECTION
-        _selectedRomSlot.value = "a"
+        slotChosenByUser = false
+        _selectedRomSlot.value = deviceSlot() ?: "a"
         _rebootAfterFlash.value = true
         _postFlashRebootTarget.value = "system"
         _wipeDataEnabled.value = false
@@ -537,7 +671,32 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         if (basePartitionImages.isNotEmpty() || baseScriptTasks != null) rebuildActiveTasks()
     }
 
+    private fun deviceSlot(): String? = deviceInfo.value?.currentSlot?.trim()?.lowercase()?.removePrefix("_")
+        ?.takeIf { it == "a" || it == "b" }
+
+    private fun scriptSlot(): String? = baseScriptTasks?.takeIf { _useProvidedScript.value }
+        ?.lastOrNull { it.type == TaskType.SET_ACTIVE }?.slot?.takeIf { it == "a" || it == "b" }
+
+    /** Until the user picks one, the slot is the script's own, or else the phone's current slot (G-04/G-05). */
+    private fun applyDefaultSlot() {
+        if (!slotChosenByUser) _selectedRomSlot.value = scriptSlot() ?: deviceSlot() ?: "a"
+    }
+
+    /** A connected or swapped phone changes the default slot and the product check. Never under a running operation. */
+    private fun onDeviceIdentityChanged() {
+        if (UsbHub.isBusy.value || _isLoadingRom.value || flashExecutor.progressFlow.value.state != FlashExecutionState.IDLE) return
+        applyDefaultSlot()
+        if (basePartitionImages.isNotEmpty() || baseScriptTasks != null) rebuildActiveTasks()
+    }
+
+    /** The slot the plan would activate when that is not the slot the phone runs from now; needs a confirmation. */
+    fun slotSwitchTarget(tasks: List<FlashTask>): String? {
+        val current = deviceSlot() ?: return null
+        return tasks.lastOrNull { it.type == TaskType.SET_ACTIVE }?.slot?.lowercase()?.takeIf { it != current }
+    }
+
     fun setSelectedRomSlot(slot: String) {
+        slotChosenByUser = true
         _selectedRomSlot.value = slot
         if (basePartitionImages.isNotEmpty() || baseScriptTasks != null) rebuildActiveTasks()
     }
@@ -561,7 +720,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         for (task in _parsedTasks.value) {
             if (task.type == TaskType.FLASH && !FlashScriptParser.isWipeSuperTask(task)) {
                 val stem = FlashScriptParser.normalizePartitionStem(task.partition)
-                if (stem.isNotBlank()) loadedStems.add(stem)
+                if (stem.isNotBlank() && ':' !in stem) loadedStems.add(stem)
             }
         }
         return (loadedStems + defaults).distinct()
@@ -570,7 +729,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     // ---- ROM Overrides & Task Builder ----
 
     fun addOrReplacePartitionFiles(uris: List<Uri>) {
-        if (uris.isEmpty() || isFlashingActive.value || UsbHub.isBusy.value) return
+        if (uris.isEmpty() || !overridesMayChange()) return
+        val generation = romGeneration
         viewModelScope.launch(Dispatchers.IO + vmHandler) {
             overrideMutex.withLock {
                 val selected = uris.map { uri ->
@@ -578,24 +738,36 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     val safeName = name.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "unknown.img"
                     PendingPartitionImage(uri, safeName, FlashScriptParser.normalizePartitionStem(safeName))
                 }
-                val (known, unknown) = selected.partition { candidate ->
-                    !candidate.fileName.endsWith(".img", true) || isKnownPartitionStem(candidate.suggestedStem)
+                val (images, others) = selected.partition { isImageName(it.fileName) }
+                if (others.isNotEmpty()) {
+                    showWorkspaceBanner(false, "Not an image file, not added: ${others.joinToString { it.fileName }}")
                 }
-                installOverrides(known.map { it to it.suggestedStem })
-                unknownPartitionImages.update { it + unknown }
+                val (known, unknown) = images.partition { isKnownPartitionStem(it.suggestedStem) }
+                installOverrides(known.map { Triple(it, it.suggestedStem, partitionSlot(it.fileName.substringBeforeLast('.'))) }, generation)
+                withContext(Dispatchers.Main) {
+                    if (generation == romGeneration) unknownPartitionImages.update { it + unknown }
+                }
             }
         }
     }
+
+    /** "boot_b" replaces slot B's image only; "xbl_ab" means both slots, like no suffix. */
+    private fun targetOf(chosen: String): Pair<String, String?> =
+        FlashScriptParser.normalizePartitionStem(chosen) to partitionSlot(chosen.trim())
 
     fun finishUnknownPartitionOverride(candidate: PendingPartitionImage, newTarget: String?) {
         if (isFlashingActive.value || UsbHub.isBusy.value) return
         val chosen = newTarget?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9_]+")) }?.lowercase()
         if (newTarget != null && chosen == null) return
+        val generation = romGeneration
         viewModelScope.launch(Dispatchers.IO + vmHandler) {
             overrideMutex.withLock {
                 if (unknownPartitionImages.value.firstOrNull() != candidate) return@withLock
                 unknownPartitionImages.update { it.drop(1) }
-                if (chosen != null) installOverrides(listOf(candidate to chosen))
+                if (chosen != null) {
+                    val (stem, slot) = targetOf(chosen)
+                    installOverrides(listOf(Triple(candidate, stem, slot)), generation)
+                }
             }
         }
     }
@@ -607,12 +779,12 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 "multiimgoem", "spunvm", "storsec", "cpucp", "audio_dsp", "md1img", "shrm",
                 "imagefv", "featenabler", "uefisecapp", "qupfw", "hyp", "tz", "devcfg")
 
-    private fun installOverrides(selected: List<Pair<PendingPartitionImage, String>>) {
+    /** Copies the chosen files on the calling IO thread, then publishes them on Main if the ROM is still the same. */
+    private suspend fun installOverrides(selected: List<Triple<PendingPartitionImage, String, String?>>, generation: Int) {
         if (selected.isEmpty()) return
         val overrideDir = File(context.cacheDir, "custom_overrides").apply { mkdirs() }
-        val current = _partitionOverrides.value.toMutableList()
-        var changed = false
-        for ((candidate, targetStem) in selected) {
+        val copied = mutableListOf<PartitionFileOverride>()
+        for ((candidate, targetStem, slot) in selected) {
             if (!targetStem.matches(Regex("[A-Za-z0-9_]+"))) continue
             val id = UUID.randomUUID().toString()
             val destination = File(overrideDir, "${id.take(8)}_${candidate.fileName}")
@@ -621,26 +793,38 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     destination.outputStream().use { output -> input.copyTo(output, 256 * 1024) }
                 }
                 require(destination.length() > 0L) { "Cannot read ${candidate.fileName}" }
-                current.filter { it.targetStem == targetStem }.forEach { it.cachedFile.delete() }
-                current.removeAll { it.targetStem == targetStem }
-                current.add(PartitionFileOverride(id, targetStem, candidate.fileName,
-                    destination.length(), destination, Uri.fromFile(destination)))
-                changed = true
+                copied.add(PartitionFileOverride(id, targetStem, candidate.fileName,
+                    destination.length(), destination, Uri.fromFile(destination), slot))
             } catch (e: Exception) {
                 destination.delete()
                 flashExecutor.addLog("✗ File override error: ${e.message}")
             }
         }
-        if (changed) {
+        if (copied.isEmpty()) return
+        withContext(Dispatchers.Main) {
+            if (generation != romGeneration) {
+                copied.forEach { it.cachedFile.delete() }   // the ROM these were picked for is gone (G-01)
+                return@withContext
+            }
+            val current = _partitionOverrides.value.toMutableList()
+            for (item in copied) {
+                // A new file for a partition replaces the old one; one slot's file leaves the other slot's alone.
+                val replaced = current.filter { it.targetStem == item.targetStem && (item.slot == null || it.slot == item.slot) }
+                replaced.forEach { it.cachedFile.delete() }
+                current.removeAll(replaced.toSet())
+                current.add(item)
+            }
             _partitionOverrides.value = current
-            syncOverridesToWorkspaceAndMap()
+            syncOverridesToMap()
             rebuildActiveTasks()
         }
     }
 
-    /** Replacement files may only change while nothing reads them: a flash resolves its images from these folders (audit B12/D27). */
+    /** Replacement files may only change while nothing reads them: a flash resolves its images from these (audit B12/D27). */
     private fun overridesMayChange(): Boolean {
-        if (isFlashingActive.value || UsbHub.isBusy.value || _isSinglePartitionFlashing.value || _zipProgress.value.isExtracting) {
+        if (isFlashingActive.value || UsbHub.isBusy.value || _isSinglePartitionFlashing.value ||
+            _zipProgress.value.isExtracting || _isLoadingRom.value
+        ) {
             showWorkspaceBanner(false, "Wait for the running operation to finish before changing replacement files.")
             return false
         }
@@ -648,111 +832,57 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun remapPartitionOverride(overrideId: String, newTargetStem: String) {
-        val cleanStem = FlashScriptParser.normalizePartitionStem(newTargetStem)
+        val (cleanStem, slot) = targetOf(newTargetStem)
         if (cleanStem.isBlank() || !overridesMayChange()) return
-        viewModelScope.launch(Dispatchers.IO + vmHandler) {
-            overrideMutex.withLock {
-                val current = _partitionOverrides.value.toMutableList()
-                val targetIdx = current.indexOfFirst { it.id == overrideId }
-                if (targetIdx < 0) return@withLock
-
-                val targetItem = current[targetIdx].copy(targetStem = cleanStem)
-                current.forEachIndexed { idx, item ->
-                    if (idx != targetIdx && item.targetStem == cleanStem) runCatching { item.cachedFile.delete() }
-                }
-                current.removeAll { it.id != overrideId && it.targetStem == cleanStem }
-                val updatedIdx = current.indexOfFirst { it.id == overrideId }
-                if (updatedIdx >= 0) current[updatedIdx] = targetItem
-
-                _partitionOverrides.value = current
-                syncOverridesToWorkspaceAndMap()
-                rebuildActiveTasks()
-            }
-        }
+        val current = _partitionOverrides.value.toMutableList()
+        val target = current.firstOrNull { it.id == overrideId } ?: return
+        val replaced = current.filter { it.id != overrideId && it.targetStem == cleanStem && (slot == null || it.slot == slot) }
+        replaced.forEach { runCatching { it.cachedFile.delete() } }
+        current.removeAll(replaced.toSet())
+        current[current.indexOf(target)] = target.copy(targetStem = cleanStem, slot = slot)
+        publishOverrides(current)
     }
 
     fun removePartitionOverride(overrideId: String) {
         if (!overridesMayChange()) return
-        viewModelScope.launch(Dispatchers.IO + vmHandler) {
-            overrideMutex.withLock {
-                val current = _partitionOverrides.value.toMutableList()
-                val removed = current.firstOrNull { it.id == overrideId } ?: return@withLock
-                runCatching { removed.cachedFile.delete() }
-                current.removeAll { it.id == overrideId }
-                _partitionOverrides.value = current
-                syncOverridesToWorkspaceAndMap()
-                rebuildActiveTasks()
-            }
-        }
+        val removed = _partitionOverrides.value.firstOrNull { it.id == overrideId } ?: return
+        runCatching { removed.cachedFile.delete() }
+        publishOverrides(_partitionOverrides.value.filterNot { it.id == overrideId })
     }
 
     fun clearPartitionOverrides() {
         if (!overridesMayChange()) return
-        viewModelScope.launch(Dispatchers.IO + vmHandler) {
-            overrideMutex.withLock {
-                _partitionOverrides.value.forEach { runCatching { it.cachedFile.delete() } }
-                _partitionOverrides.value = emptyList()
-                File(context.cacheDir, "custom_overrides").deleteRecursively()
-                syncOverridesToWorkspaceAndMap()
-                rebuildActiveTasks()
-            }
-        }
+        _partitionOverrides.value.forEach { runCatching { it.cachedFile.delete() } }
+        publishOverrides(emptyList())
     }
 
-    private fun syncOverridesToWorkspaceAndMap() {
-        val extractedDir = File(context.getExternalFilesDir(null) ?: context.cacheDir, "uni_extracted_rom")
-        val backupDir = File(context.cacheDir, "custom_overrides_backup")
+    private fun publishOverrides(overrides: List<PartitionFileOverride>) {
+        _partitionOverrides.value = overrides
+        syncOverridesToMap()
+        rebuildActiveTasks()
+    }
 
-        if (extractedDir.exists() && extractedDir.isDirectory && backupDir.exists()) {
-            backupDir.listFiles()?.forEach { bak ->
-                runCatching {
-                    val stem = FlashScriptParser.normalizePartitionStem(bak.name)
-                    extractedDir.listFiles()?.forEach { cur ->
-                        if (cur.isFile && FlashScriptParser.normalizePartitionStem(cur.name) == stem) cur.delete()
-                    }
-                    bak.copyTo(File(extractedDir, bak.name), overwrite = true)
-                }
-            }
-            backupDir.deleteRecursively()
-        }
-
+    /** The executor's name lookup: the ROM's own files, with the replacement files on top. No file is copied or moved. */
+    private fun syncOverridesToMap() {
         activeFileMap.clear()
         activeFileMap.putAll(baseFileMap)
 
         for (ov in _partitionOverrides.value) {
             val stem = ov.targetStem
-            var effectiveUri = ov.uri
-
-            if (extractedDir.exists() && extractedDir.isDirectory) {
-                val existingMatches = extractedDir.listFiles()?.filter { f ->
-                    f.isFile && FlashScriptParser.normalizePartitionStem(f.name) == stem
-                }.orEmpty()
-                if (existingMatches.isNotEmpty()) {
-                    if (!backupDir.exists()) backupDir.mkdirs()
-                    existingMatches.forEach { orig ->
-                        val bakDest = File(backupDir, orig.name)
-                        if (!bakDest.exists()) runCatching { orig.copyTo(bakDest, overwrite = false) }
-                        orig.delete()
-                    }
-                }
-                val ext = ov.fileName.substringAfterLast('.', "img").lowercase()
-                    .takeIf { it in setOf("img", "bin", "raw") } ?: "img"
-                val destName = if (stem == "super_empty") "super_empty.img" else "$stem.$ext"
-                val destFile = File(extractedDir, destName)
-                runCatching {
-                    ov.cachedFile.copyTo(destFile, overwrite = true)
-                    effectiveUri = Uri.fromFile(destFile)
-                }
-            }
-
+            val slot = ov.slot
             val keys = buildList {
-                add(stem); add("$stem.img"); add("$stem.bin"); add("$stem.raw")
-                add("${stem}_a"); add("${stem}_b"); add("${stem}_a.img"); add("${stem}_b.img")
-                add(ov.fileName); add(ov.fileName.lowercase())
+                val names = if (slot == null) listOf(stem, "${stem}_a", "${stem}_b") else listOf("${stem}_$slot")
+                for (name in names) {
+                    add(name)
+                    IMAGE_EXTENSIONS.forEach { add("$name.$it") }
+                }
+                // Its own file name too, unless that would also answer for the slot it does not replace.
+                if (slot == null || partitionSlot(ov.fileName.substringBeforeLast('.')) == slot) {
+                    add(ov.fileName); add(ov.fileName.lowercase())
+                }
                 if (stem == "preloader") { add("preloader_raw"); add("preloader_raw.img") }
-                if (stem == "super_empty") add("super_empty.img")
             }
-            keys.forEach { k -> activeFileMap[k] = effectiveUri }
+            keys.forEach { k -> activeFileMap[k] = ov.uri }
         }
 
         flashExecutor.setFileMap(activeFileMap)
@@ -761,9 +891,12 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     private fun buildEffectiveImages(): Pair<List<PartitionImageSource>, Set<String>> {
         val overrides = _partitionOverrides.value
         val overrideStems = overrides.map { it.targetStem }.toSet()
-        val filteredBase = basePartitionImages.filterNot { it.stem in overrideStems }
+        val filteredBase = basePartitionImages.filterNot { base ->
+            val baseSlot = partitionSlot(base.name.substringBeforeLast('.'))
+            overrides.any { it.targetStem == base.stem && (it.slot == null || it.slot == baseSlot) }
+        }
         val overrideImages = overrides.map { ov ->
-            PartitionImageSource(ov.fileName, ov.uri, ov.fileSize, stemOverride = ov.targetStem)
+            PartitionImageSource(ov.fileName, ov.uri, ov.fileSize, stemOverride = ov.targetLabel)
         }
         return (filteredBase + overrideImages) to overrideStems
     }
@@ -774,6 +907,28 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         val scriptBase = baseScriptTasks
         _scriptCapabilities.value = if (scriptBase == null) FlashScriptParser.ScriptCapabilities()
             else FlashScriptParser.detectScriptCapabilities(scriptBase, rawRomScript)
+        _hasProvidedScript.value = scriptBase != null
+        _slotOptions.value = when {
+            scriptBase == null || !_useProvidedScript.value -> listOf("a", "b", "both")
+            FlashScriptParser.retargetSlot(scriptBase, "a") != null -> listOf("a", "b")
+            else -> emptyList()   // the script decides the slot; the app cannot move it safely (G-04)
+        }
+        _planNotes.value = emptyList()
+
+        fun publishInventory(planned: List<FlashTask>) {
+            _extractedPartitions.value = RomZipExtractor.buildExtractedPartitionInventory(
+                images = effectiveImages,
+                plannedTasks = planned,
+                customOverrideStems = overrideStems,
+                excludedStems = excluded
+            )
+        }
+
+        fun blocked(reason: String) {
+            publishPlan(emptyList(), loadLogLabel)
+            _resizePlanError.value = reason
+            publishInventory(emptyList())
+        }
 
         val expectedProduct = scriptExpectedProduct
         val connectedProduct = deviceInfo.value?.productName?.trim().orEmpty()
@@ -782,27 +937,13 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             !connectedProduct.equals("Unknown", ignoreCase = true) &&
             !connectedProduct.equals(expectedProduct, ignoreCase = true)
         ) {
-            publishPlan(emptyList(), loadLogLabel)
-            _resizePlanError.value = "Script requires device '$expectedProduct', connected device is '$connectedProduct'"
-            _extractedPartitions.value = RomZipExtractor.buildExtractedPartitionInventory(
-                images = effectiveImages,
-                plannedTasks = emptyList(),
-                customOverrideStems = overrideStems,
-                excludedStems = excluded
-            )
+            blocked("Script requires device '$expectedProduct', connected device is '$connectedProduct'")
             return
         }
 
         if (scriptBase != null && _useProvidedScript.value) {
             if (scriptBlockingIssues.isNotEmpty()) {
-                publishPlan(emptyList(), loadLogLabel)
-                _resizePlanError.value = scriptBlockingIssues.first()
-                _extractedPartitions.value = RomZipExtractor.buildExtractedPartitionInventory(
-                    images = effectiveImages,
-                    plannedTasks = emptyList(),
-                    customOverrideStems = overrideStems,
-                    excludedStems = excluded
-                )
+                blocked(scriptBlockingIssues.first())
                 return
             }
             val optionsApplied = applyUserOptionsToScriptTasks(scriptBase)
@@ -812,59 +953,38 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             }, _disableVbmetaVerity.value)
             val slotMismatch = findScriptSlotMismatch(finalTasks)
             if (slotMismatch != null) {
-                publishPlan(emptyList(), loadLogLabel)
-                _resizePlanError.value = slotMismatch
-                _extractedPartitions.value = RomZipExtractor.buildExtractedPartitionInventory(
-                    images = effectiveImages,
-                    plannedTasks = emptyList(),
-                    customOverrideStems = overrideStems,
-                    excludedStems = excluded
-                )
+                blocked(slotMismatch)
                 return
             }
+            _planNotes.value = superWipeNotes(finalTasks, excluded)
             publishPlan(finalTasks, loadLogLabel)
             _hasVbmetaPartition.value = computeHasVbmetaPartition(effectiveImages, finalTasks)
-            _extractedPartitions.value = RomZipExtractor.buildExtractedPartitionInventory(
-                images = effectiveImages,
-                plannedTasks = finalTasks,
-                customOverrideStems = overrideStems,
-                excludedStems = excluded
-            )
+            publishInventory(finalTasks)
             return
         }
 
         if (basePartitionImages.isNotEmpty()) {
-            val hasSuperEmpty = effectiveImages.any { it.stem == "super_empty" }
+            val included = effectiveImages.filterNot { it.stem in excluded }
             val generated = try {
                 RomZipExtractor.generateSequenceFromImages(
-                    images = effectiveImages.filterNot { it.stem in excluded },
+                    images = included,
                     targetSlot = _selectedRomSlot.value,
-                    wipeSuper = hasSuperEmpty,
+                    wipeSuper = effectiveImages.any { it.stem == "super_empty" },
                     wipeData = _wipeDataEnabled.value,
                     rebootAfterFlash = _rebootAfterFlash.value,
-                    rebootTarget = _postFlashRebootTarget.value
+                    rebootTarget = _postFlashRebootTarget.value,
+                    switchSlot = slotChosenByUser
                 )
             } catch (e: IllegalArgumentException) {
-                publishPlan(emptyList(), loadLogLabel)
-                _resizePlanError.value = e.message ?: "Slot mismatch in ROM images"
                 _hasVbmetaPartition.value = computeHasVbmetaPartition(effectiveImages, emptyList())
-                _extractedPartitions.value = RomZipExtractor.buildExtractedPartitionInventory(
-                    images = effectiveImages,
-                    plannedTasks = emptyList(),
-                    customOverrideStems = overrideStems,
-                    excludedStems = excluded
-                )
+                blocked(e.message ?: "Slot mismatch in ROM images")
                 return
             }
             val finalTasks = FlashScriptParser.applyVbmetaVerityOption(generated, _disableVbmetaVerity.value)
+            _planNotes.value = skippedImageNotes(included, finalTasks) + superWipeNotes(finalTasks, excluded)
             publishPlan(finalTasks, loadLogLabel)
             _hasVbmetaPartition.value = computeHasVbmetaPartition(effectiveImages, finalTasks)
-            _extractedPartitions.value = RomZipExtractor.buildExtractedPartitionInventory(
-                images = effectiveImages,
-                plannedTasks = finalTasks,
-                customOverrideStems = overrideStems,
-                excludedStems = excluded
-            )
+            publishInventory(finalTasks)
             return
         }
 
@@ -872,6 +992,24 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         _extractedPartitions.value = emptyList()
         _uniquePartitionCount.value = 0
         _hasVbmetaPartition.value = false
+    }
+
+    private fun skippedImageNotes(images: List<PartitionImageSource>, tasks: List<FlashTask>): List<String> {
+        val skipped = images.mapNotNull { image ->
+            RomZipExtractor.generationSkipReason(image.stem, image.stemOverride != null, _wipeDataEnabled.value)
+                ?.let { reason -> reason to image.name }
+        }.groupBy({ it.first }, { it.second })
+            .map { (reason, names) -> "Not flashed: ${names.joinToString()} - $reason." }
+        val unusedSuperEmpty = images.any { it.stem == "super_empty" } &&
+            tasks.none { it.type == TaskType.FLASH && it.partition == "super" }
+        return if (!unusedSuperEmpty) skipped
+        else skipped + "super_empty is not used: there is no logical partition image to write after the wipe."
+    }
+
+    private fun superWipeNotes(tasks: List<FlashTask>, excluded: Set<String>): List<String> {
+        val emptied = excluded.filter(FlashExecutor::isLogicalPartitionTarget)
+        return if (emptied.isEmpty() || tasks.none { FlashScriptParser.isWipeSuperTask(it) }) emptyList()
+        else listOf("The plan wipes super first, so the skipped ${emptied.sorted().joinToString()} will be left empty.")
     }
 
     private fun findScriptSlotMismatch(tasks: List<FlashTask>): String? = findScriptSlotMismatchError(tasks)
@@ -904,8 +1042,16 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val scriptOwnsSlot = _scriptCapabilities.value.hidesFourWayWizard
-        val activeLogicalSlot = (if (scriptOwnsSlot) baseTasks.lastOrNull { it.type == TaskType.SET_ACTIVE }?.slot else null)
-            ?.takeIf { it == "a" || it == "b" } ?: if (_selectedRomSlot.value.equals("b", true)) "b" else "a"
+        // The script runs on its own slot unless the user tapped the toggle; then its writes move there too (G-04).
+        val chosenSlot = _selectedRomSlot.value.takeIf { slotChosenByUser }
+        val retargeted = chosenSlot?.let { FlashScriptParser.retargetSlot(mutable, it) }
+        if (retargeted != null) {
+            mutable.clear()
+            mutable.addAll(retargeted)
+        }
+        val activeLogicalSlot = chosenSlot.takeIf { retargeted != null }
+            ?: baseTasks.lastOrNull { it.type == TaskType.SET_ACTIVE }?.slot?.takeIf { it == "a" || it == "b" }
+            ?: if (_selectedRomSlot.value.equals("b", true)) "b" else "a"
         val logicalSlotsByStem = mutableMapOf<String, MutableSet<String>>()
         for (t in mutable) {
             if (t.type == TaskType.FLASH && !FlashScriptParser.isWipeSuperTask(t) &&
@@ -930,12 +1076,6 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             val present = logicalSlotsByStem[stem]
             !scriptOwnsSlot && present != null && present.size > 1 && !pLow.endsWith("_$activeLogicalSlot")
         }
-        if (!scriptOwnsSlot) {
-            val rewritten = FlashScriptParser.withActiveSlot(mutable, activeLogicalSlot)
-            mutable.clear()
-            mutable.addAll(rewritten)
-        }
-
         val overrides = _partitionOverrides.value
         val superOverride = overrides.firstOrNull { it.targetStem == "super_empty" }
         val superFromRom = basePartitionImages.firstOrNull { it.stem == "super_empty" }
@@ -953,12 +1093,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             for (i in mutable.indices) {
                 if (FlashScriptParser.isWipeSuperTask(mutable[i])) {
                     replacedSuperWipe = true
-                    mutable[i] = mutable[i].copy(
-                        fileName = effectiveFileName,
-                        fileUri = effectiveUri,
-                        fileSize = effectiveSize,
-                        isFilePresent = true
-                    )
+                    mutable[i] = mutable[i].withImage(effectiveFileName, effectiveUri, effectiveSize)
                 }
             }
             if (!replacedSuperWipe && superOverride != null) {
@@ -991,7 +1126,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             if (ov.targetStem == "super_empty") continue
             val stem = ov.targetStem
             // A file named boot_b.img only replaces slot B's step; it must not overwrite slot A as well (audit B14).
-            val overrideSlot = partitionSlot(ov.fileName.substringBeforeLast('.'))
+            val overrideSlot = ov.slot
             var replacedExisting = false
             for (i in mutable.indices) {
                 val t = mutable[i]
@@ -1001,7 +1136,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     (overrideSlot == null || taskSlot == null || taskSlot == overrideSlot)
                 ) {
                     replacedExisting = true
-                    mutable[i] = t.copy(fileName = ov.fileName, fileUri = ov.uri, fileSize = ov.fileSize, isFilePresent = true)
+                    mutable[i] = t.withImage(ov.fileName, ov.uri, ov.fileSize)
                 }
             }
             if (!replacedExisting && mutable.any { it.type == TaskType.FLASH }) {
@@ -1013,20 +1148,24 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                         FlashTask(0, TaskType.FLASH, "fastboot flash super ${ov.fileName}", "super", ov.fileName, ov.uri, ov.fileSize, phase = FlashingPhase.LOGICAL_DYNAMIC, isFilePresent = true)
                     )
                 } else if (isLogical) {
-                    val targetPart = "${stem}_$activeLogicalSlot"
+                    val targetPart = "${stem}_${overrideSlot ?: activeLogicalSlot}"
                     val pos = mutable.indexOfFirst { it.type == TaskType.SET_ACTIVE && it.phase == FlashingPhase.FINALIZATION }.let { if (it >= 0) it else mutable.size }
                     mutable.add(
                         pos,
                         FlashTask(0, TaskType.FLASH, "fastboot flash $targetPart ${ov.fileName}", targetPart, ov.fileName, ov.uri, ov.fileSize, phase = FlashingPhase.LOGICAL_DYNAMIC, isFilePresent = true)
                     )
                 } else {
-                    val targetSlots = if (stem == "preloader") listOf("a")
-                        else if (overrideSlot != null) listOf(overrideSlot) else slotsToFlash
+                    val targets = when {
+                        stem in RomZipExtractor.UNSLOTTED_STEMS -> listOf(stem)   // `userdata_a` does not exist (G-25)
+                        stem == "preloader" -> listOf("preloader_a")
+                        overrideSlot != null -> listOf("${stem}_$overrideSlot")
+                        else -> slotsToFlash.map { "${stem}_$it" }
+                    }
                     val pos = mutable.indexOfFirst { it.type == TaskType.REBOOT_FASTBOOT }
                         .let { if (it >= 0) it else mutable.indexOfFirst { t -> t.type == TaskType.FLASH && t.phase != FlashingPhase.FIRMWARE_BOOTLOADER } }
                         .let { if (it >= 0) it else mutable.size }
-                    val newTasks = targetSlots.map { sl ->
-                        FlashTask(0, TaskType.FLASH, "fastboot flash ${stem}_$sl ${ov.fileName}", "${stem}_$sl", ov.fileName, ov.uri, ov.fileSize, phase = FlashingPhase.FIRMWARE_BOOTLOADER, isFilePresent = true)
+                    val newTasks = targets.map { target ->
+                        FlashTask(0, TaskType.FLASH, "fastboot flash $target ${ov.fileName}", target, ov.fileName, ov.uri, ov.fileSize, phase = FlashingPhase.FIRMWARE_BOOTLOADER, isFilePresent = true)
                     }
                     mutable.addAll(pos, newTasks)
                 }
@@ -1045,6 +1184,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** @param deleteExtractedFiles also removes the unpacked images from app storage (Android/data/.../uni_extracted_rom). */
     fun clearLoadedRom(deleteExtractedFiles: Boolean = false) {
+        resetLoadedRom()
+        _zipProgress.value = ZipExtractionProgress()
         // Deleting gigabytes must not block the UI thread; a following extraction waits for this job (audit D11).
         if (deleteExtractedFiles) {
             cleanupJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
@@ -1052,28 +1193,40 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 refreshExtractedStorage()
             }
         }
+        refreshExtractedStorage()
+    }
+
+    /**
+     * Drops everything that belongs to the loaded ROM, including its replacement files and script state. Unload and
+     * every loader go through here, so nothing of one ROM can reach the next (G-01/G-10). Main thread.
+     */
+    private fun resetLoadedRom() {
+        romGeneration++
+        romLoadJob?.cancel()
+        _isLoadingRom.value = false
         _loadedScriptName.value = ""
         _loadedSourceKind.value = ""
-        publishPlan(emptyList())
-        _extractedPartitions.value = emptyList()
-        _uniquePartitionCount.value = 0
-        _zipProgress.value = ZipExtractionProgress()
-        _hasVbmetaPartition.value = false
-        resetWizardForNewRom()
         basePartitionImages = emptyList()
         baseScriptTasks = null
         rawRomScript = ""
         scriptBlockingIssues = emptyList()
         scriptExpectedProduct = null
         _scriptCapabilities.value = FlashScriptParser.ScriptCapabilities()
-        excludedPartitionStems.value = emptySet()
-        unknownPartitionImages.value = emptyList()
+        _hasProvidedScript.value = false
+        _slotOptions.value = listOf("a", "b", "both")
+        _planNotes.value = emptyList()
         baseFileMap.clear()
+        _partitionOverrides.value = emptyList()
+        File(context.cacheDir, "custom_overrides").deleteRecursively()
+        flashExecutor.extractedImageDir = null
+        syncOverridesToMap()
+        resetWizardForNewRom()
+        publishPlan(emptyList())
+        _extractedPartitions.value = emptyList()
+        _uniquePartitionCount.value = 0
+        _hasVbmetaPartition.value = false
         flashExecutor.clearStagedResizeFiles()
-        File(context.cacheDir, "custom_overrides_backup").deleteRecursively()
-        syncOverridesToWorkspaceAndMap()
         flashExecutor.resetProgress()
-        refreshExtractedStorage()
     }
 
     /**
@@ -1081,7 +1234,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
      * is unloaded too, because its files are gone.
      */
     fun cleanExtractedFiles() {
-        if (_zipProgress.value.isExtracting || isFlashingActive.value || isSelectiveExtracting.value) return
+        if (_zipProgress.value.isExtracting || isFlashingActive.value || isSelectiveExtracting.value || temporaryImagesInUse()) return
         if (_loadedSourceKind.value == "archive") clearLoadedRom(deleteExtractedFiles = true)
         deleteTemporaryImages()
         cleanupJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
@@ -1092,7 +1245,15 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Deletes images extracted with "save to storage" off, and unloads them from the single-image flasher. */
+    /** A single-partition flash reads its image again for every slice, so nothing is deleted under it (G-27). */
+    private fun temporaryImagesInUse(): Boolean {
+        if (!UsbHub.isBusy.value && !_isSinglePartitionFlashing.value) return false
+        showWorkspaceBanner(false, "Wait for the running operation to finish before deleting files.")
+        return true
+    }
+
     fun deleteTemporaryImages() {
+        if (temporaryImagesInUse()) return
         val tempRoot = RomZipExtractor.temporaryImagesDir(context)
         val selected = _singleSelectedFileUri.value
         if (selected != null && selected.scheme == "file" &&
@@ -1113,16 +1274,21 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---- ROM Loaders ----
 
+    /** Unloads the current ROM before another one is read. False (with a banner) while something still uses it. */
+    private fun beginRomLoad(): Boolean {
+        if (!canStartRomLoad()) return false
+        resetLoadedRom()   // also cancels a folder load that is still running
+        return true
+    }
+
     fun extractAndFlashZip(zipUri: Uri) {
-        if (_zipProgress.value.isExtracting || isFlashingActive.value || UsbHub.isBusy.value) return
-        clearLoadedRom()
+        if (!beginRomLoad()) return
+        val generation = romGeneration
         _isLogExpanded.value = true
         _zipProgress.value = ZipExtractionProgress(isExtracting = true, statusMessage = "Reading ROM package...")
         romExtractJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
           try {
             cleanupJob?.join()
-            flashExecutor.resetProgress()
-            File(context.cacheDir, "custom_overrides_backup").deleteRecursively()
             val fileName = resolveFileNameAndSize(zipUri).first
 
             val result = RomZipExtractor.extractRomZip(
@@ -1135,23 +1301,25 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             if (result.success) {
-                baseFileMap.clear()
-                baseFileMap.putAll(result.fileMap)
-                basePartitionImages = result.extractedImages.map {
-                    PartitionImageSource(it.name, Uri.fromFile(it), it.length())
+                val script = result.detectedScriptFile
+                val content = script?.readText().orEmpty()
+                val parsed = script?.let { FlashScriptParser.parseScriptDetailed(content) }
+                val images = result.extractedImages.map { PartitionImageSource(it.name, Uri.fromFile(it), it.length()) }
+                withContext(Dispatchers.Main) {
+                    ensureActive()
+                    if (generation != romGeneration) return@withContext
+                    applyLoadedRom(
+                        sourceKind = "archive",
+                        label = fileName,
+                        title = if (script != null) "${script.name} (from $fileName)" else "ROM archive: $fileName",
+                        fileMap = result.fileMap,
+                        images = images,
+                        script = parsed,
+                        scriptText = content,
+                        extractedDir = result.extractedDir
+                    )
+                    _zipProgress.value = ZipExtractionProgress()
                 }
-                resetWizardForNewRom()
-                syncOverridesToWorkspaceAndMap()
-
-                val detectedScript = result.detectedScriptFile
-                val scriptTasks = detectedScript?.inputStream()?.use(::parseRomScript).orEmpty()
-                baseScriptTasks = scriptTasks.takeIf { it.isNotEmpty() }
-                _loadedSourceKind.value = "archive"
-                _loadedScriptName.value = if (baseScriptTasks != null && detectedScript != null) {
-                    "${detectedScript.name} (from $fileName)"
-                } else "ROM archive: $fileName"
-                rebuildActiveTasks(loadLogLabel = fileName)
-                _zipProgress.value = ZipExtractionProgress()
             } else {
                 _zipProgress.value = ZipExtractionProgress()
                 flashExecutor.addLog("✗ Extraction failed: ${result.errorMessage}")
@@ -1190,164 +1358,158 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         extractAndFlashZip(Uri.fromFile(file))
     }
 
-    private fun registerScannedFileEntry(
-        name: String,
-        uri: Uri,
-        size: Long,
-        fileMap: MutableMap<String, Uri>,
-        imageSources: MutableList<PartitionImageSource>,
-        index: FileMapIndex<Uri>
-    ) {
-        index.add(name, uri)
-        fileMap.clear(); fileMap.putAll(index.build())
-
-        if (name.endsWith(".img", true) || name.endsWith(".bin", true) || name.endsWith(".raw", true)) {
-            imageSources.add(PartitionImageSource(name = name, uri = uri, size = size))
+    /** A file picked in the built-in browser: an archive is unpacked, a loose image or script is loaded as it is (G-30). */
+    fun openRomFile(file: File) {
+        val parent = file.parentFile
+        when {
+            isScriptName(file.name) && parent != null -> loadRomFromDirectory(parent, preferredScript = file.name)
+            isLooseRomFile(file.name) -> loadRomFromUris(listOf(Uri.fromFile(file)))
+            else -> loadRomZipFile(file)
         }
     }
+
+    /** What the system file picker returned: one ROM archive, or several images and scripts. */
+    fun openRomDocuments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+            val names = uris.map { resolveFileNameAndSize(it).first }
+            withContext(Dispatchers.Main) {
+                when {
+                    uris.size == 1 && !isLooseRomFile(names.first()) -> extractAndFlashZip(uris.first())
+                    names.all(::isLooseRomFile) -> loadRomFromUris(uris)
+                    else -> showWorkspaceBanner(false, "Pick one ROM archive, or several .img files and flash scripts.")
+                }
+            }
+        }
+    }
+
+    private class ScannedRom(val label: String, val files: List<ScannedRomFile<Uri>>)
 
     fun loadRomFolder(uri: Uri) {
-        if (!canStartRomLoad()) return
-        flashExecutor.resetProgress()
-        romLoadJob?.cancel()
-        romLoadJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
-            try {
-                val folder = DocumentFile.fromTreeUri(context, uri)
-                if (folder == null || !folder.isDirectory) {
-                    flashExecutor.addLog("✗ Invalid ROM folder selected")
-                    return@launch
+        launchRomScan("Error indexing folder") {
+            val folder = DocumentFile.fromTreeUri(context, uri)
+            require(folder != null && folder.isDirectory) { "Invalid ROM folder selected" }
+            val files = mutableListOf<ScannedRomFile<Uri>>()
+            fun scanDir(dir: DocumentFile, prefix: String) {
+                for (file in dir.listFiles()) {
+                    ensureActive()
+                    val name = file.name ?: continue
+                    if (file.isDirectory) scanDir(file, "$prefix$name/")
+                    else files.add(ScannedRomFile(prefix + name, name, file.length(), file.uri))
                 }
-                val folderName = folder.name ?: "Extracted ROM"
-                val fileMap = mutableMapOf<String, Uri>()
-                val index = FileMapIndex<Uri>()
-                val imageSources = mutableListOf<PartitionImageSource>()
-                var detectedScript: DocumentFile? = null
-
-                val candidateFiles = mutableListOf<DocumentFile>()
-                fun scanDir(dir: DocumentFile) {
-                    for (file in dir.listFiles()) {
-                        if (file.isDirectory) scanDir(file)
-                        else {
-                            val name = file.name ?: continue
-                            registerScannedFileEntry(name, file.uri, file.length(), fileMap, imageSources, index)
-                            if (name.endsWith(".bat", true) || name.endsWith(".sh", true)) {
-                                candidateFiles.add(file)
-                            }
-                        }
-                    }
-                }
-                scanDir(folder)
-                val chosenScriptName = RomZipExtractor.selectBestScriptName(candidateFiles.mapNotNull { it.name })
-                detectedScript = chosenScriptName?.let { chosen -> candidateFiles.firstOrNull { it.name == chosen } }
-
-                finishFolderLoad(folderName, fileMap, imageSources, detectedScript?.name) {
-                    detectedScript?.uri?.let { sUri ->
-                        context.contentResolver.openInputStream(sUri)?.use { parseRomScript(it) }
-                    }
-                }
-            } catch (e: Exception) {
-                flashExecutor.addLog("✗ Error indexing folder: ${e.message}")
             }
+            scanDir(folder, "")
+            ScannedRom(folder.name ?: "Extracted ROM", files)
         }
     }
 
-    fun loadRomFromDirectory(dir: File) {
-        if (!canStartRomLoad()) return
-        flashExecutor.resetProgress()
-        romLoadJob?.cancel()
-        romLoadJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
-            try {
-                if (!dir.exists() || !dir.isDirectory) {
-                    flashExecutor.addLog("✗ Invalid ROM folder path")
-                    return@launch
-                }
-                val folderName = dir.name
-                val fileMap = mutableMapOf<String, Uri>()
-                val index = FileMapIndex<Uri>()
-                val imageSources = mutableListOf<PartitionImageSource>()
-                var detectedScript: File? = null
-
-                val candidateScripts = mutableListOf<Pair<String, File>>()
-                fun scanDir(current: File) {
-                    current.listFiles()?.forEach { file ->
-                        if (file.isDirectory) scanDir(file)
-                        else {
-                            registerScannedFileEntry(file.name, Uri.fromFile(file), file.length(), fileMap, imageSources, index)
-                            if (file.name.endsWith(".bat", true) || file.name.endsWith(".sh", true)) {
-                                val relPath = file.relativeTo(dir).path.replace(File.separatorChar, '/')
-                                candidateScripts.add(relPath to file)
-                            }
-                        }
-                    }
-                }
-                scanDir(dir)
-                val chosenScript = RomZipExtractor.selectBestScriptName(candidateScripts.map { it.first })
-                detectedScript = chosenScript?.let { c -> candidateScripts.firstOrNull { it.first == c }?.second }
-
-                finishFolderLoad(folderName, fileMap, imageSources, detectedScript?.name) {
-                    detectedScript?.let { FileInputStream(it).use { s -> parseRomScript(s) } }
-                }
-            } catch (e: Exception) {
-                flashExecutor.addLog("✗ Error reading folder: ${e.message}")
+    fun loadRomFromDirectory(dir: File, preferredScript: String? = null) {
+        launchRomScan("Error reading folder", preferredScript) {
+            require(dir.isDirectory) { "Invalid ROM folder path" }
+            val files = mutableListOf<ScannedRomFile<Uri>>()
+            for (file in dir.walkTopDown()) {
+                ensureActive()
+                if (!file.isFile) continue
+                files.add(ScannedRomFile(file.relativeTo(dir).invariantSeparatorsPath, file.name, file.length(), Uri.fromFile(file)))
             }
+            ScannedRom(dir.name, files)
         }
     }
 
     fun loadRomFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        if (!canStartRomLoad()) return
-        romLoadJob?.cancel()
+        launchRomScan("Error loading files") {
+            ScannedRom("Selected Files", uris.map { uri ->
+                ensureActive()
+                val (name, size) = resolveFileNameAndSize(uri)
+                ScannedRomFile(name, name, size, uri)
+            })
+        }
+    }
+
+    /**
+     * Reads a ROM that is not an archive. The scan and the script parsing happen on IO into locals and are swapped in on
+     * Main in one step, so a slow or cancelled scan never mixes into the ROM on screen (G-10/G-11).
+     */
+    private fun launchRomScan(errorPrefix: String, preferredScript: String? = null, scan: CoroutineScope.() -> ScannedRom) {
+        if (!beginRomLoad()) return
+        val generation = romGeneration
+        _isLoadingRom.value = true
         romLoadJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             try {
-                flashExecutor.resetProgress()
-                val fileMap = mutableMapOf<String, Uri>()
+                val rom = scan()
+                val conflict = findConflictingFiles(rom.files, ::isImageName) { first, second ->
+                    openScanned(first).use { a -> openScanned(second).use { b -> sameStreamContent(a, b) { ensureActive() } } }
+                }
+                if (conflict != null) {
+                    error("Two different files are named ${conflict.first.name}: '${conflict.first.path}' and " +
+                        "'${conflict.second.path}'. Keep one of them, or select a narrower folder.")
+                }
+                val scripts = rom.files.filter { isScriptName(it.name) }
+                val chosen = preferredScript?.let { name -> scripts.firstOrNull { it.name == name } }
+                    ?: RomZipExtractor.selectBestScriptName(scripts.map { it.path })?.let { path -> scripts.firstOrNull { it.path == path } }
+                val content = chosen?.let { openScanned(it.source).use { stream -> stream.bufferedReader().readText() } }.orEmpty()
+                val parsed = chosen?.let { FlashScriptParser.parseScriptDetailed(content) }
                 val index = FileMapIndex<Uri>()
-                val imageSources = mutableListOf<PartitionImageSource>()
-                var detectedScriptUri: Uri? = null
-                var detectedScriptName: String? = null
-
-                val candidateUris = mutableListOf<Pair<String, Uri>>()
-                for (uri in uris) {
-                    val (name, size) = resolveFileNameAndSize(uri)
-                    registerScannedFileEntry(name, uri, size, fileMap, imageSources, index)
-                    if (name.endsWith(".bat", true) || name.endsWith(".sh", true)) {
-                        candidateUris.add(name to uri)
-                    }
+                rom.files.forEach { index.add(it.name, it.source) }
+                val fileMap = index.build()
+                val images = rom.files
+                    .filter { extensionOf(it.name) in setOf("img", "bin", "raw") }
+                    .map { PartitionImageSource(it.name, it.source, it.size) }
+                withContext(Dispatchers.Main) {
+                    ensureActive()
+                    if (generation != romGeneration) return@withContext
+                    _isLoadingRom.value = false
+                    applyLoadedRom(
+                        sourceKind = "folder",
+                        label = rom.label,
+                        title = if (chosen != null) "${chosen.name} (from ${rom.label})" else "${rom.label} (${images.size} images)",
+                        fileMap = fileMap,
+                        images = images,
+                        script = parsed,
+                        scriptText = content,
+                        extractedDir = null
+                    )
                 }
-                val chosenName = RomZipExtractor.selectBestScriptName(candidateUris.map { it.first })
-                if (chosenName != null) {
-                    detectedScriptName = chosenName
-                    detectedScriptUri = candidateUris.firstOrNull { it.first == chosenName }?.second
-                }
-
-                finishFolderLoad("Selected Files", fileMap, imageSources, detectedScriptName) {
-                    detectedScriptUri?.let { sUri ->
-                        context.contentResolver.openInputStream(sUri)?.use { parseRomScript(it) }
-                    }
-                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                flashExecutor.addLog("✗ Error loading files: ${e.message}")
+                flashExecutor.addLog("✗ $errorPrefix: ${e.message}")
+                showWorkspaceBanner(false, e.message ?: errorPrefix)
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    if (generation == romGeneration) _isLoadingRom.value = false
+                }
             }
         }
     }
 
-    private fun finishFolderLoad(
-        label: String,
-        fileMap: Map<String, Uri>,
-        imageSources: List<PartitionImageSource>,
-        scriptName: String?,
-        parseScript: () -> List<FlashTask>?
-    ) {
-        baseFileMap.clear()
-        baseFileMap.putAll(fileMap)
-        basePartitionImages = imageSources
-        resetWizardForNewRom()
-        syncOverridesToWorkspaceAndMap()
+    private fun openScanned(uri: Uri): InputStream =
+        if (uri.scheme == "file") FileInputStream(checkNotNull(uri.path))
+        else checkNotNull(context.contentResolver.openInputStream(uri)) { "Cannot read the selected files" }
 
-        val parsed = parseScript()
-        baseScriptTasks = parsed?.takeIf { it.isNotEmpty() }
-        _loadedSourceKind.value = "folder"
-        _loadedScriptName.value = if (scriptName != null && parsed != null) "$scriptName (from $label)" else "$label (${imageSources.size} images)"
+    private fun applyLoadedRom(
+        sourceKind: String,
+        label: String,
+        title: String,
+        fileMap: Map<String, Uri>,
+        images: List<PartitionImageSource>,
+        script: FlashScriptParser.ScriptParseResult?,
+        scriptText: String,
+        extractedDir: File?
+    ) {
+        baseFileMap.putAll(fileMap)
+        basePartitionImages = images
+        rawRomScript = scriptText
+        scriptBlockingIssues = script?.blockingIssues.orEmpty()
+        scriptExpectedProduct = script?.expectedProduct
+        // A script whose every command is blocked still counts: it must be reported, not silently replaced.
+        baseScriptTasks = script?.takeIf { it.tasks.isNotEmpty() || it.blockingIssues.isNotEmpty() }?.tasks
+        flashExecutor.extractedImageDir = extractedDir
+        syncOverridesToMap()
+        _loadedSourceKind.value = sourceKind
+        _loadedScriptName.value = title
+        applyDefaultSlot()
         rebuildActiveTasks(loadLogLabel = label)
     }
 
@@ -1469,12 +1631,14 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startFlashingScript(reviewedTasks: List<FlashTask>? = null) {
         val tasks = _parsedTasks.value
-        if (tasks.isEmpty() || _zipProgress.value.isExtracting || _preparingResizePlan.value || _resizePlanError.value != null) return
+        if (tasks.isEmpty() || _zipProgress.value.isExtracting || _isLoadingRom.value ||
+            _preparingResizePlan.value || _resizePlanError.value != null
+        ) return
         if (tasks.any { it.type == TaskType.FLASH && !it.isFilePresent }) {
             showWorkspaceBanner(false, "Attach the missing images or review the plan before flashing.")
             return
         }
-        if (tasks.any { it.isDestructive } && reviewedTasks !== tasks) {
+        if ((tasks.any { it.isDestructive } || slotSwitchTarget(tasks) != null) && reviewedTasks !== tasks) {
             showWorkspaceBanner(false, "Review and confirm the current destructive steps before flashing.")
             return
         }
@@ -1499,7 +1663,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val wipeLabel = if (_wipeDataEnabled.value) "Clean Flash (Wipe Data)" else "Dirty Flash (Keep Data)"
         val avbLabel = if (_disableVbmetaVerity.value) "Disabled (Port ROM)" else "Default (Verified)"
-        flashExecutor.addLog("Plan: $wipeLabel • Slot ${_selectedRomSlot.value.uppercase()} • dm-verity: $avbLabel")
+        val slotLabel = planSlotLabel()
+        flashExecutor.addLog("Plan: $wipeLabel • $slotLabel • dm-verity: $avbLabel")
 
         viewModelScope.launch(vmHandler) {
             val res = UsbHub.runExclusive("Universal ROM Flash") {
@@ -1514,7 +1679,6 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 showWorkspaceBanner(false, it.message ?: "Another operation is running")
             }.onSuccess { success ->
                 if (success) {
-                    val slotLabel = _selectedRomSlot.value.uppercase()
                     val wasArchive = _loadedSourceKind.value == "archive"
                     withContext(Dispatchers.IO) {
                         RomZipExtractor.cleanupExtractedDirectory(context)
@@ -1533,6 +1697,10 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
     }
+
+    /** The slot as the plan uses it, for logs and confirmations. */
+    fun planSlotLabel(): String =
+        if (_slotOptions.value.isEmpty()) "Slot set by the script" else "Slot ${_selectedRomSlot.value.uppercase()}"
 
     /**
      * The device the script was written for must be the device that is connected, checked again right before the first
@@ -1563,19 +1731,23 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 _singleSelectedFileUri.value = uri
                 _singleSelectedFileName.value = name
                 _singleSelectedFileSize.value = size
-                val detectedStem = FlashScriptParser.normalizePartitionStem(name)
-                _singlePartitionName.value = detectedStem
-                if (!detectedStem.startsWith("vbmeta")) _singleDisableVerity.value = false
+                // A target the user picked stays; otherwise only a name that clearly says a partition sets one (G-38).
+                if (!targetChosenByUser) _singlePartitionName.value = guessSingleTarget(name).orEmpty()
+                if (!_singlePartitionName.value.startsWith("vbmeta")) _singleDisableVerity.value = false
             }
         }
     }
 
+    private fun guessSingleTarget(fileName: String): String? =
+        FlashScriptParser.guessPartition(fileName, getSuggestedPartitionTargets() + CommandPolicy.CRITICAL_PARTITIONS)
+
     fun setSinglePartitionTarget(stem: String) {
         val clean = FlashScriptParser.normalizePartitionStem(stem)
-        val slot = partitionSlot(stem.trim().substringBeforeLast('.'))
-        _singlePartitionName.value = if (slot != null && FlashExecutor.isLogicalPartitionTarget(clean)) {
-            "${clean}_$slot"
-        } else clean
+        val typed = stem.trim().lowercase()
+        // An explicit slot is kept for every partition: dropping it would write the active slot instead (G-07).
+        val suffix = listOf("_ab", "_a", "_b").firstOrNull { typed.endsWith(it) }
+        _singlePartitionName.value = if (suffix != null && clean != "super_empty") clean + suffix else clean
+        targetChosenByUser = clean.isNotEmpty()
         if (!clean.startsWith("vbmeta")) _singleDisableVerity.value = false
     }
 
@@ -1774,13 +1946,15 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         _singleSelectedFileUri.value = saved.uri
         _singleSelectedFileName.value = saved.fileName
         _singleSelectedFileSize.value = saved.sizeBytes
-        val detectedStem = FlashScriptParser.normalizePartitionStem(saved.fileName)
+        val detectedStem = guessSingleTarget(saved.fileName) ?: FlashScriptParser.normalizePartitionStem(saved.fileName)
         _singlePartitionName.value = detectedStem
+        targetChosenByUser = false
         if (!detectedStem.startsWith("vbmeta")) _singleDisableVerity.value = false
         flashExecutor.addLog("✓ Loaded ${saved.fileName} -> $detectedStem for flashing")
     }
 
-    internal data class SingleImageResizeReview(val selection: String, val tasks: List<FlashTask>)
+    /** [source] is the file the user picked; the tasks may point at a staged copy of it. */
+    internal data class SingleImageResizeReview(val selection: String, val source: Uri, val tasks: List<FlashTask>)
 
     private val _singleImageResizeReview = MutableStateFlow<SingleImageResizeReview?>(null)
     internal val singleImageResizeReview = _singleImageResizeReview.asStateFlow()
@@ -1797,7 +1971,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     device.getVariable("has-slot:$selection").equals("yes", true)
                 ) device.getVariable("current-slot")?.lowercase() else null
                 val flash = FlashTask(2, TaskType.FLASH, "fastboot flash $selection $fileName",
-                    selection, fileName, uri, size.fileBytes, slot = slot)
+                    selection, fileName, size.resolvedUri, size.fileBytes, slot = slot)
                 val pair = reviewedImageResize(flash, size.expandedBytes)
                 if (pair == null) {
                     showWorkspaceBanner(false, "Select a matching logical partition and an image with a known size.")
@@ -1810,22 +1984,28 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     return@runExclusive
                 }
                 if (uri == _singleSelectedFileUri.value && selection == _singlePartitionName.value.trim().lowercase()) {
-                    _singleImageResizeReview.value = SingleImageResizeReview(selection,
+                    _singleImageResizeReview.value = SingleImageResizeReview(selection, uri,
                         listOf(pair.first.copy(id = 1), pair.second))
                 }
             }.onFailure { showWorkspaceBanner(false, it.message ?: "Cannot prepare resize") }
         }
     }
 
-    internal fun dismissSingleImageResize() { _singleImageResizeReview.value = null }
+    internal fun dismissSingleImageResize() {
+        _singleImageResizeReview.value = null
+        // The size probe may have copied the whole image; nothing refers to it once the review is closed (G-31).
+        if (!UsbHub.isBusy.value && !_preparingResizePlan.value) {
+            flashExecutor.pruneStagedResizeFiles(_parsedTasks.value.mapNotNull { it.fileUri })
+        }
+    }
 
     internal fun startSingleImageResize(review: SingleImageResizeReview) {
         if (_singleImageResizeReview.value !== review) return
-        dismissSingleImageResize()
+        _singleImageResizeReview.value = null
         viewModelScope.launch(vmHandler) {
             val result = UsbHub.runExclusive("Resize and flash image") {
                 val image = review.tasks.last()
-                if (_singleSelectedFileUri.value != image.fileUri ||
+                if (_singleSelectedFileUri.value != review.source ||
                     _singlePartitionName.value.trim().lowercase() != review.selection
                 ) {
                     showWorkspaceBanner(false, "Image or partition changed. Review the steps again.")
@@ -1847,6 +2027,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     showWorkspaceBanner(ok, _singlePartitionStatusText.value)
                 } finally {
                     _isSinglePartitionFlashing.value = false
+                    targetChosenByUser = false
                 }
             }
             result.onFailure { showWorkspaceBanner(false, it.message ?: "Resize and flash failed") }
@@ -1862,7 +2043,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isSinglePartitionFlashing.value) return
         val fileUri = _singleSelectedFileUri.value ?: return
         val fileName = _singleSelectedFileName.value
-        val rawPartition = _singlePartitionName.value.ifBlank { FlashScriptParser.normalizePartitionStem(fileName) }
+        val rawPartition = _singlePartitionName.value
+        if (rawPartition.isBlank()) {
+            showWorkspaceBanner(false, "Choose a target partition first.")
+            return
+        }
         val partitionStem = FlashScriptParser.normalizePartitionStem(rawPartition)
         val destructive = CommandPolicy.isDestructive("flash $partitionStem")
         val explicitlyConfirmed = confirmedUri == fileUri && confirmedTarget == partitionStem
@@ -1887,6 +2072,22 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 _singlePartitionSpeedMb.value = 0.0
 
                 var succeeded = true
+                var cancelled = false
+
+                suspend fun enterFastbootd(): Boolean {
+                    _singlePartitionStatusText.value = "Rebooting to FastbootD..."
+                    flashExecutor.addLog("Rebooting to FastbootD...")
+                    activeDevice.reboot("fastboot")
+                    val fastbootd = usbManager.waitForReconnection(expectedMode = FastbootMode.FASTBOOTD)
+                    if (fastbootd == null) {
+                        flashExecutor.addLog("✗ FastbootD reconnect timed out")
+                        return false
+                    }
+                    activeDevice = fastbootd
+                    flashExecutor.addLog("✓ Connected to FastbootD")
+                    return true
+                }
+
                 try {
                     val pfdSize = context.contentResolver.openFileDescriptor(fileUri, "r")?.use { it.statSize } ?: -1L
                     val fileSize = if (pfdSize > 0L) pfdSize else {
@@ -1905,6 +2106,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                         if (FastbootCapabilities.supportsDynamicPartitions(activeDevice) == false) {
                             succeeded = false
                             flashExecutor.addLog("✗ This device has no super partition (legacy partition layout)")
+                            return@runExclusive
+                        }
+                        // update-super only exists in fastbootd (G-22).
+                        if (usbManager.modeFlow.value == FastbootMode.BOOTLOADER && !enterFastbootd()) {
+                            succeeded = false
                             return@runExclusive
                         }
                         _singlePartitionStatusText.value = "Wiping super partition..."
@@ -1948,18 +2154,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     else if (usbManager.modeFlow.value == FastbootMode.FASTBOOTD) true
                     else FastbootCapabilities.supportsDynamicPartitions(activeDevice) != false
 
-                    if (isLogicalTarget && useFastbootd && usbManager.modeFlow.value == FastbootMode.BOOTLOADER) {
-                        _singlePartitionStatusText.value = "Rebooting to FastbootD..."
-                        flashExecutor.addLog("Rebooting to FastbootD...")
-                        activeDevice.reboot("fastboot")
-                        val fdDev = usbManager.waitForReconnection(expectedMode = FastbootMode.FASTBOOTD)
-                        if (fdDev == null) {
-                            succeeded = false
-                            flashExecutor.addLog("✗ FastbootD reconnect timed out")
-                            return@runExclusive
-                        }
-                        activeDevice = fdDev
-                        flashExecutor.addLog("✓ Connected to FastbootD")
+                    if (isLogicalTarget && useFastbootd && usbManager.modeFlow.value == FastbootMode.BOOTLOADER &&
+                        !enterFastbootd()
+                    ) {
+                        succeeded = false
+                        return@runExclusive
                     }
 
                     val currentSlot = usbManager.deviceInfoFlow.value?.currentSlot
@@ -1968,7 +2167,9 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                             ?.takeIf { it.equals("a", true) || it.equals("b", true) }?.lowercase()
 
                     var fallbackPart: String? = null
-                    val targetPart = if (partitionStem == "super" || rawPartition.endsWith("_a", true) || rawPartition.endsWith("_b", true)) {
+                    val targetPart = if (partitionStem == "super" ||
+                        listOf("_a", "_b", "_ab").any { rawPartition.endsWith(it, true) }
+                    ) {
                         rawPartition.lowercase()
                     } else {
                         when (activeDevice.getVariable("has-slot:$partitionStem")?.lowercase()) {
@@ -2044,12 +2245,22 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                         succeeded = false
                         flashExecutor.addLog("✗ Failed $activeTarget: ${resp.payload.ifBlank { resp.type.name }}")
                     }
+                } catch (e: CancellationException) {
+                    succeeded = false
+                    cancelled = true
+                    throw e
                 } catch (e: Exception) {
                     succeeded = false
                     flashExecutor.addLog("✗ Error: ${e.message}")
                 } finally {
                     _isSinglePartitionFlashing.value = false
-                    if (succeeded) {
+                    targetChosenByUser = false
+                    if (cancelled) {
+                        val text = "Cancelled - $rawPartition may be partly written; flash it again"
+                        _singlePartitionStatusText.value = text
+                        flashExecutor.addLog("✗ $text")
+                        showWorkspaceBanner(false, text)
+                    } else if (succeeded) {
                         _singlePartitionProgressPercent.value = 100
                         _singlePartitionStatusText.value = "Flashed successfully"
                         showWorkspaceBanner(true, "Flashed $rawPartition cleanly")
@@ -2106,9 +2317,30 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         flashExecutor.addLog("Cancelling ADB sideload...")
     }
 
+    /** Stops waiting for the rebooted phone; the reboot itself was already sent. */
+    fun cancelRebootWait() {
+        rebootJob?.cancel()
+    }
+
+    /**
+     * Says how a reboot ended. The wait can come back with another mode than the one asked for (the old ADB session
+     * not dropped yet, or another boot target), so only the right one counts as connected.
+     */
+    private fun reportReboot(label: String, expected: FastbootMode?, reached: FastbootMode): Boolean {
+        val arrived = rebootArrived(expected, reached)
+        when {
+            arrived -> flashExecutor.addLog("✓ Connected ($label)")
+            reached == FastbootMode.DISCONNECTED -> showWorkspaceBanner(
+                false, "Rebooted to $label, but no USB device was seen. Some recoveries expose no USB - check the phone's screen."
+            )
+            else -> showWorkspaceBanner(false, "The phone came back as ${reached.name}, not $label.")
+        }
+        return arrived
+    }
+
     fun enterAdbSideloadMode() {
-        if (isSideloading.value) return
-        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+        if (isSideloading.value || rebootJob?.isActive == true) return
+        rebootJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             // Same lease as every other short USB action: a reboot must never land between two commands of a flash (audit D1).
             if (!UsbHub.tryAcquire("Enter sideload mode")) {
                 showWorkspaceBanner(false, "Another operation is running (${UsbHub.busyReason.value ?: "busy"}). Wait for it to finish first.")
@@ -2127,6 +2359,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     flashExecutor.addLog("Note: Enable Apply update -> Apply from ADB on target recovery")
                     return@launch
                 }
+                _rebootWaitLabel.value = "sideload"
                 val newMode = usbManager.waitForAnyReconnection(expectedMode = FastbootMode.ADB_SIDELOAD)
                 if (newMode == FastbootMode.ADB_SIDELOAD) flashExecutor.addLog("✓ Connected in Recovery ADB Sideload mode")
                 else flashExecutor.addLog("Note: Open 'Apply from ADB' on device recovery")
@@ -2134,13 +2367,20 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 val fb = usbManager.deviceFlow.value ?: return@launch
                 flashExecutor.addLog("Rebooting to Recovery...")
                 fb.reboot("recovery")
+                _rebootWaitLabel.value = "recovery"
                 val newMode = usbManager.waitForAnyReconnection(expectedMode = FastbootMode.ADB_RECOVERY)
                 if (newMode == FastbootMode.ADB_SIDELOAD) flashExecutor.addLog("✓ Connected in Recovery ADB Sideload mode")
-                else if (newMode == FastbootMode.ADB_RECOVERY) flashExecutor.addLog("✓ Connected in Recovery — enable ADB Sideload on phone")
+                else if (reportReboot("recovery", FastbootMode.ADB_RECOVERY, newMode)) {
+                    flashExecutor.addLog("Enable ADB Sideload on the phone")
+                }
             } else {
                 showWorkspaceBanner(false, "Connect device in ADB, Recovery, or Fastboot first")
             }
+            } catch (e: CancellationException) {
+                showWorkspaceBanner(false, "Stopped waiting. The phone was already told to reboot.")
+                throw e
             } finally {
+                _rebootWaitLabel.value = null
                 UsbHub.release()
             }
         }
@@ -2300,6 +2540,9 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 showWorkspaceBanner(false, msg.ifBlank { "ADB Sideload failed" })
                 false
             }
+        } catch (e: CancellationException) {
+            _sideloadProgress.update { it.copy(state = AdbSideloadState.CANCELLED, statusMessage = "Sideload cancelled") }
+            throw e
         } catch (e: Exception) {
             val err = e.message ?: "Sideload error"
             _sideloadProgress.update { it.copy(state = AdbSideloadState.FAILED, statusMessage = err) }
@@ -2332,20 +2575,18 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     for (partition in listOf("userdata", "metadata", "cache")) {
                         check(confirmed && CommandPolicy.isDestructive("erase:$partition"))
                         val response = dev.erasePartition(partition)
-                        if (!response.isSuccess) {
+                        // Like `fastboot -w` and the script runner: only userdata is mandatory (G-32).
+                        if (!response.isSuccess &&
+                            (partition == "userdata" || !FlashExecutor.isBenignMissingPartition(response.payload))
+                        ) {
                             val detail = response.payload.ifBlank { "Could not erase $partition" }
-                            val missingCache = partition == "cache" && response.payload.lowercase().let {
-                                "not found" in it || "does not exist" in it || "no such" in it || "unknown partition" in it
-                            }
-                            if (!missingCache) {
-                                flashExecutor.addLog("✗ Format data failed: $detail")
-                                showWorkspaceBanner(false, "Format failed: $detail")
-                                return@runExclusive
-                            }
+                            flashExecutor.addLog("✗ Format data failed: $detail")
+                            showWorkspaceBanner(false, "Format failed: $detail")
+                            return@runExclusive
                         }
                     }
                     flashExecutor.addLog("✓ Data formatted")
-                    showWorkspaceBanner(true, "Userdata & metadata formatted")
+                    showWorkspaceBanner(true, "User data formatted")
                 } finally {
                     _isFormattingData.value = false
                 }
@@ -2452,7 +2693,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
             showWorkspaceBanner(false, "Confirm the EDL reboot first.")
             return
         }
-        viewModelScope.launch(Dispatchers.IO + vmHandler) {
+        if (rebootJob?.isActive == true) {
+            showWorkspaceBanner(false, "Still waiting for the previous reboot - stop that wait first.")
+            return
+        }
+        rebootJob = viewModelScope.launch(Dispatchers.IO + vmHandler) {
             if (!UsbHub.tryAcquire("Reboot")) {
                 showWorkspaceBanner(false, "Another operation is running (${UsbHub.busyReason.value ?: "busy"}) - try again when it finishes")
                 return@launch
@@ -2482,9 +2727,8 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                             "recovery" -> FastbootMode.ADB_RECOVERY
                             else -> null
                         }
-                        if (usbManager.waitForAnyReconnection(expectedMode = expectedMode) != FastbootMode.DISCONNECTED) {
-                            flashExecutor.addLog("✓ Connected ($label)")
-                        }
+                        _rebootWaitLabel.value = label
+                        reportReboot(label, expectedMode, usbManager.waitForAnyReconnection(expectedMode = expectedMode))
                     }
                     return@launch
                 }
@@ -2515,16 +2759,19 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                         "recovery" -> FastbootMode.ADB_RECOVERY
                         else -> null
                     }
-                    val reconnected = usbManager.waitForAnyReconnection(expectedMode = expectedMode)
-                    if (reconnected != FastbootMode.DISCONNECTED && (expectedMode == null || expectedMode == reconnected)) {
-                        flashExecutor.addLog("✓ Connected ($label)")
+                    _rebootWaitLabel.value = label
+                    if (reportReboot(label, expectedMode, usbManager.waitForAnyReconnection(expectedMode = expectedMode))) {
                         onReconnected?.invoke()
-                    } else {
-                        showWorkspaceBanner(false, "Timed out waiting for $label")
                     }
                 }
             
-            } finally { UsbHub.release() }
+            } catch (e: CancellationException) {
+                showWorkspaceBanner(false, "Stopped waiting. The phone was already told to reboot.")
+                throw e
+            } finally {
+                _rebootWaitLabel.value = null
+                UsbHub.release()
+            }
         }
     }
 
@@ -2608,7 +2855,7 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                 val rawTrim = raw.trim()
                 if (rawTrim.isEmpty()) return@launch
                 // Second line of defence behind the UI dialog: the same policy, checked right before dispatch (audit F14).
-                if (CommandPolicy.isDestructive(rawTrim) && !confirmedDestructive) {
+                if (CommandPolicy.isDestructive(rawTrim, mode.isAdbConnected) && !confirmedDestructive) {
                     appendTerminalLine("✗ '$rawTrim' can erase data or change the partition layout. It needs explicit confirmation - nothing was sent.")
                     _commandRunnerState.update { it.copy(status = CommandRunStatus.FAILED, statusText = "Confirmation required") }
                     return@launch
@@ -2784,6 +3031,37 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
     
+                if (clean.startsWith("wipe-super", true)) {
+                    // What `fastboot wipe-super` does on a PC: send the image, then ask fastbootd to rebuild super (G-22).
+                    if (mode != FastbootMode.FASTBOOTD) {
+                        appendTerminalLine("✗ wipe-super only works in FastbootD. Run: reboot fastboot")
+                        markFailed("FastbootD required")
+                        return@launch
+                    }
+                    if (attachedUri == null) {
+                        appendTerminalLine("✗ Attach the ROM's super_empty.img first")
+                        markFailed("No file attached")
+                        return@launch
+                    }
+                    val size = if (attachedSize > 0L) attachedSize else resolveFileNameAndSize(attachedUri).second
+                    var response = dev.sendCommand("snapshot-update:cancel") { if (it.isNotBlank()) appendTerminalLine(it) }
+                    if (response.isSuccess) {
+                        response = context.contentResolver.openInputStream(attachedUri)?.use { dev.downloadData(it, size) }
+                            ?: FastbootResponse(ResponseType.ERROR, "Cannot open $attachedName")
+                    }
+                    if (response.isSuccess) {
+                        response = dev.sendCommand("update-super:super:wipe") { if (it.isNotBlank()) appendTerminalLine(it) }
+                    }
+                    if (response.isSuccess) {
+                        appendTerminalLine("✓ Super partition wiped")
+                        markSuccess("Super partition wiped")
+                    } else {
+                        appendTerminalLine("✗ wipe-super failed: ${response.payload}")
+                        markFailed("Wipe super failed")
+                    }
+                    return@launch
+                }
+
                 val wireCmd = when {
                     clean.startsWith("--set-active=", true) -> "set_active:" + clean.substring("--set-active=".length).trim()
                     clean.startsWith("--set-active ", true) -> "set_active:" + clean.substring("--set-active ".length).trim()
@@ -2803,7 +3081,6 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
                     clean.equals("reboot recovery", true) || clean.equals("reboot-recovery", true) -> "reboot-recovery"
                     clean.equals("reboot edl", true) || clean.equals("reboot-edl", true) -> "reboot-edl"
                     clean.equals("reboot emergency", true) || clean.equals("reboot-emergency", true) -> "reboot-emergency"
-                    clean.startsWith("wipe-super", true) -> "update-super:super:wipe"
                     clean.equals("snapshot-update cancel", true) || clean.equals("snapshot-update:cancel", true) -> "snapshot-update:cancel"
                     clean.startsWith("delete-logical-partition ", true) -> "delete-logical-partition:" + clean.substring("delete-logical-partition ".length).trim()
                     clean.startsWith("resize-logical-partition ", true) -> "resize-logical-partition:" + clean.substring("resize-logical-partition ".length).trim().replace(" ", ":")
@@ -2879,6 +3156,11 @@ class UniversalViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 }
+
+/** A recovery may come up straight in sideload mode, which is still the recovery that was asked for. */
+internal fun rebootArrived(expected: FastbootMode?, reached: FastbootMode): Boolean =
+    reached != FastbootMode.DISCONNECTED && (expected == null || reached == expected ||
+        (expected == FastbootMode.ADB_RECOVERY && reached == FastbootMode.ADB_SIDELOAD))
 
 internal fun findScriptSlotMismatchError(tasks: List<FlashTask>): String? {
     for (task in tasks) {

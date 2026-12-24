@@ -23,6 +23,7 @@ object FormatUtils {
     private val CLOCK_HM_24 = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
     private val CLOCK_HM_12 = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
     private val DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+    private val DAY_FORMATTER = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
 
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024) return "$bytes B"
@@ -67,6 +68,10 @@ object FormatUtils {
         val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(beijingEpochMs), BEIJING_ZONE)
         return zdt.format(CLOCK_MILLIS_24)
     }
+
+    /** Beijing calendar day, e.g. "25 Dec": a midnight target is ambiguous without it. */
+    fun formatBeijingDay(beijingEpochMs: Long): String =
+        ZonedDateTime.ofInstant(Instant.ofEpochMilli(beijingEpochMs), BEIJING_ZONE).format(DAY_FORMATTER)
 
     fun formatBeijingClockParts(
         beijingEpochMs: Long,
@@ -131,10 +136,12 @@ object FormatUtils {
         use12Hour: Boolean = true,
         localZone: ZoneId = ZoneId.systemDefault()
     ): String {
-        val localZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(midnightBeijingMs), localZone)
-        val zoneShort = localZone.rules.getOffset(Instant.ofEpochMilli(midnightBeijingMs)).id
+        val instant = Instant.ofEpochMilli(midnightBeijingMs)
+        val localZdt = ZonedDateTime.ofInstant(instant, localZone)
+        // ZoneOffset.id is "Z" for UTC.
+        val zoneShort = localZone.rules.getOffset(instant).id.let { if (it == "Z") "+00:00" else it }
         val tzName = java.util.TimeZone.getTimeZone(localZone)
-            .getDisplayName(false, java.util.TimeZone.SHORT, Locale.getDefault())
+            .getDisplayName(localZone.rules.isDaylightSavings(instant), java.util.TimeZone.SHORT, Locale.getDefault())
         val hm = localZdt.format(if (use12Hour) CLOCK_HM_12 else CLOCK_HM_24)
         return if (tzName.contains(zoneShort)) "$hm $tzName" else "$hm $tzName ($zoneShort)"
     }

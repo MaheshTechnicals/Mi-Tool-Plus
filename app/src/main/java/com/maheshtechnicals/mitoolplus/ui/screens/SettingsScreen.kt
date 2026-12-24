@@ -41,7 +41,8 @@ fun SettingsScreen(
     onThemeChange: (AppThemeMode) -> Unit,
     onRegionChange: (DataCenterRegion) -> Unit,
     onOpenWebLogin: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    signOutEnabled: Boolean = true
 ) {
     val settingsContext = LocalContext.current
     var showNoticesDialog by remember { mutableStateOf(false) }
@@ -107,6 +108,7 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = onSignOut,
+                            enabled = signOutEnabled,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
@@ -171,23 +173,11 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Default Unlock Data Center", style = MaterialTheme.typography.titleMedium)
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf(DataCenterRegion.AUTO, DataCenterRegion.GLOBAL, DataCenterRegion.INDIA).forEach { reg ->
-                        FilterChip(
-                            selected = account.region == reg,
-                            onClick = { onRegionChange(reg) },
-                            label = { Text(reg.displayName) }
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(DataCenterRegion.EUROPE, DataCenterRegion.RUSSIA, DataCenterRegion.CHINA).forEach { reg ->
+                    DataCenterRegion.entries.forEach { reg ->
                         FilterChip(
                             selected = account.region == reg,
                             onClick = { onRegionChange(reg) },

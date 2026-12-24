@@ -2,6 +2,7 @@ package com.maheshtechnicals.mitoolplus.core
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -15,6 +16,9 @@ private const val TTL_MS = 3 * 60 * 60 * 1000L
 
 private fun fetchJson(context: Context, name: String, forceRefresh: Boolean, valid: (String) -> Boolean): String =
     fetchJsonFrom(context, name, listOf("$API_BASE/$name"), forceRefresh, valid)
+
+/** `optString` that reads JSON `null` as empty: Android's org.json would otherwise return the text "null". */
+private fun JSONObject.str(key: String): String = if (isNull(key)) "" else optString(key)
 
 /** Tries each URL in turn, caches the first valid answer and falls back to the cached copy when offline. */
 private fun fetchJsonFrom(context: Context, name: String, urls: List<String>, forceRefresh: Boolean, valid: (String) -> Boolean): String {
@@ -86,8 +90,39 @@ object RecoveryCatalog {
 
     suspend fun load(context: Context, forceRefresh: Boolean = false): List<RecoveryDevice> = withContext(Dispatchers.IO) {
         memory?.takeIf { !forceRefresh }?.let { return@withContext it }
-        parse(fetchJson(context, "recoveries.json", forceRefresh) { parse(it).isNotEmpty() }).also { memory = it }
+        val devices = parse(fetchJson(context, "recoveries.json", forceRefresh) { parse(it).isNotEmpty() })
+        // Best effort: without the ROM list the recoveries still work, only some devices lack a name.
+        val roms = try {
+            RomCatalog.load(context)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+        fillNames(devices, roms).also { if (roms.isNotEmpty()) memory = it }
     }
+
+    /**
+     * OrangeFox records carry no name or brand and PBRP ones no name: take them from the Xiaomi ROM feed, so those
+     * phones show under the Xiaomi filter and can be found by their marketing name.
+     */
+    internal fun fillNames(devices: List<RecoveryDevice>, roms: List<MiRom>): List<RecoveryDevice> {
+        // "lmi_eea_global" is a regional build of "lmi"; "sweet_k6a_global" is a different phone from "sweet".
+        val names = HashMap<String, LinkedHashSet<String>>()
+        for (r in roms.distinctBy { it.codename }.sortedBy { it.codename }) {
+            val name = r.name.replace(REGION_NAME, "").trim()
+            if (name.isNotEmpty()) names.getOrPut(r.codename.lowercase().replace(REGION_CODENAME, "")) { LinkedHashSet() }.add(name)
+        }
+        return devices.map { d ->
+            val known = names[d.codename.lowercase()]
+            if (known == null || d.name.isNotBlank() || (d.brand.isNotBlank() && !d.isXiaomi)) d
+            else d.copy(name = known.take(3).joinToString(" / "), brand = d.brand.ifBlank { "Xiaomi" })
+        }.sortedWith(ORDER)
+    }
+
+    private val REGION_NAME = Regex(" (China|Global|EEA|Russia|Taiwan|Indonesia|Turkey|India|Japan|Singapore|Korea)$")
+    private val REGION_CODENAME = Regex("(_(in_rf|in_fk|eea|ru|tw|id|tr|in|jp|sg|kr|india|lte_ct))?_global$")
+    private val ORDER = compareByDescending<RecoveryDevice> { it.isXiaomi }.thenBy { it.codename }
 
     fun parse(text: String): List<RecoveryDevice> {
         val devices = JSONObject(text).optJSONObject("devices") ?: return emptyList()
@@ -98,51 +133,51 @@ object RecoveryCatalog {
             var name = ""; var brand = ""
 
             d.optJSONObject("twrp")?.let { t ->
-                name = t.optString("name"); brand = t.optString("brand")
-                val file = t.optString("filename")
+                name = t.str("name"); brand = t.str("brand")
+                val file = t.str("filename")
                 if (file.isNotBlank()) {
-                    val page = t.optString("page")
+                    val page = t.str("page")
                     builds += RecoveryBuild(
-                        source = "TWRP", version = t.optString("version"), channel = "Official", fileName = file,
-                        sizeBytes = t.optLong("size", 0), md5 = "", date = t.optString("date").take(10),
+                        source = "TWRP", version = t.str("version"), channel = "Official", fileName = file,
+                        sizeBytes = t.optLong("size", 0), md5 = "", date = t.str("date").take(10),
                         // dl.twrp.me serves the file directly when the release page is the Referer.
                         link = "https://dl.twrp.me/$code/$file", referer = page.ifBlank { "https://dl.twrp.me/$code/" },
-                        infoPage = t.optString("info").ifBlank { null }
+                        infoPage = t.str("info").ifBlank { null }
                     )
                 }
             }
             d.optJSONObject("orangefox")?.let { o ->
                 for (ch in listOf("stable", "beta")) {
                     val b = o.optJSONObject(ch) ?: continue
-                    val mirror = b.optJSONObject("mirrors")?.let { m -> m.keys().asSequence().firstOrNull()?.let { m.optString(it) } }
-                    val link = mirror?.takeIf { it.isNotBlank() } ?: b.optString("download")
-                    if (b.optString("filename").isBlank() || link.isBlank()) continue
-                    val variant = b.optString("variant").takeIf { it.isNotBlank() && it != "default" }
+                    val mirror = b.optJSONObject("mirrors")?.let { m -> m.keys().asSequence().firstOrNull()?.let { m.str(it) } }
+                    val link = mirror?.takeIf { it.isNotBlank() } ?: b.str("download")
+                    if (b.str("filename").isBlank() || link.isBlank()) continue
+                    val variant = b.str("variant").takeIf { it.isNotBlank() && it != "default" }
                     builds += RecoveryBuild(
-                        source = "OrangeFox", version = b.optString("version") + (variant?.let { " ($it)" } ?: ""),
-                        channel = if (ch == "stable") "Stable" else "Beta", fileName = b.optString("filename"),
-                        sizeBytes = b.optLong("size", 0), md5 = b.optString("md5").lowercase(),
-                        date = b.optString("date").take(10), link = link, archived = b.optBoolean("archived"),
-                        infoPage = b.optString("page").ifBlank { null }
+                        source = "OrangeFox", version = b.str("version") + (variant?.let { " ($it)" } ?: ""),
+                        channel = if (ch == "stable") "Stable" else "Beta", fileName = b.str("filename"),
+                        sizeBytes = b.optLong("size", 0), md5 = b.str("md5").lowercase(),
+                        date = b.str("date").take(10), link = link, archived = b.optBoolean("archived"),
+                        infoPage = b.str("page").ifBlank { null }
                     )
                 }
             }
             d.optJSONObject("pbrp")?.let { p ->
-                if (name.isBlank()) brand = p.optString("vendor").replaceFirstChar { it.uppercase() }
-                val file = p.optString("filename")
-                if (file.isNotBlank() && p.optString("download").isNotBlank()) {
+                if (name.isBlank()) brand = p.str("vendor").replaceFirstChar { it.uppercase() }
+                val file = p.str("filename")
+                if (file.isNotBlank() && p.str("download").isNotBlank()) {
                     builds += RecoveryBuild(
-                        source = "PBRP", version = p.optString("version").takeIf { it.isNotBlank() && it != "null" }
+                        source = "PBRP", version = p.str("version").takeIf { it.isNotBlank() && it != "null" }
                             ?: Regex("PBRP-[^-]+-([\\d.]+)").find(file)?.groupValues?.get(1).orEmpty(),
                         channel = if (file.contains("BETA", true)) "Beta" else "Official", fileName = file,
-                        sizeBytes = p.optLong("size", 0), md5 = p.optString("md5").lowercase(),
-                        date = p.optString("date").take(10), link = p.optString("download")
+                        sizeBytes = p.optLong("size", 0), md5 = p.str("md5").lowercase(),
+                        date = p.str("date").take(10), link = p.str("download")
                     )
                 }
             }
             if (builds.isNotEmpty()) out += RecoveryDevice(code, name, brand, builds.sortedBy { sourceRank(it.source) })
         }
-        return out.sortedWith(compareByDescending<RecoveryDevice> { it.isXiaomi }.thenBy { it.codename })
+        return out.sortedWith(ORDER)
     }
 
     /** Every file the catalog knows, used to recognise earlier downloads after an app restart. */
@@ -196,14 +231,14 @@ object RootCatalog {
         val arr = o.optJSONArray("assets")
         val assets = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
             val a = arr!!.getJSONObject(i)
-            val name = a.optString("name"); val url = a.optString("download")
+            val name = a.str("name"); val url = a.str("download")
             if (name.isBlank() || url.isBlank() || !name.endsWith(".apk", true)) null
-            else RootAsset(name, a.optLong("size"), url, a.optLong("downloads"), a.optString("sha256"))
+            else RootAsset(name, a.optLong("size"), url, a.optLong("downloads"), a.str("sha256"))
         }
         if (assets.isEmpty()) return null
         return RootRelease(
-            o.optString("tag"), o.optString("version").ifBlank { o.optString("tag") }, o.optBoolean("prerelease"),
-            o.optString("published"), o.optString("page"), o.optString("changelog"), assets
+            o.str("tag"), o.str("version").ifBlank { o.str("tag") }, o.optBoolean("prerelease"),
+            o.str("published"), o.str("page"), o.str("changelog"), assets
         )
     }
 
@@ -215,7 +250,7 @@ object RootCatalog {
             val stable = release(o.optJSONObject("stable")) ?: release(o.optJSONObject("latest"))?.takeIf { !it.prerelease }
             val pre = release(o.optJSONObject("prerelease"))
             if (stable == null && pre == null) continue
-            out += RootManager(key, o.optString("name", key), o.optString("kind"), o.optString("repo"), o.optString("homepage"), stable, pre)
+            out += RootManager(key, o.str("name").ifBlank { key }, o.str("kind"), o.str("repo"), o.str("homepage"), stable, pre)
         }
         // Magisk first (most popular), then the rest alphabetically.
         return out.sortedWith(compareBy({ if (it.key == "magisk") 0 else 1 }, { it.name.lowercase() }))
@@ -225,15 +260,18 @@ object RootCatalog {
         listOfNotNull(m.stable, m.prerelease).flatMap { r -> r.assets.map { m.item(r, it) } }
     }
 
+    private val WEAR_TOKEN = Regex("(?<![a-z0-9])wear(os)?(?![a-z0-9])", RegexOption.IGNORE_CASE)
+
     /** ABI tokens an asset name declares (exact tokens, so "x86" never matches "x86_64"). */
     internal fun abisOf(name: String): Set<String> {
         val n = name.lowercase()
         val out = HashSet<String>()
-        Regex("""(?<![a-z0-9])(arm64-v8a|arm64|aarch64|armeabi-v7a|armv7a?|arm32|x86_64|x86-64|amd64|x64|x86|i686)(?![a-z0-9])""").findAll(n).forEach {
+        Regex("""(?<![a-z0-9])(arm64-v8a|arm64|aarch64|armeabi-v7a|armv7a?|arm32|riscv64|x86_64|x86-64|amd64|x64|x86|i686)(?![a-z0-9])""").findAll(n).forEach {
             out += when (it.value) {
                 "arm64-v8a", "arm64", "aarch64" -> "arm64-v8a"
                 "armeabi-v7a", "armv7", "armv7a", "arm32" -> "armeabi-v7a"
                 "x86_64", "x86-64", "amd64", "x64" -> "x86_64"
+                "riscv64" -> "riscv64"
                 else -> "x86"
             }
         }
@@ -245,7 +283,8 @@ object RootCatalog {
      * supports, or is declared universal, is chosen; anything ambiguous returns null so the user picks manually.
      */
     fun bestAsset(assets: List<RootAsset>, supported: List<String> = Build.SUPPORTED_ABIS.toList()): RootAsset? {
-        val usable = assets.filter { !it.name.contains("spoofed", true) }
+        // Spoofed and Wear OS builds are never the recommended one for a phone.
+        val usable = assets.filter { !it.name.contains("spoofed", true) && !WEAR_TOKEN.containsMatchIn(it.name) }
         for (abi in supported) usable.firstOrNull { abi in abisOf(it.name) }?.let { return it }
         usable.firstOrNull { it.name.contains("universal", true) }?.let { return it }
         // A single APK with no ABI token at all is not ambiguous.
@@ -294,7 +333,6 @@ object ModuleCatalog {
     internal fun safeTime(d: Double): Long = d.takeIf { !it.isNaN() && it in 0.0..4_102_444_800.0 }?.toLong() ?: 0L
 
     private fun strings(a: org.json.JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.getString(it) }
-    private fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
 
     fun parse(text: String): List<ModuleInfo> {
         val arr = JSONObject(text).optJSONArray("modules") ?: return emptyList()
@@ -305,23 +343,24 @@ object ModuleCatalog {
             val va = o.optJSONArray("versions")
             val versions = (0 until (va?.length() ?: 0)).mapNotNull { j ->
                 val v = va!!.getJSONObject(j)
-                val zip = str(v, "zipUrl")
-                if (!zip.startsWith("https://", true)) null else ModuleVersion(str(v, "version"), v.optLong("versionCode"), zip, safeTime(v.optDouble("timestamp", 0.0)), str(v, "changelog"))
+                val zip = v.str("zipUrl")
+                if (!zip.startsWith("https://", true)) null else ModuleVersion(v.str("version"), v.optLong("versionCode"), zip, safeTime(v.optDouble("timestamp", 0.0)), v.str("changelog"))
             }.sortedByDescending { it.timestamp }
             if (versions.isEmpty()) continue
             out += ModuleInfo(
-                id = o.optString("id"), name = o.optString("name").ifBlank { o.optString("id") }, author = str(o, "author"),
-                description = str(o, "description").trim(), version = str(o, "version"), versionCode = o.optLong("versionCode"),
+                id = o.str("id"), name = o.str("name").ifBlank { o.str("id") }, author = o.str("author"),
+                description = o.str("description").trim(), version = o.str("version"), versionCode = o.optLong("versionCode"),
                 sizeBytes = o.optLong("size"), stars = o.optInt("stars"), updated = safeTime(o.optDouble("timestamp", 0.0)),
-                added = safeTime(o.optDouble("added", 0.0)), verified = o.optBoolean("verified"), license = str(o, "license"),
+                added = safeTime(o.optDouble("added", 0.0)), verified = o.optBoolean("verified"), license = o.str("license"),
                 minApi = o.optInt("minApi"), maxApi = o.optInt("maxApi"),
                 features = (o.optJSONObject("features")?.keys()?.asSequence()?.filter { o.getJSONObject("features").optBoolean(it) }?.toList() ?: emptyList()),
-                categories = strings(o.optJSONArray("categories")), readme = str(o, "readme"), support = str(o, "support"),
-                donate = str(o, "donate"), homepage = str(o, "homepage"), versions = versions
+                categories = strings(o.optJSONArray("categories")), readme = o.str("readme"), support = o.str("support"),
+                donate = o.str("donate"), homepage = o.str("homepage"), versions = versions
             )
           } catch (e: Exception) { /* one malformed record must not hide the rest of the catalog */ }
         }
-        return out
+        // The id is the list key, so it must be present and unique.
+        return out.filter { it.id.isNotBlank() }.distinctBy { it.id }
     }
 
     fun allItems(mods: List<ModuleInfo>): List<DlItem> = mods.flatMap { m -> m.versions.map { m.item(it) } }
@@ -342,6 +381,14 @@ object ModuleCatalog {
             Sort.NAME -> list.sortedBy { it.name.lowercase() }
         }
     }
+}
+
+private val RAW_GITHUB = Regex("""https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/(.+)""", RegexOption.IGNORE_CASE)
+
+/** The GitHub page that renders a raw.githubusercontent.com file (any branch or tag); other links are unchanged. */
+internal fun readmePageUrl(url: String): String {
+    val (owner, repo, path) = RAW_GITHUB.matchEntire(url.trim())?.destructured ?: return url
+    return "https://github.com/$owner/$repo/blob/${path.removePrefix("refs/heads/").removePrefix("refs/tags/")}"
 }
 
 /** Last path segment of a URL, percent-decoded (a literal '+' stays a '+'), never throwing, always a single safe component. */

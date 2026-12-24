@@ -169,6 +169,7 @@ class FastbootSimulatedDevice(
         partition: String,
         infoCallback: (String) -> Unit
     ): FastbootResponse = withContext(Dispatchers.IO) {
+        commands.add("erase:$partition")
         FastbootResponse(ResponseType.OKAY, "Erasing '$partition' OKAY")
     }
 

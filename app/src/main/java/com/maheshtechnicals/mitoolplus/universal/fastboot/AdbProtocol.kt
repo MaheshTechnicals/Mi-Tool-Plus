@@ -10,6 +10,8 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import com.maheshtechnicals.mitoolplus.data.model.MiAssistantDeviceInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -32,6 +34,10 @@ import javax.crypto.Cipher
 object AdbConstants {
     /** A recovery that sends nothing for this long during a Mi-Assistant sideload is treated as gone. */
     const val SIDELOAD_IDLE_LIMIT_MS = 15 * 60_000L
+    /** Sideload reads are sliced this short so that a cancel is noticed (and the stream closed) at once. */
+    const val SIDELOAD_READ_SLICE_MS = 1_500
+    /** How long recovery may take to acknowledge one `A_WRTE`. */
+    const val SIDELOAD_ACK_TIMEOUT_MS = 15_000L
     /** adbd negotiates at most 1 MiB of payload; anything larger is a corrupt header (was 16 MiB). */
     const val MAX_INBOUND_PAYLOAD = 4 * 1024 * 1024
     const val A_SYNC = 0x434e5953
@@ -113,6 +119,13 @@ data class AdbMessage(
     }
 
     companion object {
+        /**
+         * adbd reads in fixed 16 KiB requests, so a host payload that ends exactly on a packet boundary needs a
+         * zero-length packet to complete the device's read (AOSP docs/dev/zero_length_packet.md).
+         */
+        fun needsZeroLengthPacket(length: Int, maxPacketSize: Int): Boolean =
+            length > 0 && maxPacketSize > 0 && length % maxPacketSize == 0
+
         fun computeChecksum(payload: ByteArray): Int {
             var sum = 0
             for (b in payload) {
@@ -185,6 +198,42 @@ data class AdbMessage(
             return AdbBannerInfo(mode = mode, productName = friendlyName, rawBanner = clean, properties = propMap)
         }
     }
+}
+
+/**
+ * The `shell,v2` stream protocol: `[id:1][length:4 LE][data]` packets, carried in any number of `A_WRTE` payloads.
+ * It is the only shell service that reports the command's exit status.
+ */
+internal object AdbShellProtocol {
+    private const val ID_STDOUT = 1
+    private const val ID_STDERR = 2
+    private const val ID_EXIT = 3
+    private const val HEADER_SIZE = 5
+
+    class Result(val output: ByteArray, val exitCode: Int?)
+
+    /** stdout and stderr stay in arrival order; a truncated last packet keeps what did arrive. */
+    fun decode(stream: ByteArray): Result {
+        val output = java.io.ByteArrayOutputStream()
+        var exitCode: Int? = null
+        var pos = 0
+        while (pos + HEADER_SIZE <= stream.size) {
+            val id = stream[pos].toInt() and 0xFF
+            val declared = ByteBuffer.wrap(stream, pos + 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            val start = pos + HEADER_SIZE
+            val length = if (declared < 0) stream.size - start else minOf(declared, stream.size - start)
+            when (id) {
+                ID_STDOUT, ID_STDERR -> output.write(stream, start, length)
+                ID_EXIT -> if (length >= 1) exitCode = stream[start].toInt() and 0xFF
+            }
+            pos = start + length
+        }
+        return Result(output.toByteArray(), exitCode)
+    }
+
+    /** True when the CNXN banner lists `shell_v2` in its `features=` property. */
+    fun isSupported(bannerProps: Map<String, String>): Boolean =
+        bannerProps["features"]?.split(',')?.any { it.trim() == "shell_v2" } == true
 }
 
 object AdbRsaKeyManager {
@@ -444,6 +493,12 @@ class AdbUsbDevice(
         return offset == length
     }
 
+    private fun writePayload(bytes: ByteArray, length: Int, timeoutMs: Int): Boolean {
+        if (!writeRawOut(bytes, length, timeoutMs)) return false
+        if (!AdbMessage.needsZeroLengthPacket(length, outEndpoint.maxPacketSize)) return true
+        return connection.bulkTransfer(outEndpoint, ByteArray(0), 0, timeoutMs) >= 0
+    }
+
     /**
      * In AOSP ADB USB transport (`transport_usb.cpp`), header (24 bytes) and payload must be
      * submitted as distinct USB bulk transfers so FunctionFS gadgets never truncate payloads.
@@ -453,7 +508,7 @@ class AdbUsbDevice(
         val hdr = msg.headerBytes()
         if (!writeRawOut(hdr, hdr.size, timeoutMs)) return false
         if (msg.payload.isNotEmpty()) {
-            if (!writeRawOut(msg.payload, msg.payload.size, timeoutMs)) return false
+            if (!writePayload(msg.payload, msg.payload.size, timeoutMs)) return false
         }
         return true
     }
@@ -480,7 +535,7 @@ class AdbUsbDevice(
         hdrBuf.putInt(command xor -0x1)
         if (!writeRawOut(hdrBuf.array(), 24, timeoutMs)) return false
         if (length > 0) {
-            if (!writeRawOut(buffer, length, timeoutMs)) return false
+            if (!writePayload(buffer, length, timeoutMs)) return false
         }
         return true
     }
@@ -503,8 +558,10 @@ class AdbUsbDevice(
 
             if (!isDevicePresent()) return ReadOutcome.IoError
             val startMs = System.currentTimeMillis()
+            // Only headers come through here: one whole packet is asked for, and the 24-byte short packet ends it.
+            val request = minOf(rxChunkBuf.size, maxOf(inEndpoint.maxPacketSize, len - got))
             val n = try {
-                connection.bulkTransfer(inEndpoint, rxChunkBuf, rxChunkBuf.size, timeoutMs)
+                connection.bulkTransfer(inEndpoint, rxChunkBuf, request, timeoutMs)
             } catch (_: Exception) {
                 -1
             }
@@ -565,8 +622,11 @@ class AdbUsbDevice(
             if (System.currentTimeMillis() >= payloadDeadline) return ReadOutcome.Timeout
             if (!isDevicePresent()) return ReadOutcome.IoError
             val startMs = System.currentTimeMillis()
+            // Exactly what is missing, as the AOSP host does: adbd sends no zero-length packet, so a larger request never
+            // completes when the payload ends on a packet boundary, and the bytes already received are lost on timeout.
+            val request = minOf(rxChunkBuf.size, len - got)
             val n = try {
-                connection.bulkTransfer(inEndpoint, rxChunkBuf, rxChunkBuf.size, timeoutMs)
+                connection.bulkTransfer(inEndpoint, rxChunkBuf, request, timeoutMs)
             } catch (_: Exception) {
                 -1
             }
@@ -601,6 +661,26 @@ class AdbUsbDevice(
 
     private fun sendClose(localId: Int, remoteId: Int) {
         sendPacket(AdbMessage.create(AdbConstants.A_CLSE, localId, remoteId), 2000)
+    }
+
+    private enum class WriteAck { ACKED, CLOSED, CANCELLED, TIMEOUT, USB_ERROR }
+
+    /** Waits for the `A_OKAY` that must precede the next `A_WRTE` on stream [localId]; other streams are skipped. */
+    private fun awaitWriteAck(localId: Int, isCancelled: () -> Boolean): WriteAck {
+        val deadline = System.currentTimeMillis() + AdbConstants.SIDELOAD_ACK_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (isCancelled()) return WriteAck.CANCELLED
+            if (closed) return WriteAck.USB_ERROR
+            val pkt = when (val outcome = readPacketOutcome(AdbConstants.SIDELOAD_READ_SLICE_MS)) {
+                is ReadOutcome.Packet -> outcome.message
+                is ReadOutcome.Timeout -> continue
+                is ReadOutcome.IoError -> return WriteAck.USB_ERROR
+            }
+            if (pkt.arg1 != localId) continue
+            if (pkt.command == AdbConstants.A_OKAY) return WriteAck.ACKED
+            if (pkt.command == AdbConstants.A_CLSE) return WriteAck.CLOSED
+        }
+        return WriteAck.TIMEOUT
     }
 
     suspend fun connectHandshake(
@@ -645,6 +725,8 @@ class AdbUsbDevice(
             var consecIoErrors = 0
 
             while (System.currentTimeMillis() < deadline && !closed && isDevicePresent()) {
+                // A replaced probe must stop here, or it keeps prompting the target and fights the new one for the interface.
+                currentCoroutineContext().ensureActive()
                 if (authStage == 0 && cnxnRetryStage < 2 && System.currentTimeMillis() >= nextCnxnRetryAt) {
                     val pktToSend = if (cnxnRetryStage == 0) primaryCnxn else compactCnxn
                     cnxnRetryStage++
@@ -739,9 +821,14 @@ class AdbUsbDevice(
             }
 
             // Wait briefly for OKAY or CLSE; USB drop here means kernel initiated reboot
-            try {
-                readPacket(800)
-            } catch (_: Exception) {}
+            val deadline = System.currentTimeMillis() + 1_500L
+            while (System.currentTimeMillis() < deadline && !closed) {
+                val pkt = readPacket(800) ?: break
+                if (pkt.arg1 != localId) continue
+                // CLSE with no remote stream id: adbd refused to open the service, nothing will reboot.
+                if (pkt.command == AdbConstants.A_CLSE && pkt.arg0 == 0) return@withLock false
+                break
+            }
             true
         }
     }
@@ -773,12 +860,15 @@ class AdbUsbDevice(
         ioMutex.withLock {
             if (closed || !isAuthorized) return@withLock Pair(false, "ADB device not connected")
             val localId = nextLocalStreamId.getAndIncrement()
-            val service = when {
-                clean.startsWith("shell:") -> clean
-                clean.startsWith("shell ") -> "shell:" + clean.removePrefix("shell ").trim()
-                clean == "shell" -> "shell:"
-                else -> "shell:$clean"
+            val shellCommand = when {
+                clean.startsWith("shell:") -> clean.removePrefix("shell:")
+                clean.startsWith("shell ") -> clean.removePrefix("shell ").trim()
+                clean == "shell" -> ""
+                else -> clean
             }
+            // The legacy `shell:` service has no exit status, so a failed command would be reported as succeeded.
+            val useShellV2 = shellCommand.isNotEmpty() && AdbShellProtocol.isSupported(bannerProps)
+            val service = if (useShellV2) "shell,v2,raw:$shellCommand" else "shell:$shellCommand"
             val openMsg = AdbMessage.create(AdbConstants.A_OPEN, localId, 0, "$service\u0000".toByteArray(Charsets.UTF_8))
             if (!sendPacket(openMsg, 3000)) {
                 close()
@@ -818,8 +908,11 @@ class AdbUsbDevice(
                 }
             }
             // Decode once, so a multi-byte character split across two packets survives.
-            val text = String(out.toByteArray(), Charsets.UTF_8).trim()
+            val shell = if (useShellV2) AdbShellProtocol.decode(out.toByteArray()) else null
+            val text = String(shell?.output ?: out.toByteArray(), Charsets.UTF_8).trim()
+            val exitCode = shell?.exitCode ?: 0
             when {
+                finished && opened && exitCode != 0 -> Pair(false, text.ifEmpty { "Command failed (exit code $exitCode)" })
                 finished && opened -> Pair(true, text.ifEmpty { "Command completed" })
                 finished -> Pair(false, "Command rejected by the device")
                 lost || closed -> Pair(false, text.ifEmpty { "Command failed: USB connection lost" })
@@ -895,6 +988,7 @@ class AdbUsbDevice(
                             return@withLock Pair(false, "USB connection lost starting sideload")
                         }
                     }
+                    if (pkt.arg1 != localId) continue   // left-over packets of an earlier stream
                     when (pkt.command) {
                         AdbConstants.A_OKAY -> {
                             remoteId = pkt.arg0
@@ -967,6 +1061,7 @@ class AdbUsbDevice(
                         }
                     }
                     lastActivityMs = System.currentTimeMillis()
+                    if (pkt.arg1 != localId) continue
 
                     when (pkt.command) {
                         AdbConstants.A_CLSE -> {
@@ -1029,7 +1124,7 @@ class AdbUsbDevice(
                                 if (r <= 0) break
                             }
                             val actualRead = bb.position()
-                            if (actualRead <= 0) {
+                            if (actualRead < toRead) {
                                 sendClose(localId, remoteId)
                                 return@withLock Pair(false, "Unexpected EOF reading ZIP block $blockIdx")
                             }
@@ -1044,30 +1139,24 @@ class AdbUsbDevice(
                                 }
 
                                 // Wait for A_OKAY before sending next slice
-                                var gotAck = false
-                                val ackDeadline = System.currentTimeMillis() + 15_000L
-                                while (System.currentTimeMillis() < ackDeadline && !closed && !isCancelled()) {
-                                    val ack = when (val ackOut = readPacketOutcome(1500)) {
-                                        is ReadOutcome.Packet -> ackOut.message
-                                        is ReadOutcome.Timeout -> continue
-                                        is ReadOutcome.IoError -> {
-                                            close()
-                                            return@withLock Pair(false, "USB connection lost during sideload")
-                                        }
+                                when (awaitWriteAck(localId, isCancelled)) {
+                                    WriteAck.ACKED, WriteAck.CANCELLED -> Unit
+                                    WriteAck.USB_ERROR -> {
+                                        close()
+                                        return@withLock Pair(false, "USB connection lost during sideload")
                                     }
-                                    if (ack.command == AdbConstants.A_OKAY) {
-                                        gotAck = true
-                                        break
-                                    } else if (ack.command == AdbConstants.A_CLSE) {
+                                    WriteAck.CLOSED -> {
                                         sendClose(localId, remoteId)
                                         return@withLock Pair(false, "Recovery closed sideload during transfer")
                                     }
-                                }
-                                if (!gotAck && !isCancelled()) {
-                                    return@withLock Pair(false, "Timed out waiting for sideload ACK")
+                                    WriteAck.TIMEOUT -> {
+                                        sendClose(localId, remoteId)
+                                        return@withLock Pair(false, "Timed out waiting for sideload ACK")
+                                    }
                                 }
                                 sentInBlock += sliceLen
                             }
+                            if (isCancelled()) break   // the block is incomplete; the stream is closed below
 
                             if (seenBlocks != null) {
                                 val bIdxInt = blockIdx.toInt()
@@ -1150,6 +1239,7 @@ class AdbUsbDevice(
                 is ReadOutcome.IoError -> return Pair(false, "USB connection lost during sideload open")
                 is ReadOutcome.Packet -> {
                     val pkt = outcome.message
+                    if (pkt.arg1 != localId) continue
                     if (pkt.command == AdbConstants.A_OKAY) {
                         remoteId = pkt.arg0
                         break
@@ -1178,24 +1268,19 @@ class AdbUsbDevice(
             if (!sendPacketSlice(AdbConstants.A_WRTE, localId, remoteId, buf, n, 10_000)) {
                 return Pair(false, "USB write failed during sideload")
             }
-            var gotAck = false
-            val ackDeadline = System.currentTimeMillis() + 15_000L
-            while (System.currentTimeMillis() < ackDeadline && !closed && !isCancelled()) {
-                when (val outcome = readPacketOutcome(1500)) {
-                    is ReadOutcome.Timeout -> continue
-                    is ReadOutcome.IoError -> return Pair(false, "USB connection lost waiting for sideload ACK")
-                    is ReadOutcome.Packet -> {
-                        val ack = outcome.message
-                        if (ack.command == AdbConstants.A_OKAY) {
-                            gotAck = true
-                            break
-                        } else if (ack.command == AdbConstants.A_CLSE) {
-                            return Pair(false, "Recovery aborted sideload")
-                        }
-                    }
+            when (awaitWriteAck(localId, isCancelled)) {
+                WriteAck.ACKED -> Unit
+                WriteAck.CANCELLED -> {
+                    sendClose(localId, remoteId)
+                    return Pair(false, "Sideload cancelled")
+                }
+                WriteAck.USB_ERROR -> return Pair(false, "USB connection lost waiting for sideload ACK")
+                WriteAck.CLOSED -> return Pair(false, "Recovery aborted sideload")
+                WriteAck.TIMEOUT -> {
+                    sendClose(localId, remoteId)
+                    return Pair(false, "Sideload ACK timeout")
                 }
             }
-            if (!gotAck) return Pair(false, "Sideload ACK timeout")
 
             sentTotal += n
             speedBytes += n
@@ -1298,14 +1383,21 @@ class AdbUsbDevice(
         }
         val props = bannerProps
         suspend fun q(cmd: String): String = runRecoveryQuery("$cmd:", timeoutMs = 4_000).getOrDefault("")
+        val device = q("getdevice")
+        val version = q("getversion")
+        val serial = q("getsn")
+        // A lost or silent device must not become "loaded" blank data that then goes into official validation.
+        if (device.isBlank() && version.isBlank() && serial.isBlank()) {
+            error("Recovery did not answer the device information queries. Reconnect in Mi-Assistant mode and try again.")
+        }
         MiAssistantDeviceInfo(
             isLoaded = true,
             model = props["ro.product.model"].orEmpty(),
             productDevice = props["ro.product.device"].orEmpty(),
             productName = props["ro.product.name"].orEmpty(),
-            device = q("getdevice").ifBlank { props["ro.product.device"].orEmpty() },
-            version = q("getversion"),
-            serialNumber = q("getsn"),
+            device = device.ifBlank { props["ro.product.device"].orEmpty() },
+            version = version,
+            serialNumber = serial,
             codebase = q("getcodebase"),
             branch = q("getbranch"),
             language = q("getlanguage"),
@@ -1335,9 +1427,10 @@ class AdbUsbDevice(
                 openSeekableChannel = { null to channel },
                 isCancelled = isCancelled,
                 onProgress = { p ->
-                    val phaseLabel = if (p.state == AdbSideloadState.INSTALLING_ON_DEVICE) "Step 2/2 · Installing" else "Step 1/2 · Transferring"
-                    val frac = if (p.state == AdbSideloadState.INSTALLING_ON_DEVICE) 0.5f + (p.percent / 200f) else (p.percent / 200f)
-                    onProgress(phaseLabel, frac.coerceIn(0f, 1f))
+                    // Without a token the recovery reports no install progress: the fraction is the transfer alone.
+                    val installing = p.state == AdbSideloadState.INSTALLING_ON_DEVICE || p.state == AdbSideloadState.COMPLETED
+                    val phaseLabel = if (installing) "Step 2/2 · Installing" else "Step 1/2 · Transferring"
+                    onProgress(phaseLabel, (p.percent / 100f).coerceIn(0f, 1f))
                 }
             )
             return@withContext if (pair.first) Result.success(pair.second) else Result.failure(RuntimeException(pair.second))
@@ -1363,124 +1456,182 @@ class AdbUsbDevice(
                 var phase = 1
                 var finalMessage = ""
                 var remoteId = 0
-                var idleMs = 0L
+                var streamClosed = false
                 val readBuf = ByteBuffer.allocate(chunkSize)
                 val packetBuf = ByteArray(maxChunk)
 
-                while (!closed && !isCancelled()) {
-                    val pkt = when (val outcome = readPacketOutcome(60_000)) {
-                        is ReadOutcome.Packet -> { idleMs = 0L; outcome.message }
-                        is ReadOutcome.Timeout -> {
-                            idleMs += 60_000L
-                            if (idleMs >= AdbConstants.SIDELOAD_IDLE_LIMIT_MS) error("Recovery stopped responding during the Mi-Assistant sideload")
+                fun closeStream(peerId: Int = remoteId) {
+                    if (streamClosed || peerId == 0) return
+                    streamClosed = true
+                    sendClose(localId, peerId)
+                }
+
+                try {
+                    var lastActivityMs = System.currentTimeMillis()
+                    var ioErrors = 0
+                    while (!closed && !isCancelled()) {
+                        val pkt = when (val outcome = readPacketOutcome(AdbConstants.SIDELOAD_READ_SLICE_MS)) {
+                            is ReadOutcome.Packet -> {
+                                ioErrors = 0
+                                lastActivityMs = System.currentTimeMillis()
+                                outcome.message
+                            }
+                            is ReadOutcome.Timeout -> {
+                                ioErrors = 0
+                                if (System.currentTimeMillis() - lastActivityMs >= AdbConstants.SIDELOAD_IDLE_LIMIT_MS) {
+                                    error("Recovery stopped responding during the Mi-Assistant sideload")
+                                }
+                                continue
+                            }
+                            is ReadOutcome.IoError -> {
+                                if (!isDevicePresent() || ++ioErrors >= 3) error("USB connection lost during Mi-Assistant sideload")
+                                continue
+                            }
+                        }
+                        if (pkt.arg1 != localId) continue
+
+                        if (pkt.command == AdbConstants.A_CLSE) {
+                            if (pkt.payload.isNotEmpty() && finalMessage.isBlank()) {
+                                finalMessage = String(pkt.payload, Charsets.UTF_8).trimEnd('\u0000')
+                            }
+                            closeStream(if (pkt.arg0 != 0) pkt.arg0 else remoteId)
+                            break
+                        }
+                        if (pkt.command == AdbConstants.A_OKAY) {
+                            if (pkt.arg0 != 0) remoteId = pkt.arg0
+                            sendOkay(localId, remoteId)
                             continue
                         }
-                        is ReadOutcome.IoError -> error("USB connection lost during Mi-Assistant sideload")
-                    }
-                    if (pkt.arg1 != localId) continue
-
-                    if (pkt.command == AdbConstants.A_CLSE) {
-                        if (pkt.payload.isNotEmpty() && finalMessage.isBlank()) {
-                            finalMessage = String(pkt.payload, Charsets.UTF_8).trimEnd('\u0000')
-                        }
-                        sendClose(localId, if (pkt.arg0 != 0) pkt.arg0 else remoteId)
-                        break
-                    }
-                    if (pkt.command == AdbConstants.A_OKAY) {
+                        if (pkt.command != AdbConstants.A_WRTE) continue
                         if (pkt.arg0 != 0) remoteId = pkt.arg0
-                        sendOkay(localId, remoteId)
-                        continue
-                    }
-                    if (pkt.command != AdbConstants.A_WRTE) continue
-                    if (pkt.arg0 != 0) remoteId = pkt.arg0
 
-                    val msg = String(pkt.payload, Charsets.UTF_8).trimEnd('\u0000')
-                    if (msg == "DONEDONE") {
-                        sendOkay(localId, remoteId)
-                        sendClose(localId, remoteId)
-                        onProgress("Complete", 1f)
-                        return@runCatching "Package transferred and verified successfully"
-                    }
-                    if (msg == "FAILFAIL") {
-                        sendOkay(localId, remoteId)
-                        sendClose(localId, remoteId)
-                        error("Recovery rejected sideload package (FAILFAIL)")
-                    }
-                    if (pkt.payload.size > 8 && msg.any { !it.isDigit() }) {
-                        finalMessage = msg
-                        sendOkay(localId, remoteId)
-                        break
-                    }
-
-                    // A short non-numeric message is not a block request; never answer it with block 0.
-                    val blockIndex = msg.trim().toLongOrNull()
-                    if (blockIndex == null || blockIndex < 0L) {
-                        sendOkay(localId, remoteId)
-                        continue
-                    }
-                    val offset = blockIndex * chunkSize.toLong()
-                    if (offset >= totalBytes) {
-                        sendClose(localId, remoteId)
-                        break
-                    }
-                    val bytesToSend = minOf(chunkSize.toLong(), totalBytes - offset).toInt()
-                    readBuf.clear()
-                    readBuf.limit(bytesToSend)
-                    channel.position(offset)
-                    while (readBuf.hasRemaining()) {
-                        val n = channel.read(readBuf)
-                        if (n <= 0) break
-                    }
-                    val filled = readBuf.position()
-                    readBuf.flip()
-                    var sentInBlock = 0
-                    while (sentInBlock < filled && !closed && !isCancelled()) {
-                        val slice = minOf(maxChunk, filled - sentInBlock)
-                        readBuf.get(packetBuf, 0, slice)
-                        if (!sendPacketSlice(AdbConstants.A_WRTE, localId, remoteId, packetBuf, slice, 10_000)) {
-                            error("USB write error during Mi-Assistant sideload")
+                        val msg = String(pkt.payload, Charsets.UTF_8).trimEnd('\u0000')
+                        if (msg == "DONEDONE") {
+                            sendOkay(localId, remoteId)
+                            closeStream()
+                            onProgress("Complete", 1f)
+                            return@runCatching "Package transferred and verified successfully"
                         }
-                        sentInBlock += slice
-                    }
-                    sendOkay(localId, remoteId)
+                        if (msg == "FAILFAIL") {
+                            sendOkay(localId, remoteId)
+                            closeStream()
+                            error("Recovery rejected sideload package (FAILFAIL)")
+                        }
+                        if (pkt.payload.size > 8 && msg.any { !it.isDigit() }) {
+                            finalMessage = msg
+                            sendOkay(localId, remoteId)
+                            break
+                        }
 
-                    if (pass1Blocks.add(blockIndex)) {
-                        val p = (pass1Blocks.size.toFloat() / totalBlocks.toFloat()).coerceIn(0f, 1f)
-                        onProgress("Step 1/2 · Transferring", p * 0.5f)
-                        if (pass1Blocks.size >= totalBlocks) phase = 2
-                    } else if (phase == 2 || pass2Blocks.add(blockIndex)) {
-                        pass2Blocks.add(blockIndex)
-                        val p = (pass2Blocks.size.toFloat() / totalBlocks.toFloat()).coerceIn(0f, 0.99f)
-                        onProgress("Step 2/2 · Installing", 0.5f + p * 0.5f)
+                        // A short non-numeric message is not a block request; never answer it with block 0.
+                        val blockIndex = msg.trim().toLongOrNull()
+                        if (blockIndex == null || blockIndex < 0L) {
+                            sendOkay(localId, remoteId)
+                            continue
+                        }
+                        val offset = blockIndex * chunkSize.toLong()
+                        if (offset >= totalBytes) {
+                            closeStream()
+                            break
+                        }
+                        val bytesToSend = minOf(chunkSize.toLong(), totalBytes - offset).toInt()
+                        readBuf.clear()
+                        readBuf.limit(bytesToSend)
+                        channel.position(offset)
+                        while (readBuf.hasRemaining()) {
+                            val n = channel.read(readBuf)
+                            if (n <= 0) break
+                        }
+                        val filled = readBuf.position()
+                        if (filled < bytesToSend) error("Unexpected end of file reading ZIP block $blockIndex")
+                        readBuf.flip()
+                        var sentInBlock = 0
+                        var deviceClosed = false
+                        while (sentInBlock < filled && !closed && !isCancelled()) {
+                            val slice = minOf(maxChunk, filled - sentInBlock)
+                            readBuf.get(packetBuf, 0, slice)
+                            if (!sendPacketSlice(AdbConstants.A_WRTE, localId, remoteId, packetBuf, slice, 10_000)) {
+                                error("USB write error during Mi-Assistant sideload")
+                            }
+                            sentInBlock += slice
+                            if (sentInBlock >= filled) break
+                            // A recovery with a payload limit below the block size: one A_WRTE per A_OKAY.
+                            val ack = awaitWriteAck(localId, isCancelled)
+                            if (ack == WriteAck.USB_ERROR) error("USB connection lost during Mi-Assistant sideload")
+                            if (ack == WriteAck.TIMEOUT) error("Timed out waiting for sideload ACK")
+                            if (ack == WriteAck.CLOSED) {
+                                deviceClosed = true
+                                break
+                            }
+                        }
+                        if (deviceClosed) {
+                            closeStream()
+                            break
+                        }
+                        if (sentInBlock < filled) break   // cancelled: never acknowledge a block that was not sent
+                        sendOkay(localId, remoteId)
+
+                        if (pass1Blocks.add(blockIndex)) {
+                            val p = (pass1Blocks.size.toFloat() / totalBlocks.toFloat()).coerceIn(0f, 1f)
+                            onProgress("Step 1/2 · Transferring", p * 0.5f)
+                            if (pass1Blocks.size >= totalBlocks) phase = 2
+                        } else if (phase == 2 || pass2Blocks.add(blockIndex)) {
+                            pass2Blocks.add(blockIndex)
+                            val p = (pass2Blocks.size.toFloat() / totalBlocks.toFloat()).coerceIn(0f, 0.99f)
+                            onProgress("Step 2/2 · Installing", 0.5f + p * 0.5f)
+                        }
                     }
+                    if (isCancelled()) error("Sideload cancelled by user")
+                    // Success is only DONEDONE (returned above) or a clean close after the device has read every block.
+                    // A USB drop or an early CLSE must never be reported as a finished sideload (audit A7).
+                    if (closed) error("USB connection lost during Mi-Assistant sideload")
+                    if (pass1Blocks.size < totalBlocks) {
+                        error("Recovery closed the sideload before the package was fully read (${pass1Blocks.size}/$totalBlocks blocks)")
+                    }
+                    if (finalMessage.contains("fail", ignoreCase = true) ||
+                        finalMessage.contains("error", ignoreCase = true) ||
+                        finalMessage.contains("abort", ignoreCase = true)
+                    ) {
+                        error(finalMessage)
+                    }
+                    onProgress("Complete", 1f)
+                    finalMessage.ifBlank { "Recovery ROM sideload completed" }
+                } catch (t: Throwable) {
+                    // Cancel or error: tell recovery the stream is gone, or it keeps waiting on it.
+                    if (!closed) closeStream()
+                    throw t
                 }
-                if (isCancelled()) error("Sideload cancelled by user")
-                // Success is only DONEDONE (returned above) or a clean close after the device has read every block.
-                // A USB drop or an early CLSE must never be reported as a finished sideload (audit A7).
-                if (closed) error("USB connection lost during Mi-Assistant sideload")
-                if (pass1Blocks.size < totalBlocks) {
-                    error("Recovery closed the sideload before the package was fully read (${pass1Blocks.size}/$totalBlocks blocks)")
-                }
-                if (finalMessage.contains("fail", ignoreCase = true) ||
-                    finalMessage.contains("error", ignoreCase = true) ||
-                    finalMessage.contains("abort", ignoreCase = true)
-                ) {
-                    error(finalMessage)
-                }
-                onProgress("Complete", 1f)
-                finalMessage.ifBlank { "Recovery ROM sideload completed" }
             }
         }
     }
 
+    private val closeRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun close() {
-        if (!closed) {
-            closed = true
-            isAuthorized = false
+        if (!closeRequested.compareAndSet(false, true)) return
+        closed = true
+        isAuthorized = false
+        // The owner of the lock leaves after its current transfer once `closed` is set (10 s at the longest). The native
+        // handle is released only then, never underneath a running bulkTransfer.
+        Thread({
+            var owned = ioMutex.tryLock()
+            var waited = 0
+            while (!owned && waited < CLOSE_WAIT_MS) {
+                try { Thread.sleep(25) } catch (_: InterruptedException) { break }
+                waited += 25
+                owned = ioMutex.tryLock()
+            }
             try {
                 connection.releaseInterface(usbInterface)
                 connection.close()
-            } catch (_: Exception) {}
-        }
+            } catch (_: Exception) {
+            } finally {
+                if (owned) ioMutex.unlock()
+            }
+        }, "adb-close").apply { isDaemon = true }.start()
+    }
+
+    private companion object {
+        const val CLOSE_WAIT_MS = 12_000
     }
 }
